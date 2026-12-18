@@ -33,7 +33,10 @@ static void FLEXingStartupManagerEventCallback(CFNotificationCenterRef center,
     self.title = @"启动广告探索";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     [self buildInterface];
-    self.bundleField.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"FLEXingStartupLastBundleID"] ?: @"";
+    // 默认目标 = 测试台当前选中的 App；没有带入时才回退到上次手工填写的值。
+    self.bundleField.text = self.initialBundleID.length
+        ? self.initialBundleID
+        : ([[NSUserDefaults standardUserDefaults] stringForKey:@"FLEXingStartupLastBundleID"] ?: @"");
     self.observedBundleID = self.bundleField.text;
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     (__bridge const void *)self,

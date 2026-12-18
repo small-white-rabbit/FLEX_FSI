@@ -18,6 +18,7 @@
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Patches/FLEXingRuleEditorController.h"
 #import "../Patches/FLEXingHitStats.h"
+#import "StartupExplorer/FLEXingStartupExplorerController.h"
 
 static NSString * const FLEXingBundleIDKey = @"bundleID";
 static NSString * const FLEXingAppNameKey = @"appName";
@@ -156,6 +157,8 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
     UITableViewDragDelegate, UITableViewDropDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic, strong) UISearchController *searchController;
+/// 测试台左上角「FSL」入口：把当前选中的 App 作为启动广告探索默认目标。
+@property (nonatomic, strong) UIBarButtonItem *fslBarButton;
 @property (nonatomic, copy) NSString *query;
 @property (nonatomic, copy) NSArray<FLEXingRule *> *allRules;
 @property (nonatomic, copy) NSArray<NSDictionary *> *sections;
@@ -381,6 +384,13 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
         self.selectBarButton,
     ];
 
+    // 左上角 FSL：进入启动广告探索，默认目标就是当前滚轮选中的 App。
+    self.fslBarButton = [[UIBarButtonItem alloc]
+        initWithTitle:@"FSL" style:UIBarButtonItemStylePlain
+               target:self action:@selector(openStartupExplorerTapped)];
+    self.fslBarButton.accessibilityLabel = @"启动广告探索";
+    self.navigationItem.leftBarButtonItem = self.fslBarButton;
+
     self.refreshControl = [[UIRefreshControl alloc] init];
     [self.refreshControl addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
 
@@ -471,7 +481,7 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
                                                       target:self action:@selector(addTapped)],
         self.selectBarButton,
     ];
-    self.navigationItem.leftBarButtonItem = nil;
+    self.navigationItem.leftBarButtonItem = self.fslBarButton;
     [self.navigationController setToolbarHidden:YES animated:YES];
 }
 
@@ -853,6 +863,18 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // tableHeaderView 的高度需要重新拟合，viewDidLayoutSubviews 会接管。
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
+}
+
+/// 左上角 FSL：进入启动广告探索，默认 Bundle ID 取当前滚轮选中的 App。
+- (void)openStartupExplorerTapped {
+    NSString *bundleID = self.selectedBundleID;
+    if (bundleID.length == 0) {
+        [self showAlert:@"无法探索" message:@"当前没有选中任何 App。"];
+        return;
+    }
+    FLEXingStartupExplorerController *explorer = [FLEXingStartupExplorerController new];
+    explorer.initialBundleID = bundleID;
+    [self.navigationController pushViewController:explorer animated:YES];
 }
 
 /// 点击当前已选中图标：直接打开目标 App，不改动它的 FLEX / 规则开关状态。

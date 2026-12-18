@@ -8,7 +8,6 @@
 #import "FLEXingPatchListViewController.h"
 #import "FLEXingDataViewController.h"
 #import "FLEXingSettingsViewController.h"
-#import "StartupExplorer/FLEXingStartupExplorerController.h"
 #import "../Shared/FLEXingNavigationController.h"
 
 @implementation FLEXingTabBarController
@@ -31,10 +30,9 @@
         [[FLEXingDataViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     FLEXingSettingsViewController *settings =
         [[FLEXingSettingsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    FLEXingStartupExplorerController *startupExplorer = [FLEXingStartupExplorerController new];
 
-    // 底部五页：首页、测试台、导入导出、启动广告探索、设置。
-    // 启动探索由独立管理端预置任务，不依赖目标 App 内打开 FLEX。
+    // 底部四页：首页、测试台、导入导出、设置。
+    // 启动探索入口已移到「测试台」左上角 FSL，随当前选中 App 带入默认目标。
     self.viewControllers = @[
         [self navigationControllerWithRoot:home
                                      title:@"首页"
@@ -45,9 +43,6 @@
         [self navigationControllerWithRoot:transfer
                                      title:@"导入导出"
                                  imageName:@"arrow.up.arrow.down"],
-        [self navigationControllerWithRoot:startupExplorer
-                                     title:@"启动探索"
-                                 imageName:@"timer"],
         [self navigationControllerWithRoot:settings
                                      title:@"设置"
                                  imageName:@"gearshape"],
