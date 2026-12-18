@@ -42,4 +42,10 @@ probe = (ROOT / "Patches/Startup/FLEXingStartupProbe.m").read_text()
 for token in ["PROCESS_START_OBSERVED", "DID_FINISH_LAUNCHING", "CANDIDATE_VIEW_VISIBLE", "NUMERIC_LABEL_CHANGED", "PROBE_FINISHED"]:
     assert token in probe, f"missing event type {token}"
 
+report = (ROOT / "Shared/Startup/FLEXingStartupReportBuilder.m").read_text()
+for token in ["关键发现", "建议优先尝试的 Hook 点", "时间线（同会话按时间正序", "视图簇", "FLEXingStartupEventKeySessionID"]:
+    assert token in report, f"missing detailed summary section: {token}"
+assert "countdownKey = [NSString stringWithFormat:@\"%@|%@\", sessionID, objectKey]" in report, \
+    "countdown sequences must be keyed by session to avoid cross-launch token reuse"
+
 print("FSI static integration checks: PASS")

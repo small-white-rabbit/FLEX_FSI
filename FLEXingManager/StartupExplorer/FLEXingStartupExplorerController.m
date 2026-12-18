@@ -156,12 +156,13 @@ static void FLEXingStartupManagerEventCallback(CFNotificationCenterRef center,
     self.summaryView = [UITextView new];
     self.summaryView.translatesAutoresizingMaskIntoConstraints = NO;
     self.summaryView.editable = NO;
+    self.summaryView.selectable = YES;
     self.summaryView.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     self.summaryView.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
     self.summaryView.layer.cornerRadius = 10;
     self.summaryView.text = @"等待启动事件。";
     [stack addArrangedSubview:self.summaryView];
-    [NSLayoutConstraint activateConstraints:@[[self.summaryView.heightAnchor constraintGreaterThanOrEqualToConstant:180]]];
+    [NSLayoutConstraint activateConstraints:@[[self.summaryView.heightAnchor constraintGreaterThanOrEqualToConstant:320]]];
     [stack addArrangedSubview:[self makeLabel:@"最近启动事件" font:[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline] color:UIColor.labelColor]];
 
     self.eventsView = [UITextView new];
@@ -270,9 +271,34 @@ static void FLEXingStartupManagerEventCallback(CFNotificationCenterRef center,
             NSString *className = event[FLEXingStartupEventKeyClassName] ?: @"";
             NSDictionary *payload = [event[FLEXingStartupEventKeyPayload] isKindOfClass:NSDictionary.class] ? event[FLEXingStartupEventKeyPayload] : @{};
             NSString *detail = @"";
-            if ([type isEqualToString:@"NUMERIC_LABEL_CHANGED"]) detail = [NSString stringWithFormat:@" value=%@", payload[@"numericValue"] ?: @"?"];
-            else if ([type isEqualToString:@"CANDIDATE_VIEW_VISIBLE"]) detail = [NSString stringWithFormat:@" frame=%@", payload[@"frame"] ?: @""];
-            else if (payload[@"reason"]) detail = [NSString stringWithFormat:@" reason=%@", payload[@"reason"]];
+            if ([type isEqualToString:@"NUMERIC_LABEL_CHANGED"]) {
+                detail = [NSString stringWithFormat:@" value=%@", payload[@"numericValue"] ?: @"?"];
+            } else if ([type isEqualToString:@"CANDIDATE_VIEW_VISIBLE"]) {
+                NSMutableArray<NSString *> *bits = [NSMutableArray array];
+                if (payload[@"frame"]) [bits addObject:[NSString stringWithFormat:@"frame=%@", payload[@"frame"]]];
+                NSString *owner = payload[@"responderControllerClass"];
+                if ([owner isKindOfClass:NSString.class] && [(NSString *)owner length]) {
+                    [bits addObject:[NSString stringWithFormat:@"vc=%@", owner]];
+                }
+                NSString *ancestor = payload[@"candidateAncestorClass"];
+                if ([ancestor isKindOfClass:NSString.class] && [(NSString *)ancestor length]) {
+                    [bits addObject:[NSString stringWithFormat:@"ancestor=%@", ancestor]];
+                }
+                if ([payload[@"fullScreenLike"] boolValue]) [bits addObject:@"fullscreen=1"];
+                if ([payload[@"nameHint"] boolValue]) [bits addObject:@"nameHint=1"];
+                detail = bits.count ? [NSString stringWithFormat:@" %@", [bits componentsJoinedByString:@" "]] : @"";
+            } else if ([type isEqualToString:@"VIEW_DID_APPEAR"]) {
+                id chainValue = payload[@"classChain"];
+                id selectorValue = payload[@"selectorCandidates"];
+                NSArray *chain = [chainValue isKindOfClass:NSArray.class] ? chainValue : @[];
+                NSArray *selectors = [selectorValue isKindOfClass:NSArray.class] ? selectorValue : @[];
+                NSString *chainText = chain.count
+                    ? [[chain subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)3, chain.count))] componentsJoinedByString:@" > "]
+                    : @"-";
+                detail = [NSString stringWithFormat:@" chain=%@ methods=%lu", chainText, (unsigned long)selectors.count];
+            } else if (payload[@"reason"]) {
+                detail = [NSString stringWithFormat:@" reason=%@", payload[@"reason"]];
+            }
             [lines addObject:[NSString stringWithFormat:@"%8.3fs  %@/%@  %@%@", elapsed, category, type, className, detail]];
         }
         NSString *rendered = lines.count ? [[lines reverseObjectEnumerator].allObjects componentsJoinedByString:@"\n"] : @"尚无启动事件。确认目标 App 已安装、注入过滤器覆盖该进程，并从桌面重新启动目标 App。";
