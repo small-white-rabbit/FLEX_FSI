@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Static integration checks for FSI v1 source wiring."""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+checks = {
+    "protocol source": ROOT / "Shared/Startup/FLEXingStartupProtocol.m",
+    "store source": ROOT / "Shared/Startup/FLEXingStartupStore.m",
+    "probe source": ROOT / "Patches/Startup/FLEXingStartupProbe.m",
+    "manager UI": ROOT / "FLEXingManager/StartupExplorer/FLEXingStartupExplorerController.m",
+    "report builder": ROOT / "Shared/Startup/FLEXingStartupReportBuilder.m",
+}
+for label, path in checks.items():
+    assert path.is_file(), f"missing {label}: {path}"
+
+makefile = (ROOT / "Makefile").read_text()
+for path in [
+    "Shared/Startup/FLEXingStartupProtocol.m",
+    "Shared/Startup/FLEXingStartupStore.m",
+    "Patches/Startup/FLEXingStartupProbe.m",
+    "FLEXingManager/StartupExplorer/FLEXingStartupExplorerController.m",
+    "Shared/Startup/FLEXingStartupReportBuilder.m",
+]:
+    assert path in makefile, f"not wired into Makefile: {path}"
+
+tweak = (ROOT / "Tweak.xm").read_text()
+probe_call = tweak.index("FLEXingStartupProbeStartIfConfigured()")
+flex_gate = tweak.index("currentBundleAllowsFLEX = springBoardProcess")
+assert probe_call < flex_gate, "FSI probe must start before FLEX admission"
+assert "FLEXingInstallStartupProbeHooksOnce();" in tweak
+
+manager = (ROOT / "FLEXingManager/FLEXingTabBarController.m").read_text()
+assert "FLEXingStartupExplorerController" in manager
+assert "title:@\"启动探索\"" in manager
+
+probe = (ROOT / "Patches/Startup/FLEXingStartupProbe.m").read_text()
+for token in ["PROCESS_START_OBSERVED", "DID_FINISH_LAUNCHING", "CANDIDATE_VIEW_VISIBLE", "NUMERIC_LABEL_CHANGED", "PROBE_FINISHED"]:
+    assert token in probe, f"missing event type {token}"
+
+print("FSI static integration checks: PASS")

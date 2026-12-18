@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  独立 App 不在注入进程内，系统沙盒会拒绝写入 jbroot 下的共享规则文件
+	  （Preferences/com.roothide.flexpatch.rules.json），表现为“没有权限将文件
+	  存储到 preferences 文件夹”。platform-application + no-sandbox 让 App 以
+	  平台应用身份运行，从而与注入侧读写同一份规则。
+	-->
+	<key>platform-application</key>
+	<true/>
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<!--
+	  roothide 官方文档要求的两个额外 entitlement（entitlements.md）：
+	  · AppDataContainers：允许读取其他 App 的
+	    /var/mobile/Containers/Data/Application/<UUID>/ 目录，
+	    这正是注入侧把规则镜像写到自己沙盒后 manager 能跨容器读取的前提。
+	    没有它时 open() 返回 EACCES，即使 POSIX mode=0666、uid 一致也无效
+	    ——那是 Sandbox.kext path-based 拦截，独立于文件权限位。
+	  · AppBundles：允许读取其他 App 的 Bundle 容器，访问 LSApplicationWorkspace
+	    枚举的应用路径时不被拦截（防御性加入，部分 iOS 版本枚举时会触碰 Bundle 路径）。
+	-->
+	<key>com.apple.private.security.storage.AppBundles</key>
+	<true/>
+	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
+</dict>
+</plist>

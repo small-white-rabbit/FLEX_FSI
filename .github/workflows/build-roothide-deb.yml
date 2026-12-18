@@ -1,0 +1,617 @@
+name: Build FlexPatch roothide DEB
+
+run-name: FlexPatch roothide / ${{ github.event_name }} / ${{ github.sha }}
+
+on:
+  push:
+    branches:
+      - rootless
+      - main
+      - master
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE*'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner image. macos-15 (arm64) is the default: Homebrew 7.0 (2026-09-13) dropped every x86_64 bottle, so an Intel image can no longer install dpkg-deb without a 20+ minute source build (the hang this job used to hit). Both arm64 and Intel images ship the same Xcode clang, so the arm64 slice produced for the device is identical. Ubuntu (clang 11) only produces the old ABI and will FAIL the ABI check.'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-latest
+          - macos-15-intel
+          - macos-26-intel
+          - ubuntu-latest
+      flex_ref:
+        description: 'FLEX submodule revision: "master" = upstream FLEXTool/FLEX HEAD (default; newest fixes), "pinned" = the gitlink recorded by this repo, or a commit SHA.'
+        required: false
+        default: 'master'
+        type: string
+      publish_release:
+        description: 'Publish the .deb to a GitHub Release. Pushes always publish; this switch only affects manual runs, where it defaults to on.'
+        required: false
+        default: true
+        type: boolean
+  workflow_call:
+    inputs:
+      runner:
+        required: false
+        default: 'macos-15'
+        type: string
+      flex_ref:
+        required: false
+        default: 'master'
+        type: string
+      publish_release:
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: build-roothide-deb-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # 设置项已合并进独立 App，构建不再产出 PreferenceLoader bundle；仍留在 macOS 上
+    # 构建，因为 arm64e 的版本化 ptrauth ABI 只能由 Apple clang 产出（Linux 的 clang 11
+    # 产不出）。但这与宿主是 Intel 还是 Apple Silicon 无关：两个镜像的 Xcode 版本一致。
+    #
+    # 为什么不再默认 Intel：Homebrew 7.0（2026-09-13）把 Intel macOS 降到 Tier 3，
+    # 不再为 x86_64 出任何 bottle（已核验 dpkg/ldid/xz 的 bottle 表里只剩 arm64_* 与
+    # *_linux）。所以在 Intel 镜像上 `brew install ldid xz dpkg` 等价于源码编译：ldid
+    # 会连带编译 automake / pkgconf / libplist 以及它们依赖的 openssl，实测 18 分钟
+    # 仍未结束，最后以 "ldid: Could not symlink bin/openssl" 失败 —— 这就是本 job
+    # 长期「总卡在这一步、只能人工取消」的真因。同样的包在 arm64 镜像上全有 bottle。
+    name: Build FLEXing (roothide)
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      THEOS_PACKAGE_SCHEME: roothide
+      ARCHS: arm64
+      FLEX_REF: ${{ inputs.flex_ref || 'master' }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Select FLEX submodule revision
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ref="${FLEX_REF:-master}"
+          echo "Requested FLEX ref: $ref"
+          if [ "$ref" = "pinned" ]; then
+            echo "Using the gitlink pinned by this repository:"
+            git submodule status libflex/FLEX
+          else
+            # checkout@v4 may create a shallow submodule; unshallow before checking out another ref.
+            git -C libflex/FLEX fetch --unshallow origin || git -C libflex/FLEX fetch origin
+            if [ "$ref" = "master" ]; then
+              git -C libflex/FLEX checkout --detach origin/master \
+                || { echo "::error::upstream master is not checkout-able; re-run with flex_ref=pinned to build the gitlink recorded by this repo"; exit 1; }
+            else
+              git -C libflex/FLEX checkout --detach "$ref"
+            fi
+            echo "FLEX submodule now at:"
+            git -C libflex/FLEX log -1 --pretty='%h %ad %s' --date=short
+          fi
+          echo "Reflex submodule (not built by the root Makefile):"
+          git submodule status libreflex/Reflex || true
+
+      - name: Restore theos toolchain and SDK cache
+        id: theos-cache
+        uses: actions/cache@v4
+        with:
+          # 命中缓存时下面的安装步骤完全不需要网络（theos + sdks 都在缓存目录里）。
+          # 需要刷新上游 theos / SDK 时，把 key 里的 v1 改成 v2 即可（旧缓存自动作废）。
+          path: ${{ github.workspace }}/theos
+          key: theos-roothide-${{ runner.os }}-v1
+
+      # macOS 镜像上缺的两件工具：ldid（签名）与 dpkg-deb（打包）。单独成步是因为
+      # 同一段代码放进下面那个巨型步骤里会「静默 exit 1」——在 `tools_dir=` 赋值之后
+      # 立刻退出，连 ERR trap 都只跑到 `rc=$?` 就没了下文（bash 3.2 + set -e 的现场
+      # 丢失）。拆成独立步骤后同样的命令逐条正常（已用探针步骤逐条验证）。
+      - name: Install ldid and dpkg-deb (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 12
+        env:
+          # 不让 Homebrew 自动 update、不在装完后顺带升级依赖方
+          # （历史失败 "ldid: Could not symlink bin/openssl" 就是后者引起的）。
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+          HOMEBREW_NO_ANALYTICS: 1
+          HOMEBREW_NO_ENV_HINTS: 1
+          # ldid 用上游预编译二进制（与 Homebrew formula 同源同版本），完全绕开 brew。
+          # 换版本时 asset 与 sha256 一起改：sha256 取自 release API 的 digest 字段。
+          LDID_RELEASE: v2.1.5-procursus8
+          LDID_SHA256_X86_64: d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6
+          LDID_SHA256_ARM64: 99b8c3052c188184e259b9c512f8ceb7c40ca89e44c99bb96b38c4bd635ff4df
+        run: |
+          set -euxo pipefail
+          export PS4='+ $(date -u +%H:%M:%SZ) '
+          tools_dir="$RUNNER_TEMP/flexing-tools"
+          echo "[tools] workdir: $tools_dir"
+          mkdir -p "$tools_dir"
+          # 后续步骤（theos 安装里的 install-sdk、以及 build）都要能在 PATH 上找到。
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          export PATH="$tools_dir:$PATH"
+
+          # ldid 是否真的能跑：只判 dyld / 架构类错误，不判退出码（`-e` 对没有
+          # entitlements 的二进制返回非 0 是正常的）。失败时把原因打到 stderr，
+          # 免得以后只看到一句「不可用」无从判断。
+          ldid_works() {
+            local exe="$1" out
+            [ -n "$exe" ] && [ -f "$exe" ] && [ -x "$exe" ] || return 1
+            out="$("$exe" -e /bin/ls 2>&1)" || true
+            case "$out" in
+              *dyld*|*"Library not loaded"*|*"image not found"*|*"bad CPU type"*|*Killed*|*"cannot execute"*)
+                echo "[tools] ${exe} cannot run: ${out}" >&2
+                return 1 ;;
+            esac
+            return 0
+          }
+
+          if ldid_works "$(command -v ldid 2>/dev/null || true)"; then
+            echo "[tools] ldid already available: $(command -v ldid)"
+          else
+            case "$(uname -m)" in
+              x86_64) ldid_asset="ldid_macosx_x86_64"; ldid_sha="$LDID_SHA256_X86_64" ;;
+              arm64)  ldid_asset="ldid_macosx_arm64";  ldid_sha="$LDID_SHA256_ARM64" ;;
+              *) echo "::error::unsupported host arch: $(uname -m)"; exit 1 ;;
+            esac
+            echo "[tools] fetching prebuilt ${ldid_asset} (${LDID_RELEASE})"
+            # 2.3MB，秒级完成；release 资产的下载不需要 token（公开仓库），完整性靠
+            # sha256 兜底，所以这里不带 Authorization 头，避免凭据进日志。
+            curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 \
+              -o "$tools_dir/ldid" \
+              "https://github.com/ProcursusTeam/ldid/releases/download/${LDID_RELEASE}/${ldid_asset}"
+            echo "${ldid_sha}  ${tools_dir}/ldid" | shasum -a 256 -c -
+            chmod +x "$tools_dir/ldid"
+            # arm64 内核只肯执行带签名的二进制：下载来的先做 ad-hoc 签名，
+            # 否则会直接 "Killed: 9"（ldid_works 会把这当成不可用）。
+            codesign --force --sign - "$tools_dir/ldid" >/dev/null 2>&1 || true
+            ldid_works "$tools_dir/ldid" || {
+              echo "::error::prebuilt ${ldid_asset} is not runnable on this host"
+              exit 1
+            }
+            echo "[tools] ldid ready: $tools_dir/ldid"
+          fi
+
+          # dpkg-deb：arm64 仍是 Homebrew Tier 1，dpkg 连同 gnu-tar/gpatch/libmd/perl/
+          # gettext 全有 arm64 bottle，几十秒装完。Intel 已经没有 x86_64 bottle
+          # （Homebrew 7.0 把 Intel macOS 降到 Tier 3），只给一次 180 秒机会。
+          if command -v dpkg-deb >/dev/null 2>&1; then
+            echo "[tools] dpkg-deb already available: $(command -v dpkg-deb)"
+          elif [ "$(uname -m)" = "arm64" ]; then
+            echo "==> brew install dpkg (bottled on arm64)"
+            brew install dpkg || {
+              echo "::error::brew install dpkg failed on arm64; see the bottle/download errors above"
+              exit 1
+            }
+          else
+            echo "==> brew install dpkg (Intel: no x86_64 bottle left, expected to fail fast)"
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 180 brew install dpkg || true
+            else
+              perl -e 'alarm 180; exec @ARGV' brew install dpkg || true
+            fi
+          fi
+          command -v dpkg-deb >/dev/null 2>&1 || {
+            echo "::error::dpkg-deb is missing and cannot be installed quickly on this host."
+            echo "::error::Homebrew 7.0 (2026-09-13) moved Intel macOS to Tier 3 and publishes no x86_64"
+            echo "::error::bottles, so 'brew install dpkg' compiles dpkg + gnu-tar + gpatch + libmd + perl"
+            echo "::error::+ gettext from source (20+ min) — that was the old hang."
+            echo "::error::Fix: keep runner=macos-15 (default) or macos-latest, both arm64."
+            exit 1
+          }
+          dpkg-deb --version
+
+      - name: Install roothide/theos (no apt, no brew source builds)
+        shell: bash
+        # 硬上限：命中缓存 + 预编译 ldid 时这一步 ~40s；任何一条命令卡住都会被单命令
+        # 超时打断（见下面的 to / retry），不会像以前那样挂满整步只能人工取消。
+        timeout-minutes: 20
+        env:
+          # install-sdk / api.github.com 都走 token，避免未认证的 60 req/hour 限流。
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          # 每条命令带 UTC 时间戳：下次卡住时一眼看出是哪一条命令、卡了多久。
+          export PS4='+ $(date -u +%H:%M:%SZ) '
+          # set -e 退出时只给退出码、不给上下文（曾经整段日志在最后一行命令后
+          # 直接跳到 "Process completed with exit code 1"，无从下手）。ERR trap
+          # 把「退出码 + 行号 + 命令」补上，代价只有每步一个 trap。
+          trap 'rc=$?; echo "::error::step aborted: exit ${rc} at line ${LINENO}: ${BASH_COMMAND}"' ERR
+          # 需要凭据的交互立刻失败：CI 里没人能回答提示，等待就等于永久挂住。
+          export GIT_TERMINAL_PROMPT=0
+          export GCM_INTERACTIVE=never
+
+          test -n "${THEOS:-}" || { echo "::error::THEOS is not set"; exit 1; }
+          echo "shell: $(bash --version | head -1)"
+
+          # macOS runner 默认没有 GNU timeout：优先 timeout / gtimeout，兜底 perl alarm。
+          to() {
+            local limit="$1"; shift
+            if command -v timeout >/dev/null 2>&1; then timeout "$limit" "$@"
+            elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$limit" "$@"
+            else perl -e 'alarm shift; exec @ARGV' "$limit" "$@"
+            fi
+          }
+          # 同一命令最多 3 次，每次都带硬超时：卡死时几分钟内失败重试，而不是挂到天荒地老。
+          retry() {
+            local label="$1" limit="$2"; shift 2
+            local i rc=0
+            for i in 1 2 3; do
+              echo "==> ${label} (try ${i}/3, timeout ${limit}s)"
+              # 注意别写成 `if to ...; then return 0; fi; rc=$?`：if 没有命中分支时
+              # 退出码是 0，rc 永远拿不到真实失败码（日志里会误报 exit 0）。
+              to "$limit" "$@" && return 0
+              rc=$?
+              echo "::warning::${label} failed or timed out (exit ${rc}); retry in $((i * 5))s"
+              sleep $((i * 5))
+            done
+            echo "::error::${label} failed 3 times (last exit ${rc})"
+            return 1
+          }
+
+          # 匿名 git clone 一旦撞上 GitHub 限流就会停在凭据提示上（CI 无人应答 = 永久挂住）。
+          # 用 checkout 同款机制把 token 放进请求头；文件只写到 $RUNNER_TEMP，
+          # 不写 ~/.gitconfig、也不进 .git/config —— 缓存目录里不会留下凭据。
+          if [ -n "${GITHUB_TOKEN:-}" ]; then
+            set +x
+            {
+              if [ -f "$HOME/.gitconfig" ]; then cat "$HOME/.gitconfig"; fi
+              printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic %s\n' \
+                "$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+            } > "$RUNNER_TEMP/git-auth.cfg"
+            export GIT_CONFIG_GLOBAL="$RUNNER_TEMP/git-auth.cfg"
+            set -x
+          fi
+
+          # 判据用真实存在的文件：theos 仓库里没有 bin/theos 这个入口
+          # （只有 bin/install-sdk、bin/install-theos），拿它当判据会永远判「没装好」。
+          theos_ready() {
+            [ -f "$THEOS/bin/install-sdk" ] || return 1
+            [ -d "$THEOS/makefiles" ] || return 1
+            [ -d "$THEOS/vendor/include" ] || return 1
+            [ -d "$THEOS/vendor/lib" ] || return 1
+            [ -d "$THEOS/vendor/logos" ] || return 1
+            return 0
+          }
+          theos_missing() {
+            [ -f "$THEOS/bin/install-sdk" ] || { echo "bin/install-sdk missing"; return 0; }
+            [ -d "$THEOS/makefiles" ] || { echo "makefiles/ missing"; return 0; }
+            [ -d "$THEOS/vendor/include" ] || { echo "vendor/include missing"; return 0; }
+            [ -d "$THEOS/vendor/lib" ] || { echo "vendor/lib missing"; return 0; }
+            [ -d "$THEOS/vendor/logos" ] || { echo "vendor/logos missing"; return 0; }
+            echo "complete"
+          }
+
+          # --recursive 是必需的：vendor/include (roothide/headers) 与 vendor/lib
+          # (roothide/lib) 是 roothide mod 依赖的子模块。
+          if theos_ready; then
+            echo "theos already present (cache hit): $(git -C "$THEOS" rev-parse HEAD 2>/dev/null || echo 'no .git')"
+          else
+            for i in 1 2; do
+              rm -rf "$THEOS"
+              if to 300 git -c http.lowSpeedLimit=5000 -c http.lowSpeedTime=25 \
+                   clone --recursive https://github.com/roothide/theos.git "$THEOS"; then
+                break
+              fi
+              echo "::warning::git clone roothide/theos failed or timed out (try ${i}/2)"
+              sleep $((i * 10))
+            done
+            theos_ready || { echo "::error::roothide/theos is incomplete after two clone attempts: $(theos_missing)"; exit 1; }
+            echo "roothide/theos HEAD: $(git -C "$THEOS" rev-parse HEAD)"
+          fi
+
+          if git -C "$THEOS" submodule status 2>/dev/null | grep -q '^-'; then
+            retry "git submodule update --recursive" 240 \
+              git -C "$THEOS" -c http.lowSpeedLimit=5000 -c http.lowSpeedTime=25 \
+              submodule update --init --recursive \
+              || { echo "::error::theos submodules still missing (vendor/include and vendor/lib are required by the roothide mod)"; exit 1; }
+          fi
+
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            arch="$(uname -m)"
+            case "$arch" in
+              x86_64|aarch64) ;;
+              *) echo "::error::No precompiled iOS toolchain for $arch"; exit 1 ;;
+            esac
+            mkdir -p "$THEOS/toolchain"
+            # Same asset the upstream installer downloads: it bundles clang, cctools and ldid.
+            # NOTE: L1ghtmann's clang 19 prerelease lacks __config_site in its libc++ headers,
+            # so Theos' -fmodules builds fail with "could not build module". Stay on v11.1.0-L3.
+            # clang 11 是 Linux 上可用的稳定工具链；设置面板移除后不再对 Preferences
+            # bundle 做 arm64e 版本化 ABI 检查，Linux 构建可正常使用。
+            if [ -x "$THEOS/toolchain/linux/iphone/bin/clang" ]; then
+              echo "Linux toolchain already present (cache hit)"
+            else
+              retry "iOSToolchain download" 480 bash -c "
+                curl -fsSL --connect-timeout 20 --max-time 420 --retry 2 \
+                  'https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-${arch}.tar.xz' \
+                  | tar -xJf - -C '$THEOS/toolchain/'
+              " || { echo "::error::Linux iOS toolchain download failed"; exit 1; }
+            fi
+            test -x "$THEOS/toolchain/linux/iphone/bin/clang"
+            "$THEOS/toolchain/linux/iphone/bin/clang" --version
+            echo "ldid bundled with toolchain: $(find "$THEOS/toolchain" -type f -name ldid -print -quit)"
+          else
+            # ---- macOS ----------------------------------------------------------
+            # ldid / dpkg-deb / xz 由上面的 "Install ldid and dpkg-deb (macOS)" 步骤
+            # 准备（并通过 $GITHUB_PATH 传给后续步骤）。这里只校验、不再安装：同一段
+            # 安装代码放在这个巨型步骤里会在 `tools_dir=` 赋值之后静默 exit 1。
+            for tool in ldid dpkg-deb xz; do
+              command -v "$tool" >/dev/null 2>&1 || {
+                echo "::error::$tool is missing; the 'Install ldid and dpkg-deb (macOS)' step should have provided it"
+                exit 1
+              }
+            done
+            echo "[tools] ldid=$(command -v ldid) dpkg-deb=$(command -v dpkg-deb) xz=$(command -v xz)"
+            clang --version || true
+          fi
+
+          # theos 自带的 bin/install-sdk 用裸 curl（没有 --max-time）：连接一卡住就永久挂住，
+          # 这正是这一步历史上「一直卡在这里」的直接原因。这里改成自己下载：
+          #   api.github.com 查列表（90s 上限，带 token）+ tarball（540s 上限，curl 自带重试），
+          # 两条都不通时才退回 install-sdk（同样套 360s 硬超时）。
+          # 只认真正的 *.sdk 目录：$THEOS/sdks 里永远有仓库自带的 .keep，
+          # 用 `ls -A 非空` 判会误判成「已有 SDK」而跳过下载（实测踩过）。
+          sdk_dirs="$(find "$THEOS/sdks" -maxdepth 1 -type d -name '*.sdk' 2>/dev/null | wc -l | tr -d ' ')"
+          if [ "${sdk_dirs:-0}" -gt 0 ]; then
+            echo "SDK already present: $(ls "$THEOS/sdks")"
+          else
+            mkdir -p "$THEOS/sdks"
+            sdk_url=""
+            for i in 1 2 3; do
+              sdk_url="$(curl -fsSL --connect-timeout 15 --max-time 90 --retry 2 \
+                           -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+                           -H "Accept: application/vnd.github+json" \
+                           "https://api.github.com/repos/theos/sdks/releases/latest" \
+                         | grep -o '"browser_download_url": *"[^"]*iPhoneOS[^"]*\.sdk\.tar\.xz"' \
+                         | sed 's/.*"\(https[^"]*\)"/\1/' | sort -V | tail -n1)" || sdk_url=""
+              if [ -n "$sdk_url" ]; then break; fi
+              echo "::warning::api.github.com SDK listing failed or timed out (try ${i}/3)"
+              sleep $((i * 5))
+            done
+            if [ -n "$sdk_url" ]; then
+              echo "SDK url: $sdk_url"
+              sdk_tar="$RUNNER_TEMP/sdk.tar.xz"
+              to 600 curl -fL --connect-timeout 20 --max-time 540 --retry 3 --retry-delay 5 \
+                -o "$sdk_tar" "$sdk_url" \
+                || { echo "::error::SDK download failed: $sdk_url"; exit 1; }
+              # macOS 自带 bsdtar 能解 xz；万一这个镜像上的 tar 不支持 -J，退到 xz -dc | tar -xf
+              tar -xJf "$sdk_tar" -C "$THEOS/sdks" 2>/dev/null \
+                || { echo "::warning::tar -J unsupported here; retrying via xz -dc"; \
+                     xz -dc "$sdk_tar" | tar -xf - -C "$THEOS/sdks"; }
+              rm -f "$sdk_tar"
+            else
+              echo "::warning::direct download unavailable; falling back to theos install-sdk (360s hard timeout)"
+              retry "install-sdk latest" 360 "$THEOS/bin/install-sdk" latest \
+                || { echo "::error::install-sdk failed 3 times"; exit 1; }
+            fi
+          fi
+          test -d "$THEOS/sdks"
+          ls -la "$THEOS/sdks"
+
+      - name: Record build inputs
+        shell: bash
+        run: |
+          set -euxo pipefail
+          echo "Runner OS: $RUNNER_OS"
+          echo "FLEX  : $(git -C libflex/FLEX rev-parse HEAD)"
+          echo "Reflex: $(git -C libreflex/Reflex rev-parse HEAD 2>/dev/null || echo 'not checked out')"
+          echo "Theos : $(git -C "$THEOS" rev-parse HEAD)"
+          echo "Scheme: $THEOS_PACKAGE_SCHEME"
+          echo "Archs : $ARCHS"
+
+      - name: Build roothide package
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # Both Makefiles default the scheme to rootless via ?=, so this command-line
+          # assignment selects roothide and is inherited by sub-makes via MAKEFLAGS.
+          # ARCHS=arm64 keeps the injected dylib arm64; the standalone FLEXingManager
+          # app is built from the same root Makefile and needs no Settings bundle.
+          make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64
+          ls -la packages
+          for deb in packages/*.deb; do
+            [ -e "$deb" ] || { echo "::error::no .deb was produced"; exit 1; }
+            dpkg-deb -I "$deb"
+          done
+
+      - name: Verify build-time patches were applied
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 1.7.29 起构建期只剩 flex4-autoflex-option-a.py 一个注入脚本（生成 plist），
+          # 其余历史兼容脚本的效果已固化进 Tweak.xm；这里校验关键启动链标记仍在。
+          for marker in \
+            FLEX4BetaAppInjectionPathFixMarker \
+            FLEX4BetaAutoFlexOptionAMarker ; do
+            if ! grep -q "$marker" Tweak.xm; then
+              echo "::error::Build-time patch marker missing from Tweak.xm: $marker"
+              exit 1
+            fi
+            echo "OK: $marker"
+          done
+
+      - name: Verify the artifact is a roothide package
+        id: verify
+        shell: bash
+        run: |
+          set -euxo pipefail
+          command -v dpkg-deb >/dev/null || { echo "::error::dpkg-deb is not available"; exit 1; }
+          deb=""
+          for f in packages/*.deb; do
+            [ -e "$f" ] || continue
+            deb="$f"
+            break
+          done
+          [ -n "$deb" ] || { echo "::error::no .deb found in packages/"; exit 1; }
+          echo "deb=$deb"
+          arch=$(dpkg-deb -f "$deb" Architecture)
+          pkg=$(dpkg-deb -f "$deb" Package)
+          ver=$(dpkg-deb -f "$deb" Version)
+          echo "Package=$pkg Version=$ver Architecture=$arch"
+          # roothide/theos vendor/mod/roothide/package/deb.mk forces THEOS_PACKAGE_ARCH to
+          # iphoneos-arm64e. If this is iphoneos-arm64, the scheme did not take effect and
+          # a rootless (or rootful) package was produced instead.
+          if [ "$arch" != "iphoneos-arm64e" ]; then
+            echo "::error::Expected iphoneos-arm64e (roothide), got '$arch'. THEOS_PACKAGE_SCHEME=roothide did not take effect."
+            exit 1
+          fi
+          # This package bundles libFLEX.dylib and libFLEX.plist itself (aggregate.mk
+          # merges the libflex subproject into the top-level deb). A device that still
+          # has the standalone libflex package installed would otherwise fail with
+          # dpkg "trying to overwrite .../libFLEX.dylib, which is also in package
+          # libflex". Assert the takeover fields are present in the built deb so a
+          # future control edit cannot silently reintroduce the install failure.
+          conflicts=$(dpkg-deb -f "$deb" Conflicts || true)
+          replaces=$(dpkg-deb -f "$deb" Replaces || true)
+          case " $conflicts " in
+            *" libflex "*) echo "OK: Conflicts: $conflicts" ;;
+            *) echo "::error::deb control is missing 'Conflicts: libflex' (got '$conflicts')"; exit 1 ;;
+          esac
+          case " $replaces " in
+            *" libflex "*) echo "OK: Replaces: $replaces" ;;
+            *) echo "::error::deb control is missing 'Replaces: libflex' (got '$replaces')"; exit 1 ;;
+          esac
+          dpkg-deb -c "$deb" > "$RUNNER_TEMP/deb-contents.txt"
+          echo "Contents (first 40 entries):"
+          head -40 "$RUNNER_TEMP/deb-contents.txt"
+          echo "libFLEX.dylib entries in package:"
+          grep -c "libFLEX.dylib" "$RUNNER_TEMP/deb-contents.txt" || true
+          # 设置项已合并进独立 App：包内必须包含 FLEXingManager.app，且不得再
+          # 携带旧的 PreferenceBundles/PreferenceLoader 面板。
+          for required in \
+            'Applications/FLEXingManager.app/' \
+            'Applications/FLEXingManager.app/Info.plist' \
+            'Applications/FLEXingManager.app/FLEXingManager' ; do
+            if ! grep -q "$required" "$RUNNER_TEMP/deb-contents.txt"; then
+              echo "::error::deb is missing $required"
+              exit 1
+            fi
+            echo "OK: $required"
+          done
+          {
+            echo "deb_path=$deb"
+            echo "deb_arch=$arch"
+            echo "deb_version=$ver"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify standalone app and removed Settings pane
+        shell: bash
+        run: |
+          set -euxo pipefail
+          root="$RUNNER_TEMP/deb-root"
+          rm -rf "$root"; mkdir -p "$root"
+          dpkg-deb -x packages/*.deb "$root"
+
+          app="$root/Applications/FLEXingManager.app"
+          test -x "$app/FLEXingManager" \
+            || { echo "::error::FLEXingManager.app binary is missing or not executable"; exit 1; }
+          python3 -c 'import plistlib,sys; info=plistlib.load(open(sys.argv[1],"rb")); assert info.get("CFBundleExecutable")=="FLEXingManager", info.get("CFBundleExecutable"); assert info.get("CFBundleIdentifier")=="com.github.devnoname120.flexing.manager"; assert "UILaunchScreen" in info, "Info.plist has no UILaunchScreen (app would launch in compatibility mode with a system page first)"; print("FLEXingManager.app Info.plist OK:", info.get("CFBundleShortVersionString"))' "$app/Info.plist"
+
+          # 独立 App 要写 jbroot 下与注入侧共享的规则文件；缺少这两个 entitlement 时
+          # 真机上会提示“没有权限将文件存储到 preferences 文件夹”。构建期直接校验，
+          # 避免 CODESIGN_FLAGS 失效后静默回归。
+          if command -v ldid >/dev/null 2>&1; then
+            entitlements="$(ldid -e "$app/FLEXingManager" 2>/dev/null || true)"
+            for key in 'com.apple.private.security.no-sandbox' 'platform-application'; do
+              case "$entitlements" in
+                *"$key"*) echo "OK: entitlement $key" ;;
+                *) echo "::error::FLEXingManager binary is missing entitlements key '$key'; rule saving would fail with a Preferences permission error"; exit 1 ;;
+              esac
+            done
+          else
+            echo "::warning::ldid not available; skipping entitlement verification"
+          fi
+
+          # 旧的设置面板必须彻底消失，避免「设置」里出现重复入口。
+          for legacy in \
+            'Library/PreferenceBundles/FLEXingPrefs.bundle' \
+            'Library/PreferenceLoader/Preferences/FLEXingPrefs.plist' ; do
+            if [ -e "$root/$legacy" ]; then
+              echo "::error::legacy Settings pane still packaged: $legacy"
+              exit 1
+            fi
+          done
+          echo "OK: Settings pane removed"
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd packages
+          # sha256sum is Linux-only; macOS runners ship shasum instead.
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum ./*.deb > SHA256SUMS
+          else
+            shasum -a 256 ./*.deb > SHA256SUMS
+          fi
+          cat SHA256SUMS
+
+      - name: Upload DEB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flexing-roothide-deb-${{ github.run_number }}
+          path: packages/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        # inputs.* is empty for push events, so the previous `inputs.publish_release == true`
+        # test could never be true there and every push silently skipped the Release.
+        if: ${{ github.event_name == 'push' || inputs.publish_release == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          # The tag carries both the deb Version and the run number: the Version alone is
+          # static in ./control, so it cannot distinguish two builds of the same version,
+          # and a repeated tag would make asset uploads collide.
+          tag_name: roothide-v${{ steps.verify.outputs.deb_version }}-r${{ github.run_number }}
+          name: FLEX 4 Beta v${{ steps.verify.outputs.deb_version }} · roothide r${{ github.run_number }}
+          body: |
+            roothide build of FlexPatch Beta, produced with `THEOS_PACKAGE_SCHEME=roothide`.
+
+            | Field | Value |
+            | --- | --- |
+            | Package | `com.roothide.flexpatch` |
+            | Version | `${{ steps.verify.outputs.deb_version }}` |
+            | Architecture | `${{ steps.verify.outputs.deb_arch }}` |
+            | Runner | macOS / Xcode clang (versioned ptrauth arm64e) |
+            | FLEX core | `FLEXTool/FLEX` submodule |
+            | Commit | `${{ github.sha }}` |
+            | Build | run #${{ github.run_number }} |
+
+            **FlexPatch Beta** = FLEX4 UI 识别 × Flex3 式方法 Hook × 去广告 × roothide
+
+            设备端安装：
+
+            ```
+            apt install ./com.roothide.flexpatch_..._iphoneos-arm64e.deb
+            ```
+
+            安装后 respring。打开桌面上的「FLEXing」独立 App：在「补丁」页新建/启停规则，在「导入导出」页导入规则，在「设置 → 应用管理」勾选需要加载 FLEX 的应用，然后从后台彻底退出并重新打开目标应用。
+            在目标应用的 FLEX 面板中选择「FlexPatch 规则」也可管理该应用的 Hook 规则（规则导入导出统一在独立 App 的「导入导出」页管理）。
+
+            安装前请用 `SHA256SUMS` 校验下载文件。
+          make_latest: true
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: |
+            packages/*.deb
+            packages/SHA256SUMS
