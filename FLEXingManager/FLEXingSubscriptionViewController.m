@@ -11,6 +11,8 @@
 #import "../Shared/FLEXingNetworkRuleModel.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingNavigationController.h"
+#import "../Patches/FLEXingRuleModel.h"
+#import "../Patches/FLEXingRuleStore.h"
 
 static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     if (timestamp <= 0) return @"从未";
@@ -23,6 +25,138 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     });
     return [formatter stringFromDate:date];
 }
+
+#pragma mark - 订阅方法规则列表
+
+/// 订阅里自动识别出的方法规则（FLEXingRule）列表：按订阅过滤，支持逐条启停与左滑删除。
+@interface FLEXingSubscriptionMethodRulesViewController : UITableViewController
+@property (nonatomic, copy) NSString *subscriptionID;
+@property (nonatomic, copy) NSString *subscriptionName;
+@property (nonatomic, strong) NSArray<FLEXingRule *> *rules;
+@end
+
+@implementation FLEXingSubscriptionMethodRulesViewController
+
+- (instancetype)initWithSubscriptionID:(NSString *)subscriptionID name:(nullable NSString *)name {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        _subscriptionID = [subscriptionID copy];
+        _subscriptionName = [name copy];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"订阅方法规则";
+    self.view.backgroundColor = FLEXingDSColorBackground();
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 64;
+    [self reloadFromStore];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadFromStore];
+}
+
+- (void)reloadFromStore {
+    self.rules = [[FLEXingRuleStore sharedStore] subscriptionRulesForSubscriptionID:self.subscriptionID] ?: @[];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return MAX((NSInteger)self.rules.count, 1);
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.rules.count > 0
+        ? [NSString stringWithFormat:@"方法规则（%lu）", (unsigned long)self.rules.count]
+        : nil;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return @"这些方法规则由订阅自动导入，与本地规则共用规则库，在「测试台」对应 App 下可见；订阅更新时整体替换并保留逐条启停。左滑可删除，删除后会记入该订阅的删除列表，后续更新不会恢复（可在订阅详情里「清除已删除记录」）。";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.rules.count == 0) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.backgroundColor = FLEXingDSColorSurface();
+        cell.textLabel.text = @"暂无方法规则";
+        cell.textLabel.font = FLEXingDSFontBody();
+        cell.textLabel.textColor = FLEXingDSColorTextSecondary();
+        return cell;
+    }
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"SubMethodRuleCell"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"SubMethodRuleCell"];
+    }
+    FLEXingRule *rule = self.rules[(NSUInteger)indexPath.row];
+    NSString *target = rule.selector.length > 0
+        ? [NSString stringWithFormat:@"%@.%@", rule.className ?: @"?", rule.selector]
+        : (rule.className ?: @"?");
+    cell.backgroundColor = FLEXingDSColorSurface();
+    cell.textLabel.text = rule.name.length > 0 ? rule.name : target;
+    cell.textLabel.font = FLEXingDSFontRowTitle();
+    cell.textLabel.textColor = rule.enabled ? FLEXingDSColorTextPrimary() : FLEXingDSColorTextSecondary();
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.detailTextLabel.font = FLEXingDSFontFootnote();
+    cell.detailTextLabel.textColor = FLEXingDSColorTextSecondary();
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@ · %@",
+                                 rule.bundleIdentifier ?: @"-",
+                                 FLEXingRuleActionDisplayName(rule.action),
+                                 FLEXingRuleLayerShortName(rule.layer),
+                                 target];
+
+    UISwitch *toggle = [[UISwitch alloc] init];
+    toggle.on = rule.enabled;
+    toggle.tag = indexPath.row;
+    [toggle addTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = toggle;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
+}
+
+- (void)ruleSwitchChanged:(UISwitch *)sender {
+    if (sender.tag < 0 || sender.tag >= (NSInteger)self.rules.count) return;
+    FLEXingRule *rule = self.rules[(NSUInteger)sender.tag];
+    FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
+    [store applyEnabled:sender.isOn toRulesWithUUIDs:@[rule.ruleUUID]];
+    [store schedulePersistAfter:0];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:
+                             [NSIndexPath indexPathForRow:sender.tag inSection:0]];
+    cell.textLabel.textColor = sender.isOn ? FLEXingDSColorTextPrimary() : FLEXingDSColorTextSecondary();
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.row >= (NSInteger)self.rules.count) return nil;
+    FLEXingRule *rule = self.rules[(NSUInteger)indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *delete = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleDestructive
+                            title:@"删除"
+                          handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+        NSError *error = nil;
+        BOOL ok = [[FLEXingRuleStore sharedStore] deleteLocalRuleWithUUID:rule.ruleUUID error:&error];
+        if (!ok) {
+            FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法写入规则文件");
+            completionHandler(NO);
+            return;
+        }
+        FLEXingShowNotice(@"已删除订阅方法规则",
+                          @"后续订阅更新不会恢复这条规则；可在订阅详情里清除删除记录。");
+        [weakSelf reloadFromStore];
+        completionHandler(YES);
+    }];
+    return [UISwipeActionsConfiguration configurationWithActions:@[delete]];
+}
+
+@end
 
 #pragma mark - 订阅详情
 
@@ -87,12 +221,28 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     return [self subscription].lastError.length > 0 ? 3 : 2;
 }
 
+- (NSUInteger)methodRuleCount {
+    return [[FLEXingRuleStore sharedStore] subscriptionRuleCountForSubscriptionID:self.subscriptionID];
+}
+
+- (NSUInteger)enabledMethodRuleCount {
+    return [[FLEXingRuleStore sharedStore] enabledSubscriptionRuleCountForSubscriptionID:self.subscriptionID];
+}
+
+- (NSUInteger)deletedRecordCountForSubscription:(FLEXingNetworkSubscription *)sub {
+    return sub.deletedRuleKeys.count + sub.deletedMethodRuleKeys.count;
+}
+
+- (NSInteger)actionRowCountForSubscription:(FLEXingNetworkSubscription *)sub {
+    return 4 + ([self methodRuleCount] > 0 ? 1 : 0) + ([self deletedRecordCountForSubscription:sub] > 0 ? 1 : 0);
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 8;
     FLEXingNetworkSubscription *sub = [self subscription];
-    BOOL hasDeleted = sub.deletedRuleKeys.count > 0;
-    if (section == 1) return sub.lastError.length > 0 ? 1 : (4 + (hasDeleted ? 1 : 0));
-    return 4 + (hasDeleted ? 1 : 0);
+    NSInteger actionRows = [self actionRowCountForSubscription:sub];
+    if (section == 1) return sub.lastError.length > 0 ? 1 : actionRows;
+    return actionRows;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -137,10 +287,13 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
                 return [self valueCellWithTitle:@"状态" detail:sub.statusDisplayText color:color];
             }
             case 3: {
-                NSMutableString *detail = [NSMutableString stringWithFormat:@"%lu 条（启用 %lu）",
-                                           (unsigned long)sub.ruleCount, (unsigned long)sub.enabledRuleCount];
-                if (sub.deletedRuleKeys.count > 0) {
-                    [detail appendFormat:@" · 已删除 %lu", (unsigned long)sub.deletedRuleKeys.count];
+                NSMutableString *detail = [NSMutableString stringWithFormat:
+                    @"网络 %lu 条（启用 %lu）· 方法 %lu 条（启用 %lu）",
+                    (unsigned long)sub.ruleCount, (unsigned long)sub.enabledRuleCount,
+                    (unsigned long)[self methodRuleCount], (unsigned long)[self enabledMethodRuleCount]];
+                NSUInteger deletedTotal = [self deletedRecordCountForSubscription:sub];
+                if (deletedTotal > 0) {
+                    [detail appendFormat:@" · 已删除 %lu", (unsigned long)deletedTotal];
                 }
                 return [self valueCellWithTitle:@"规则数量" detail:detail color:nil];
             }
@@ -170,13 +323,22 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     } else if (indexPath.section == 1) {
         actionRow = indexPath.row;
     }
+    BOOL hasMethodRules = [self methodRuleCount] > 0;
+    NSInteger editRow = hasMethodRules ? 3 : 2;
+    NSInteger deleteRow = editRow + 1;
+    NSInteger clearRow = deleteRow + 1;
     if (actionRow == 0) return [self actionCellWithTitle:@"立即更新" color:FLEXingDSColorAccent()];
     if (actionRow == 1) return [self actionCellWithTitle:@"查看规则" color:FLEXingDSColorAccent()];
-    if (actionRow == 2) return [self actionCellWithTitle:@"编辑订阅" color:FLEXingDSColorAccent()];
-    if (actionRow == 3) return [self actionCellWithTitle:@"删除订阅" color:FLEXingDSColorDanger()];
-    if (actionRow == 4) {
+    if (hasMethodRules && actionRow == 2) {
+        return [self actionCellWithTitle:[NSString stringWithFormat:@"查看方法规则（%lu 条）",
+                                          (unsigned long)[self methodRuleCount]]
+                                   color:FLEXingDSColorAccent()];
+    }
+    if (actionRow == editRow) return [self actionCellWithTitle:@"编辑订阅" color:FLEXingDSColorAccent()];
+    if (actionRow == deleteRow) return [self actionCellWithTitle:@"删除订阅" color:FLEXingDSColorDanger()];
+    if (actionRow == clearRow) {
         return [self actionCellWithTitle:[NSString stringWithFormat:@"清除已删除记录（%lu 条）",
-                                          (unsigned long)sub.deletedRuleKeys.count]
+                                          (unsigned long)[self deletedRecordCountForSubscription:sub]]
                                    color:FLEXingDSColorAccent()];
     }
     return [UITableViewCell new];
@@ -196,6 +358,11 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     }
     if (row < 0) return;
 
+    BOOL hasMethodRules = [self methodRuleCount] > 0;
+    NSInteger editRow = hasMethodRules ? 3 : 2;
+    NSInteger deleteRow = editRow + 1;
+    NSInteger clearRow = deleteRow + 1;
+
     if (row == 0) {
         FLEXingManagerNetworkSubscriptionManager *manager = [FLEXingManagerNetworkSubscriptionManager sharedManager];
         if ([manager isUpdatingSubscriptionID:sub.subscriptionID]) {
@@ -210,11 +377,16 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
         FLEXingNetworkRuleListViewController *list =
             [[FLEXingNetworkRuleListViewController alloc] initWithSubscriptionFilterID:sub.subscriptionID];
         [self.navigationController pushViewController:list animated:YES];
-    } else if (row == 2) {
+    } else if (hasMethodRules && row == 2) {
+        FLEXingSubscriptionMethodRulesViewController *list =
+            [[FLEXingSubscriptionMethodRulesViewController alloc] initWithSubscriptionID:sub.subscriptionID
+                                                                                   name:sub.name];
+        [self.navigationController pushViewController:list animated:YES];
+    } else if (row == editRow) {
         [self presentEditAlertForSubscription:sub];
-    } else if (row == 3) {
+    } else if (row == deleteRow) {
         __weak typeof(self) weakSelf = self;
-        FLEXingShowConfirm(@"删除订阅", @"该订阅源及其规则会被删除，本地规则不受影响。", @"删除", @"取消", YES, ^{
+        FLEXingShowConfirm(@"删除订阅", @"该订阅源及其网络规则、方法规则会被删除，本地规则不受影响。", @"删除", @"取消", YES, ^{
             FLEXingSubscriptionDetailViewController *strongSelf = weakSelf;
             if (!strongSelf) return;
             NSError *error = nil;
@@ -222,11 +394,13 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
                 FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法写入网络规则文件");
                 return;
             }
+            // 同时移除该订阅导入的方法规则（不记删除留痕）。
+            [[FLEXingRuleStore sharedStore] deleteSubscriptionRulesWithID:strongSelf.subscriptionID error:nil];
             [strongSelf.navigationController popViewControllerAnimated:YES];
         });
-    } else if (row == 4) {
+    } else if (row == clearRow) {
         __weak typeof(self) weakSelf = self;
-        NSUInteger count = sub.deletedRuleKeys.count;
+        NSUInteger count = [self deletedRecordCountForSubscription:sub];
         FLEXingShowConfirm(@"清除已删除记录",
                            [NSString stringWithFormat:@"将允许后续订阅更新重新加入这 %lu 条已删除规则。", (unsigned long)count],
                            @"清除", @"取消", NO, ^{
@@ -292,6 +466,18 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
         if (![[FLEXingNetworkRuleStore sharedStore] saveSubscription:updated error:&error]) {
             FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");
             return;
+        }
+        // 方法规则上的订阅名同步改名（显示用，不影响归属 subscriptionID）。
+        NSArray<FLEXingRule *> *methodRules =
+            [[FLEXingRuleStore sharedStore] subscriptionRulesForSubscriptionID:sub.subscriptionID];
+        if (methodRules.count > 0) {
+            NSMutableArray<FLEXingRule *> *renamed = [NSMutableArray arrayWithCapacity:methodRules.count];
+            for (FLEXingRule *rule in methodRules) {
+                FLEXingRule *copy = [rule copy];
+                copy.subscriptionName = updated.name;
+                [renamed addObject:copy];
+            }
+            [[FLEXingRuleStore sharedStore] saveLocalRulesMerged:renamed error:nil];
         }
         [strongSelf reloadFromStore];
     }]];
@@ -377,7 +563,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 
 - (void)presentAddAlert {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"添加订阅源"
-                                                                   message:@"支持 Loon / Surge / Shadowrocket / Quantumult X / Clash YAML / AdGuard / hosts / Dnsmasq / SmartDNS / mosDNS / geosite / sing-box JSON 等规则文本或订阅配置。"
+                                                                   message:@"自动识别订阅内容：网络规则（Loon / Surge / Shadowrocket / Quantumult X / Clash YAML / AdGuard / hosts / Dnsmasq / SmartDNS / mosDNS / geosite / sing-box JSON 等）导入网络规则库；方法规则（FLEXing 规则 JSON / Flex3 patches.plist）导入方法规则库并标记为「订阅」；内容同时包含两者时分别导入。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"名称（可选）";
@@ -444,7 +630,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"订阅独立联网下载与更新：支持手动刷新、到期自动刷新、启停与删除；更新时按订阅源整体替换规则，失败或解析不到规则时保留旧规则并记录错误。单条订阅规则可在「查看规则」或测试台网络规则页左滑删除，删除后会记入删除列表、后续更新不会恢复；在订阅详情里可「清除已删除记录」。订阅配置可通过「导入导出」页导入导出、按 URL 去重合并。\n\n若更新报「A data connection is not currently allowed.」或提示蜂窝数据受限：请到 FLEXing「设置 → 网络权限」点「刷新网络权限」，再到系统「设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App」中把 FLEXing 设为「WLAN 与蜂窝网络」。";
+    return @"订阅独立联网下载与更新：支持手动刷新、到期自动刷新、启停与删除；更新时按订阅源整体替换规则，失败或解析不到规则时保留旧规则并记录错误。订阅内容会自动识别：网络规则进网络规则库，方法规则（FLEXing 规则 JSON / Flex3 patches.plist）进方法规则库并标记为「订阅」（在「测试台」对应 App 下可见，详情页可单独查看）；两者同时存在时分别导入。单条订阅网络规则可在「查看规则」或测试台网络规则页左滑删除，订阅方法规则可在「查看方法规则」里左滑删除，删除后会记入删除列表、后续更新不会恢复；在订阅详情里可「清除已删除记录」。订阅配置可通过「导入导出」页导入导出、按 URL 去重合并。\n\n若更新报「A data connection is not currently allowed.」或提示蜂窝数据受限：请到 FLEXing「设置 → 网络权限」点「刷新网络权限」，再到系统「设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App」中把 FLEXing 设为「WLAN 与蜂窝网络」。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -468,9 +654,12 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     cell.detailTextLabel.numberOfLines = 0;
     cell.detailTextLabel.font = FLEXingDSFontFootnote();
 
-    NSMutableString *detail = [NSMutableString stringWithFormat:@"%@\n%lu 条规则（启用 %lu）· %@",
+    NSUInteger methodCount = [[FLEXingRuleStore sharedStore] subscriptionRuleCountForSubscriptionID:sub.subscriptionID];
+    NSUInteger methodEnabled = [[FLEXingRuleStore sharedStore] enabledSubscriptionRuleCountForSubscriptionID:sub.subscriptionID];
+    NSMutableString *detail = [NSMutableString stringWithFormat:@"%@\n网络 %lu 条（启用 %lu）· 方法 %lu 条（启用 %lu）· %@",
                                sub.urlString ?: @"",
                                (unsigned long)sub.ruleCount, (unsigned long)sub.enabledRuleCount,
+                               (unsigned long)methodCount, (unsigned long)methodEnabled,
                                sub.statusDisplayText];
     if (sub.lastUpdatedAt > 0) {
         [detail appendFormat:@" · 上次 %@", FLEXingSubscriptionFormatTime(sub.lastUpdatedAt)];
@@ -508,6 +697,11 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
         FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");
         return;
     }
+    // 订阅开关同时同步其方法规则：关闭订阅 → 停用其方法规则；打开订阅 → 恢复启用。
+    FLEXingRuleStore *ruleStore = [FLEXingRuleStore sharedStore];
+    if ([ruleStore applyEnabled:sender.isOn toSubscriptionRulesWithID:sub.subscriptionID] > 0) {
+        [ruleStore schedulePersistAfter:0];
+    }
     [self reloadFromStore];
 }
 
@@ -536,6 +730,8 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
             completionHandler(NO);
             return;
         }
+        // 同时移除该订阅导入的方法规则（不记删除留痕）。
+        [[FLEXingRuleStore sharedStore] deleteSubscriptionRulesWithID:sub.subscriptionID error:nil];
         [weakSelf reloadFromStore];
         completionHandler(YES);
     }];

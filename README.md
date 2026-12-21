@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.9-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -649,7 +649,7 @@ FLEX_FSI/
 - 首页：状态卡片新增网络规则启用 / 总数、订阅数量与更新失败数（空态提示到「导入导出」页管理）。**3.2.0 起首页不再放功能入口**，只在导入导出页统一收口。
 - 测试台：**3.2.0 起恢复方法规则单一模式**，导航栏不再有「方法规则 / 网络规则」分段控件，也不再以浮层方式叠加网络规则页（此前的浮层会顶到导航栏下面，导致网络规则页顶部内容显示不全、被分段栏遮挡）。
 - 导入导出：**功能入口统一收口在本页**「网络规则与订阅」分组——依次为「网络规则管理」（既有网络规则列表页，支持启停、新增、编辑、左滑删除本地规则、进入匹配测试）、「网络规则匹配测试」、「订阅管理」（复用既有订阅管理页），以及原有的剪贴板 / 文件导入、导出统一 JSON 包与复制 JSON。所有入口都是正常 push 既有页面，不再新造页面，也不再有覆盖在导航栏上的浮层。
-- 订阅管理：独立订阅源列表，显示规则数量、更新状态、上次 / 下次更新与错误信息；支持新增、编辑、启停、删除、单个立即更新与全部立即更新、下拉刷新；自动到期刷新（启动 / 回前台 / 每分钟检查），失败保留旧规则并 15 分钟后重试。
+- 订阅管理：独立订阅源列表，显示网络 / 方法规则数量、更新状态、上次 / 下次更新与错误信息；支持新增、编辑、启停、删除、单个立即更新与全部立即更新、下拉刷新；自动到期刷新（启动 / 回前台 / 每分钟检查），失败保留旧规则并 15 分钟后重试。3.7.0 起订阅内容自动识别类型：网络规则进网络规则库，方法规则（FLEXing 规则 JSON / Flex3 patches.plist）进方法规则库并标记「订阅」，两者同时存在时分别导入；订阅详情可分别查看网络规则与方法规则，删除记录统一清除。
 - 底部保留原有四个导航入口：首页 / 测试台 / 导入导出 / 设置。
 
 **3.2.0：独立联网权限**
@@ -688,6 +688,14 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.0：订阅源自动区分网络规则与方法规则**
+
+- 订阅刷新（`FLEXingNetworkSubscriptionManager`）按内容自动识别类型：JSON 数组 / `{"rules":[...]}` / `{"methodRules":[...]}` / 单条规则对象且带 `bundleIdentifier` 与方法规则特征字段（`className` / `selector` / `layer` / `action` / `ruleUUID` / `schemaVersion`）→ 按方法规则解析；Flex3 `patches.plist`（二进制 / XML plist）→ 按方法规则解析；其余文本 / JSON 走既有 `FLEXingNetworkRulesFromText` 解析网络规则；同一份订阅里同时包含 `networkRules` 与方法规则时两者都导入。更新结果提示分别显示「网络规则 N 条 · 方法规则 M 条」。
+- 方法规则模型（`FLEXingRule`）新增 `FLEXingRuleSourceSubscription` 来源枚举与 `subscriptionID` / `subscriptionName` 字段（`toDictionary` / `fromDictionary` / `compactDictionary` 持久化）；`FLEXingRuleStore` 重载时保留订阅来源与归属，容器镜像导入与进程本地镜像合并不再复活共享文件里已移除的订阅规则。
+- 规则存储新增 `replaceSubscriptionRules:subscriptionID:subscriptionName:subscriptionEnabled:deletedKeys:error:`（按 `deduplicationKey` 保留已有规则的 UUID / 启停 / 置顶，按订阅整体替换，一次落盘、失败回滚）、`deleteSubscriptionRulesWithID:error:`、`applyEnabled:toSubscriptionRulesWithID:` 与订阅规则查询 / 计数方法；订阅开关同步启停其方法规则，删除订阅同时移除其方法规则，订阅改名同步更新方法规则的订阅名；「创建副本」明确落为本地规则，不继承订阅归属。
+- 订阅模型（`FLEXingNetworkSubscription`）新增 `deletedMethodRuleKeys`：用户删除订阅方法规则时由 `FLEXingRuleStore` 删除路径记录去重键，后续更新跳过，订阅详情「清除已删除记录」同时清空网络与方法规则删除记录；`mergeSubscriptions:` 合并两侧删除记录。
+- UI：订阅详情「规则数量」显示网络 / 方法条数与启用数，有方法规则时新增「查看方法规则（N 条）」入口（逐条启停、左滑删除）；订阅列表显示网络 / 方法数量；测试台方法规则列表对订阅规则显示「订阅」标记；添加订阅弹窗与页脚说明同步更新。导入导出页的方法规则导入仍统一转为本地规则并清空订阅归属。
 
 **3.6.9：方法规则左滑移除「副本」；订阅网络规则支持删除**
 

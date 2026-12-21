@@ -471,6 +471,9 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
             continue;
         }
         rule.source = FLEXingRuleSourceLocal;
+        // 导入的规则一律作为本地规则，清掉可能随导出文件带回来的订阅归属。
+        rule.subscriptionID = nil;
+        rule.subscriptionName = nil;
         [imported addObject:rule];
     }
 

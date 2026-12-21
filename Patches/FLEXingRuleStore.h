@@ -109,6 +109,36 @@ typedef NS_ENUM(NSInteger, FLEXingRuleOutcomeEvent) {
 /// 批量删除：一次内存过滤 + 一次落盘，避免逐条写盘导致卡顿。
 - (BOOL)deleteLocalRulesWithUUIDs:(NSArray<NSString *> *)uuids error:(NSError *__autoreleasing _Nullable *)error;
 
+// ─── 订阅源方法规则（source == FLEXingRuleSourceSubscription）──────────────────
+// 订阅管理自动识别到方法规则后写入这里，与本地规则共用同一份规则文件 / 执行引擎；
+// 用 source + subscriptionID 区分归属，订阅更新时按 subscriptionID 整体替换。
+
+/// 该订阅下的全部方法规则（内存快照，按当前顺序）。
+- (NSArray<FLEXingRule *> *)subscriptionRulesForSubscriptionID:(NSString *)subscriptionID;
+/// 该订阅下的方法规则条数 / 启用条数。
+- (NSUInteger)subscriptionRuleCountForSubscriptionID:(NSString *)subscriptionID;
+- (NSUInteger)enabledSubscriptionRuleCountForSubscriptionID:(NSString *)subscriptionID;
+
+/// 用订阅源最新解析结果整体替换该订阅的方法规则（一次落盘，失败回滚内存）：
+///  · 按 deduplicationKey 匹配已有规则，保留其 ruleUUID / enabled / pinned；
+///  · deletedKeys 里的去重键跳过（用户删过的规则更新时不回来）；
+///  · 新规则标记 source = Subscription 并写入 subscriptionID / subscriptionName；
+///  · 新结果里不再出现的旧规则移除（不记删除留痕）。
+/// 返回 @{@"added", @"updated", @"removed", @"skipped", @"ok"}。
+- (NSDictionary<NSString *, NSNumber *> *)replaceSubscriptionRules:(NSArray<FLEXingRule *> *)rules
+                                                   subscriptionID:(NSString *)subscriptionID
+                                                 subscriptionName:(nullable NSString *)subscriptionName
+                                              subscriptionEnabled:(BOOL)subscriptionEnabled
+                                                      deletedKeys:(nullable NSArray<NSString *> *)deletedKeys
+                                                            error:(NSError *__autoreleasing _Nullable *)error;
+
+/// 删除某订阅的全部方法规则（删除订阅时调用；不记删除留痕，一次落盘，失败回滚）。
+- (BOOL)deleteSubscriptionRulesWithID:(NSString *)subscriptionID
+                                error:(NSError *__autoreleasing _Nullable *)error;
+
+/// 批量启停某订阅的全部方法规则（只改内存并标记待落盘，配合 schedulePersistAfter: 使用）。
+- (NSUInteger)applyEnabled:(BOOL)enabled toSubscriptionRulesWithID:(NSString *)subscriptionID;
+
 // ─── 删除留痕（元素评分器的历史反馈） ─────────────────────────────────────────
 
 /// 删除前调用，追加一条 deleted 记录。落盘失败不阻断删除。

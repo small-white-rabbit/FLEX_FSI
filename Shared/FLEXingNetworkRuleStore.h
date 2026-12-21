@@ -40,6 +40,10 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 /// 已被用户删除的订阅规则去重键（dedupeKey）。订阅更新时跳过这些键，
 /// 避免用户删掉的规则在下次更新时又被带回来；清空后下次更新恢复。
 @property (nonatomic, copy) NSArray<NSString *> *deletedRuleKeys;
+/// 已被用户删除的订阅方法规则去重键（FLEXingRule.deduplicationKey）。
+/// 与 deletedRuleKeys 分开记录（两套去重键格式不同），订阅更新时跳过；
+/// 清空后下次更新恢复。
+@property (nonatomic, copy) NSArray<NSString *> *deletedMethodRuleKeys;
 
 + (instancetype)subscriptionWithName:(NSString *)name
                            urlString:(NSString *)urlString
@@ -114,9 +118,13 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 - (BOOL)deleteSubscriptionRulesWithUUIDs:(NSArray<NSString *> *)uuids
                           subscriptionID:(NSString *)subscriptionID
                                    error:(NSError *__autoreleasing _Nullable *)error;
-/// 清除某订阅的已删除规则记录：下次订阅更新时这些规则会重新加入。
+/// 清除某订阅的已删除规则记录（网络规则 + 方法规则）：下次订阅更新时这些规则会重新加入。
 - (BOOL)restoreDeletedRulesForSubscriptionID:(NSString *)subscriptionID
                                        error:(NSError *__autoreleasing _Nullable *)error;
+/// 记录用户删除的订阅方法规则去重键：后续订阅更新跳过这些键，直到清除删除记录。
+- (BOOL)addDeletedMethodRuleKeys:(NSArray<NSString *> *)keys
+                  subscriptionID:(NSString *)subscriptionID
+                           error:(NSError *__autoreleasing _Nullable *)error;
 /// 合并导入本地规则（按 dedupeKey 去重；已有规则保留 UUID 与启停状态）
 - (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules;
 

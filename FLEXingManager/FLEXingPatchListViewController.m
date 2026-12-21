@@ -2139,6 +2139,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     FLEXingRule *copy = [source copy];
     copy.ruleUUID = [[NSUUID UUID] UUIDString];
     copy.pinned = NO;
+    // 副本是本地规则：不能继承订阅来源，否则下次订阅更新会把它当成订阅规则移除/覆盖。
+    copy.source = FLEXingRuleSourceLocal;
+    copy.subscriptionID = nil;
+    copy.subscriptionName = nil;
     copy.name = [NSString stringWithFormat:@"%@ 副本", rule.name.length ? rule.name : (rule.className ?: @"规则")];
 
     NSError *error = nil;
@@ -3357,6 +3361,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
                             FLEXingRuleValueTypeShortName(displayType), target];
 
     NSMutableArray<NSString *> *thirdParts = [NSMutableArray array];
+    if (rule.source == FLEXingRuleSourceSubscription) [thirdParts addObject:@"订阅"];
     if (rule.pinned) [thirdParts addObject:@"置顶"];
     [thirdParts addObject:FLEXingRuleActionDisplayName(rule.action)];
 

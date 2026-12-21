@@ -54,6 +54,8 @@ static NSString * const kScope                = @"scope";
 static NSString * const kSingleHookOwner      = @"singleHookOwner";
 static NSString * const kRecoverable          = @"recoverable";
 static NSString * const kSource               = @"source";
+static NSString * const kSubscriptionID       = @"subscriptionID";
+static NSString * const kSubscriptionName     = @"subscriptionName";
 
 // 广告优先级决策层扩展字段 key（§7.2）
 static NSString * const kAdType                = @"adType";
@@ -714,6 +716,14 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
     r.recoverable     = dict[kRecoverable]  ? [dict[kRecoverable] boolValue] : YES;
 
     r.source            = (FLEXingRuleSource)[dict[kSource] integerValue];
+    id subID = dict[kSubscriptionID];
+    r.subscriptionID = [subID isKindOfClass:NSString.class] && ((NSString *)subID).length ? subID : nil;
+    id subName = dict[kSubscriptionName];
+    r.subscriptionName = [subName isKindOfClass:NSString.class] && ((NSString *)subName).length ? subName : nil;
+    if (r.source != FLEXingRuleSourceSubscription) {
+        r.subscriptionID = nil;
+        r.subscriptionName = nil;
+    }
 
     // 广告优先级决策层扩展字段：旧规则（无这些 key）一律落到安全缺省值。
     r.adType              = (FLEXingAdType)[dict[kAdType] integerValue];
@@ -772,6 +782,8 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
 
     if (self.name)              d[kName]              = self.name;
     if (self.note)              d[kNote]              = self.note;
+    if (self.subscriptionID)    d[kSubscriptionID]    = self.subscriptionID;
+    if (self.subscriptionName)  d[kSubscriptionName]  = self.subscriptionName;
     if (self.appVersionCreated) d[kAppVersionCreated] = self.appVersionCreated;
     if (self.className)         d[kClassName]         = self.className;
     if (self.selector)          d[kSelector]          = self.selector;

@@ -38,6 +38,20 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
+/// 解析持久化的去重键数组：只保留非空字符串并去重，保持原顺序。
+static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id item in (NSArray *)raw) {
+        if (![item isKindOfClass:NSString.class] || [(NSString *)item length] == 0) continue;
+        if ([seen containsObject:item]) continue;
+        [seen addObject:item];
+        [out addObject:item];
+    }
+    return [out copy];
+}
+
 #pragma mark - FLEXingNetworkSubscription
 
 @implementation FLEXingNetworkSubscription
@@ -54,6 +68,7 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
     s.lastStatus = @"idle";
     s.rules = @[];
     s.deletedRuleKeys = @[];
+    s.deletedMethodRuleKeys = @[];
     return s;
 }
 
@@ -88,6 +103,7 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
     c.lastError = self.lastError;
     c.rules = [self.rules copy];
     c.deletedRuleKeys = [self.deletedRuleKeys copy] ?: @[];
+    c.deletedMethodRuleKeys = [self.deletedMethodRuleKeys copy] ?: @[];
     return c;
 }
 
@@ -113,6 +129,7 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
         @"lastError": self.lastError ?: @"",
         @"rules": ruleDicts,
         @"deletedRuleKeys": self.deletedRuleKeys ?: @[],
+        @"deletedMethodRuleKeys": self.deletedMethodRuleKeys ?: @[],
     };
 }
 
@@ -146,17 +163,9 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
     s.lastError = [err isKindOfClass:NSString.class] && ((NSString *)err).length ? err : nil;
 
     // 已删除的订阅规则记录：解析后用于过滤 rules，避免用户删掉的规则被旧数据带回来。
-    NSMutableArray<NSString *> *deleted = [NSMutableArray array];
-    NSMutableSet<NSString *> *deletedSet = [NSMutableSet set];
-    if ([dict[@"deletedRuleKeys"] isKindOfClass:NSArray.class]) {
-        for (id item in dict[@"deletedRuleKeys"]) {
-            if (![item isKindOfClass:NSString.class] || [(NSString *)item length] == 0) continue;
-            if ([deletedSet containsObject:item]) continue;
-            [deletedSet addObject:item];
-            [deleted addObject:item];
-        }
-    }
-    s.deletedRuleKeys = [deleted copy];
+    s.deletedRuleKeys = FLEXingNetUniqueKeyArray(dict[@"deletedRuleKeys"]);
+    s.deletedMethodRuleKeys = FLEXingNetUniqueKeyArray(dict[@"deletedMethodRuleKeys"]);
+    NSSet<NSString *> *deletedSet = [NSSet setWithArray:s.deletedRuleKeys];
 
     NSMutableArray<FLEXingNetworkRule *> *rules = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -1252,9 +1261,50 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
     }
     if (!target) { [self.lock unlock]; return NO; }
-    if (target.deletedRuleKeys.count == 0) { [self.lock unlock]; return YES; }
+    if (target.deletedRuleKeys.count == 0 && target.deletedMethodRuleKeys.count == 0) {
+        [self.lock unlock];
+        return YES;
+    }
     FLEXingNetworkSubscription *snapshot = [self _deepCopiedSubscription:target];
     target.deletedRuleKeys = @[];
+    target.deletedMethodRuleKeys = @[];
+    BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok && targetIndex < self.subscriptionStorage.count) {
+        self.subscriptionStorage[targetIndex] = snapshot;
+    }
+    [self.lock unlock];
+    return ok;
+}
+
+- (BOOL)addDeletedMethodRuleKeys:(NSArray<NSString *> *)keys
+                  subscriptionID:(NSString *)subscriptionID
+                           error:(NSError **)outError {
+    if (subscriptionID.length == 0 || keys.count == 0) return NO;
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+    FLEXingNetworkSubscription *target = nil;
+    NSUInteger targetIndex = NSNotFound;
+    for (NSUInteger i = 0; i < self.subscriptionStorage.count; i++) {
+        if ([self.subscriptionStorage[i].subscriptionID isEqualToString:subscriptionID]) {
+            target = self.subscriptionStorage[i];
+            targetIndex = i;
+            break;
+        }
+    }
+    if (!target) { [self.lock unlock]; return NO; }
+    NSMutableArray<NSString *> *deleted = [NSMutableArray arrayWithArray:target.deletedMethodRuleKeys ?: @[]];
+    NSMutableSet<NSString *> *deletedSet = [NSMutableSet setWithArray:deleted];
+    BOOL changed = NO;
+    for (id item in keys) {
+        if (![item isKindOfClass:NSString.class] || [(NSString *)item length] == 0) continue;
+        if ([deletedSet containsObject:item]) continue;
+        [deletedSet addObject:item];
+        [deleted addObject:item];
+        changed = YES;
+    }
+    if (!changed) { [self.lock unlock]; return YES; }
+    FLEXingNetworkSubscription *snapshot = [self _deepCopiedSubscription:target];
+    target.deletedMethodRuleKeys = [deleted copy];
     BOOL ok = [self _persistLocked:YES error:outError];
     if (!ok && targetIndex < self.subscriptionStorage.count) {
         self.subscriptionStorage[targetIndex] = snapshot;
@@ -1503,6 +1553,11 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
                 if (key.length > 0) [deletedSet addObject:key];
             }
             existing.deletedRuleKeys = [deletedSet.allObjects copy];
+            NSMutableSet<NSString *> *deletedMethodSet = [NSMutableSet setWithArray:existing.deletedMethodRuleKeys ?: @[]];
+            for (NSString *key in incoming.deletedMethodRuleKeys ?: @[]) {
+                if (key.length > 0) [deletedMethodSet addObject:key];
+            }
+            existing.deletedMethodRuleKeys = [deletedMethodSet.allObjects copy];
             NSMutableArray<FLEXingNetworkRule *> *merged = [existing.rules mutableCopy] ?: [NSMutableArray array];
             NSMutableSet<NSString *> *seen = [NSMutableSet set];
             for (FLEXingNetworkRule *r in merged) [seen addObject:[r dedupeKey]];

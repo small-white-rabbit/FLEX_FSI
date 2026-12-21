@@ -71,7 +71,8 @@ typedef NS_ENUM(NSInteger, FLEXingRuleValueType) {
 
 // 规则来源
 typedef NS_ENUM(NSInteger, FLEXingRuleSource) {
-    FLEXingRuleSourceLocal = 0,     // 本地手动创建
+    FLEXingRuleSourceLocal = 0,         // 本地手动创建 / 导入
+    FLEXingRuleSourceSubscription = 1,  // 订阅源自动更新（subscriptionID / subscriptionName 记录归属）
 };
 
 // ─── 广告优先级决策层枚举（FLEXing_AdPriority_Design.md §7.2，骨架新增） ──────
@@ -344,6 +345,9 @@ FOUNDATION_EXPORT BOOL FLEXingEvaluateLegacyCondition(NSString * _Nullable keyPa
 
 // 来源
 @property (nonatomic) FLEXingRuleSource source;
+/// source == FLEXingRuleSourceSubscription 时记录所属订阅；本地规则为 nil。
+@property (nonatomic, copy, nullable) NSString *subscriptionID;
+@property (nonatomic, copy, nullable) NSString *subscriptionName;
 
 // ─── 广告优先级决策层扩展字段（§7.2，骨架新增，schemaVersion 保持 1）────
 // 全部为可选字段，旧规则反序列化时均有安全缺省值；批次 0 只负责承载与展示，

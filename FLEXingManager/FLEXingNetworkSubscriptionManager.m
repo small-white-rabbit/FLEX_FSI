@@ -9,10 +9,78 @@
 #import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Shared/FLEXingNetworkRuleModel.h"
 #import "../Shared/FLEXingConfig.h"
+#import "../Patches/FLEXingRuleModel.h"
+#import "../Patches/FLEXingRuleStore.h"
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <string.h>
 
 static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
+
+/// 是否是 plist（二进制 bplist 或 XML plist），避免对普通规则文本做无谓的 plist 解析。
+static BOOL FLEXingSubscriptionPayloadLooksLikePlist(NSData *data) {
+    if (data.length == 0) return NO;
+    if (data.length >= 6 && memcmp(data.bytes, "bplist", 6) == 0) return YES;
+    const uint8_t *bytes = data.bytes;
+    NSUInteger len = MIN(data.length, (NSUInteger)256);
+    NSUInteger i = 0;
+    while (i < len && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n' ||
+                       bytes[i] == 0xEF || bytes[i] == 0xBB || bytes[i] == 0xBF)) {
+        i++;
+    }
+    if (i + 5 <= len && memcmp(bytes + i, "<?xml", 5) == 0) return YES;
+    if (i + 6 <= len && memcmp(bytes + i, "<plist", 6) == 0) return YES;
+    return NO;
+}
+
+/// 判断 JSON 字典是否像一条方法规则（FLEXingRule）：必须有 bundleIdentifier，
+/// 且带方法规则特征字段。网络规则 JSON 用 pattern / type / appScope，不会误判。
+static BOOL FLEXingSubscriptionItemLooksLikeMethodRule(id item) {
+    if (![item isKindOfClass:NSDictionary.class]) return NO;
+    NSDictionary *dict = item;
+    id bundle = dict[@"bundleIdentifier"];
+    if (![bundle isKindOfClass:NSString.class] || [(NSString *)bundle length] == 0) return NO;
+    return dict[@"className"] != nil || dict[@"selector"] != nil || dict[@"layer"] != nil ||
+           dict[@"action"] != nil || dict[@"ruleUUID"] != nil || dict[@"schemaVersion"] != nil;
+}
+
+/// 从订阅 JSON 中提取方法规则：支持规则数组、{"rules":[...]}、{"methodRules":[...]}、
+/// 单个规则对象；同一个订阅内容里同时带网络规则与方法规则时各自解析。
+static NSArray<FLEXingRule *> *FLEXingSubscriptionMethodRulesFromJSONObject(id json, NSUInteger *outSkipped) {
+    NSMutableArray *candidates = [NSMutableArray array];
+    if ([json isKindOfClass:NSArray.class]) {
+        [candidates addObjectsFromArray:json];
+    } else if ([json isKindOfClass:NSDictionary.class]) {
+        NSDictionary *dict = json;
+        if ([dict[@"methodRules"] isKindOfClass:NSArray.class]) {
+            [candidates addObjectsFromArray:dict[@"methodRules"]];
+        }
+        if ([dict[@"rules"] isKindOfClass:NSArray.class]) {
+            for (id item in dict[@"rules"]) {
+                if (FLEXingSubscriptionItemLooksLikeMethodRule(item)) [candidates addObject:item];
+            }
+        }
+        if (candidates.count == 0 && FLEXingSubscriptionItemLooksLikeMethodRule(dict)) {
+            [candidates addObject:dict];
+        }
+    }
+    NSMutableArray<FLEXingRule *> *rules = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSUInteger skipped = 0;
+    for (id item in candidates) {
+        if (!FLEXingSubscriptionItemLooksLikeMethodRule(item)) { skipped++; continue; }
+        FLEXingRule *rule = [FLEXingRule fromDictionary:item];
+        if (!rule || rule.bundleIdentifier.length == 0) { skipped++; continue; }
+        NSString *key = [rule deduplicationKey];
+        if (key.length > 0) {
+            if ([seen containsObject:key]) { skipped++; continue; }
+            [seen addObject:key];
+        }
+        [rules addObject:rule];
+    }
+    if (outSkipped) *outSkipped = skipped;
+    return [rules copy];
+}
 
 /// User-Agent 里的版本号从 App 的 Info.plist 读取，避免像以前那样硬编码 `FLEXing/2.4` 与真实版本脱节。
 static NSString *FLEXingSubscriptionUserAgent(void) {
@@ -188,6 +256,7 @@ static NSString *FLEXingSubscriptionUserAgent(void) {
     BOOL success = NO;
     NSString *message = nil;
     NSArray<FLEXingNetworkRule *> *parsedRules = nil;
+    NSArray<FLEXingRule *> *parsedMethodRules = nil;
 
     if (requestError) {
         // 独立 App 没有联网权限 / 蜂窝权限被系统拒绝时，底层报错为
@@ -225,28 +294,98 @@ static NSString *FLEXingSubscriptionUserAgent(void) {
                 NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
                 text = [[NSString alloc] initWithData:payload encoding:gb];
             }
-            if (text.length == 0) {
-                message = @"无法识别订阅文本编码";
-            } else {
-                NSString *parseError = nil;
-                parsedRules = FLEXingNetworkRulesFromText(text, &parseError);
-                if (parsedRules.count == 0) {
-                    message = parseError ?: @"未解析到有效规则";
-                } else {
-                    success = YES;
+
+            // ① 先按 JSON 解析：可能是方法规则（规则数组 / {"rules":[...]} / {"methodRules":[...]}），
+            //    也可能是统一导出包（同时带 networkRules 与方法规则）。
+            id json = nil;
+            if (text.length > 0) {
+                NSData *jsonData = [text dataUsingEncoding:NSUTF8StringEncoding];
+                if (jsonData.length > 0) {
+                    NSError *jsonError = nil;
+                    id parsed = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:&jsonError];
+                    if ([parsed isKindOfClass:NSArray.class] || [parsed isKindOfClass:NSDictionary.class]) {
+                        json = parsed;
+                    }
                 }
+            }
+            NSUInteger methodSkipped = 0;
+            if (json) {
+                parsedMethodRules = FLEXingSubscriptionMethodRulesFromJSONObject(json, &methodSkipped);
+            } else if (FLEXingSubscriptionPayloadLooksLikePlist(payload)) {
+                // ② 不是 JSON 时尝试 Flex3 patches.plist；不是 Flex3 格式返回 nil。
+                parsedMethodRules = [FLEXingRuleStore rulesFromFlex3PlistData:payload skipped:&methodSkipped];
+            }
+
+            // ③ 网络规则：文本 / JSON 统一走网络规则解析器；已从 Flex3 plist 解析出方法规则时
+            //    不再把二进制 plist 当文本解析。
+            NSString *parseError = nil;
+            if (json || parsedMethodRules.count == 0) {
+                if (text.length > 0) parsedRules = FLEXingNetworkRulesFromText(text, &parseError);
+            }
+
+            if (parsedRules.count == 0 && parsedMethodRules.count == 0) {
+                if (text.length == 0) {
+                    message = @"无法识别订阅文本编码";
+                } else if (json) {
+                    message = @"JSON 中没有可识别的网络规则或方法规则";
+                } else {
+                    message = parseError ?: @"未解析到有效规则";
+                }
+            } else {
+                success = YES;
             }
         }
     }
 
     if (success) {
-        [store finishUpdateForSubscriptionID:subscriptionID
-                                       rules:parsedRules
-                                errorMessage:nil
-                                      atDate:[NSDate date]
-                                       error:nil];
-        message = [NSString stringWithFormat:@"已更新 %lu 条规则", (unsigned long)parsedRules.count];
-    } else {
+        FLEXingNetworkSubscription *sub = [store subscriptionWithID:subscriptionID];
+        if (!sub) {
+            success = NO;
+            message = @"订阅不存在";
+        } else {
+            // 方法规则写入规则库（与本地规则同一份文件、同一套执行引擎），按订阅整体替换。
+            NSError *methodError = nil;
+            NSDictionary<NSString *, NSNumber *> *methodResult =
+                [[FLEXingRuleStore sharedStore] replaceSubscriptionRules:(parsedMethodRules ?: @[])
+                                                         subscriptionID:subscriptionID
+                                                       subscriptionName:sub.name
+                                                    subscriptionEnabled:sub.enabled
+                                                            deletedKeys:sub.deletedMethodRuleKeys
+                                                                  error:&methodError];
+            if (![methodResult[@"ok"] boolValue]) {
+                success = NO;
+                message = [NSString stringWithFormat:@"方法规则写入失败：%@",
+                           methodError.localizedDescription ?: @"无法写入规则文件"];
+            } else {
+                NSError *networkError = nil;
+                BOOL networkOK = [store finishUpdateForSubscriptionID:subscriptionID
+                                                                rules:(parsedRules ?: @[])
+                                                         errorMessage:nil
+                                                               atDate:[NSDate date]
+                                                                error:&networkError];
+                if (!networkOK) {
+                    success = NO;
+                    message = [NSString stringWithFormat:@"网络规则写入失败：%@",
+                               networkError.localizedDescription ?: @"无法写入网络规则文件"];
+                } else {
+                    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+                    if (parsedRules.count > 0) {
+                        [parts addObject:[NSString stringWithFormat:@"网络规则 %lu 条",
+                                          (unsigned long)parsedRules.count]];
+                    }
+                    if (parsedMethodRules.count > 0) {
+                        [parts addObject:[NSString stringWithFormat:@"方法规则 %lu 条",
+                                          (unsigned long)parsedMethodRules.count]];
+                    }
+                    message = parts.count > 0
+                        ? [NSString stringWithFormat:@"已更新 %@", [parts componentsJoinedByString:@" · "]]
+                        : @"已更新 0 条规则";
+                }
+            }
+        }
+    }
+
+    if (!success) {
         // 失败保留旧规则，仅记录错误与下次重试时间
         [store finishUpdateForSubscriptionID:subscriptionID
                                        rules:nil

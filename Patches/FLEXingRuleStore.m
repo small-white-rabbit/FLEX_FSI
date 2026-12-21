@@ -5,6 +5,7 @@
 
 #import "FLEXingRuleStore.h"
 #import "Shared/FLEXingConfig.h"
+#import "Shared/FLEXingNetworkRuleStore.h"
 #import <sys/stat.h>
 #import <errno.h>
 #import <stdio.h>
@@ -97,6 +98,11 @@ NSString * const FLEXingRuleStoreDidReloadNotification = @"com.roothide.flexpatc
 - (BOOL)_saveLocalRulesMergedLocked:(NSArray<FLEXingRule *> *)rules error:(NSError *__autoreleasing *)error;
 - (BOOL)_deleteLocalRuleWithUUIDLocked:(NSString *)uuid error:(NSError *__autoreleasing *)error;
 - (BOOL)_deleteLocalRulesWithUUIDsLocked:(NSArray<NSString *> *)uuids error:(NSError *__autoreleasing *)error;
+/// 规则是否属于指定订阅源（source == Subscription 且 subscriptionID 一致）。
+- (BOOL)_ruleBelongsToSubscription:(FLEXingRule *)rule subscriptionID:(NSString *)subscriptionID;
+/// 用户删除订阅方法规则后，把去重键记入网络规则存储里该订阅的 deletedMethodRuleKeys，
+/// 避免下次订阅更新又把这条规则带回来。
+- (void)_recordDeletedMethodRuleKeysForRules:(NSArray<FLEXingRule *> *)rules;
 - (BOOL)persistCurrentRulesWithError:(NSError *__autoreleasing *)error;
 /// 取当前「启停改动代号」：写盘前记下，写盘完成后比对，避免把写盘期间的新改动误标为已落盘。
 - (NSUInteger)_pendingEnabledGenerationSnapshot;
@@ -460,6 +466,12 @@ static NSString * const FLEXingContainerRulesRelativePath =
             [sharedModified compare:source[@"modified"]] == NSOrderedAscending;
 
         for (FLEXingRule *rule in rules) {
+            // 订阅方法规则只由管理端写入共享文件：容器镜像里出现共享列表里没有的
+            // 订阅规则（按 UUID 对不上），说明它已被订阅更新移除或订阅已删除，
+            // 绝不能从旧镜像里「复活」。
+            if (rule.source == FLEXingRuleSourceSubscription) {
+                if (rule.ruleUUID.length == 0 || !uuidIndex[rule.ruleUUID]) continue;
+            }
             // 以 ruleUUID 合并：不同 UUID 的规则一律保留。
             // 旧实现按 deduplicationKey 合并，同类的多条元素规则（例如同一页面
             // 批量添加多个 UIButton）去重键相同，会互相覆盖，表现为“规则添加
@@ -658,9 +670,13 @@ static NSString * const FLEXingContainerRulesRelativePath =
     NSMutableArray<FLEXingRule *> *reloaded =
         [self _loadRulesFromCandidates:[FLEXingRuleStore localRulesPathCandidates]
                              localPath:[FLEXingRuleStore processLocalRulesPath]];
-    // 来源以「文件归属」为准：本地文件里的规则一律视为本地。
+    // 来源校验：本地文件里的普通规则一律视为本地；订阅方法规则（source=Subscription
+    // 且带 subscriptionID）保留来源与归属，否则重载后会丢失订阅标识、无法再按订阅更新/删除。
     for (FLEXingRule *rule in reloaded) {
+        if (rule.source == FLEXingRuleSourceSubscription && rule.subscriptionID.length > 0) continue;
         rule.source = FLEXingRuleSourceLocal;
+        rule.subscriptionID = nil;
+        rule.subscriptionName = nil;
     }
 
     // 落盘前的启停改动只存在于内存里：在锁内把「当前内存」的启停值叠到新读出的规则上，
@@ -728,9 +744,22 @@ static NSString * const FLEXingContainerRulesRelativePath =
     if (localPath.length == 0) {
         return result;
     }
+    BOOL sharedFileExists = [FLEXingRuleStore _newestModificationDateForCandidates:sharedCandidates] != nil;
 
     NSMutableArray<FLEXingRule *> *localRules = [self _loadRulesFromPath:localPath];
     for (FLEXingRule *localRule in localRules) {
+        // 订阅方法规则以共享文件为准：进程本地镜像里共享文件已经没有的订阅规则
+        // 说明已被订阅更新移除或订阅已删除，不合并回来（否则旧规则会在注入进程里继续生效）。
+        if (sharedFileExists && localRule.source == FLEXingRuleSourceSubscription) {
+            BOOL existsInShared = NO;
+            for (FLEXingRule *sharedRule in result) {
+                if ([sharedRule.ruleUUID isEqualToString:localRule.ruleUUID]) {
+                    existsInShared = YES;
+                    break;
+                }
+            }
+            if (!existsInShared) continue;
+        }
         NSUInteger index = NSNotFound;
         for (NSUInteger i = 0; i < result.count; i++) {
             if ([result[i].ruleUUID isEqualToString:localRule.ruleUUID]) {
@@ -1572,6 +1601,265 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
 #endif
 }
 
+// ─── 订阅源方法规则（source == FLEXingRuleSourceSubscription）──────────────────
+
+- (BOOL)_ruleBelongsToSubscription:(FLEXingRule *)rule subscriptionID:(NSString *)subscriptionID {
+    if (![rule isKindOfClass:FLEXingRule.class]) return NO;
+    if (rule.source != FLEXingRuleSourceSubscription) return NO;
+    return rule.subscriptionID.length > 0 && [rule.subscriptionID isEqualToString:subscriptionID];
+}
+
+- (NSArray<FLEXingRule *> *)subscriptionRulesForSubscriptionID:(NSString *)subscriptionID {
+    if (subscriptionID.length == 0) return @[];
+    [_lock lock];
+    NSMutableArray<FLEXingRule *> *result = [NSMutableArray array];
+    for (FLEXingRule *rule in _localRules) {
+        if ([self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID]) [result addObject:rule];
+    }
+    [_lock unlock];
+    return [result copy];
+}
+
+- (NSUInteger)subscriptionRuleCountForSubscriptionID:(NSString *)subscriptionID {
+    if (subscriptionID.length == 0) return 0;
+    NSUInteger count = 0;
+    [_lock lock];
+    for (FLEXingRule *rule in _localRules) {
+        if ([self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID]) count++;
+    }
+    [_lock unlock];
+    return count;
+}
+
+- (NSUInteger)enabledSubscriptionRuleCountForSubscriptionID:(NSString *)subscriptionID {
+    if (subscriptionID.length == 0) return 0;
+    NSUInteger count = 0;
+    [_lock lock];
+    for (FLEXingRule *rule in _localRules) {
+        if ([self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID] && rule.enabled) count++;
+    }
+    [_lock unlock];
+    return count;
+}
+
+- (NSDictionary<NSString *, NSNumber *> *)replaceSubscriptionRules:(NSArray<FLEXingRule *> *)rules
+                                                   subscriptionID:(NSString *)subscriptionID
+                                                 subscriptionName:(NSString *)subscriptionName
+                                              subscriptionEnabled:(BOOL)subscriptionEnabled
+                                                      deletedKeys:(NSArray<NSString *> *)deletedKeys
+                                                            error:(NSError *__autoreleasing *)error {
+    NSDictionary *failed = @{@"added": @0, @"updated": @0, @"removed": @0, @"skipped": @0, @"ok": @NO};
+    if (subscriptionID.length == 0) {
+        if (error) *error = [NSError errorWithDomain:@"FLEXingRuleStore" code:1
+                                            userInfo:@{NSLocalizedDescriptionKey: @"订阅 ID 为空"}];
+        return failed;
+    }
+    NSRecursiveLock *ioLock = FLEXingRuleIOLock();
+    [ioLock lock];
+    NSUInteger enabledGeneration = [self _pendingEnabledGenerationSnapshot];
+    NSSet<NSString *> *deletedSet = [NSSet setWithArray:deletedKeys ?: @[]];
+
+    [_lock lock];
+    NSArray<FLEXingRule *> *previousRules = _localRules;
+    NSMutableArray<FLEXingRule *> *oldRules = [NSMutableArray array];
+    for (FLEXingRule *rule in _localRules) {
+        if ([self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID]) [oldRules addObject:rule];
+    }
+    NSMutableDictionary<NSString *, FLEXingRule *> *oldByKey = [NSMutableDictionary dictionary];
+    for (FLEXingRule *rule in oldRules) {
+        NSString *key = [rule deduplicationKey];
+        if (key.length > 0 && !oldByKey[key]) oldByKey[key] = rule;
+    }
+
+    NSMutableArray<FLEXingRule *> *prepared = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSUInteger added = 0, updated = 0, skipped = 0;
+    BOOL changed = NO;
+    for (FLEXingRule *incoming in rules ?: @[]) {
+        if (![incoming isKindOfClass:FLEXingRule.class]) { skipped++; continue; }
+        if (incoming.bundleIdentifier.length == 0) { skipped++; continue; }
+        NSString *key = [incoming deduplicationKey];
+        if (key.length == 0) { skipped++; continue; }
+        if ([deletedSet containsObject:key]) { skipped++; continue; }
+        if ([seen containsObject:key]) { skipped++; continue; }
+        [seen addObject:key];
+
+        FLEXingRule *existing = oldByKey[key];
+        FLEXingRule *copy = [incoming copy];
+        copy.source = FLEXingRuleSourceSubscription;
+        copy.subscriptionID = subscriptionID;
+        copy.subscriptionName = subscriptionName;
+        if (existing) {
+            copy.ruleUUID = existing.ruleUUID;
+            copy.enabled = existing.enabled;
+            copy.pinned = existing.pinned;
+            if (![[existing toDictionary] isEqualToDictionary:[copy toDictionary]]) changed = YES;
+            updated++;
+        } else {
+            copy.ruleUUID = [NSUUID UUID].UUIDString;
+            if (!subscriptionEnabled) copy.enabled = NO;
+            changed = YES;
+            added++;
+        }
+        [prepared addObject:copy];
+    }
+    NSUInteger removed = 0;
+    for (FLEXingRule *old in oldRules) {
+        NSString *key = [old deduplicationKey];
+        if (key.length > 0 && [seen containsObject:key]) continue;
+        removed++;
+        changed = YES;
+    }
+
+    if (changed) {
+        NSMutableArray<FLEXingRule *> *merged = [NSMutableArray arrayWithCapacity:_localRules.count + prepared.count];
+        BOOL inserted = NO;
+        for (FLEXingRule *rule in _localRules) {
+            if ([self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID]) {
+                if (!inserted) {
+                    [merged addObjectsFromArray:prepared];
+                    inserted = YES;
+                }
+            } else {
+                [merged addObject:rule];
+            }
+        }
+        if (!inserted) [merged addObjectsFromArray:prepared];
+        _localRules = merged;
+    }
+    NSArray<FLEXingRule *> *snapshot = [_localRules copy];
+    [_lock unlock];
+
+    if (!changed) {
+        [ioLock unlock];
+        return @{@"added": @0, @"updated": @(updated), @"removed": @0, @"skipped": @(skipped), @"ok": @YES};
+    }
+
+#ifndef FLEXING_MANAGER_APP
+    [self _writeRules:snapshot
+        toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
+               error:nil];
+#endif
+    NSError *sharedError = nil;
+    BOOL sharedOK = [self _writeRules:snapshot
+                        toCandidates:[FLEXingRuleStore localRulesPathCandidates]
+                               error:&sharedError];
+    if (!sharedOK) {
+#ifdef FLEXING_MANAGER_APP
+        [_lock lock];
+        _localRules = [previousRules mutableCopy];
+        [_lock unlock];
+        [ioLock unlock];
+        if (error) *error = sharedError;
+        return failed;
+#else
+        NSLog(@"[FlexPatch] 共享目录不可写，订阅方法规则已镜像到本进程沙盒");
+        [ioLock unlock];
+        return @{@"added": @(added), @"updated": @(updated), @"removed": @(removed), @"skipped": @(skipped), @"ok": @YES};
+#endif
+    }
+    [self _clearPendingEnabledIfGenerationMatches:enabledGeneration];
+    [ioLock unlock];
+    return @{@"added": @(added), @"updated": @(updated), @"removed": @(removed), @"skipped": @(skipped), @"ok": @YES};
+}
+
+- (BOOL)deleteSubscriptionRulesWithID:(NSString *)subscriptionID
+                                error:(NSError *__autoreleasing *)error {
+    if (subscriptionID.length == 0) return NO;
+    NSRecursiveLock *ioLock = FLEXingRuleIOLock();
+    [ioLock lock];
+    NSUInteger enabledGeneration = [self _pendingEnabledGenerationSnapshot];
+
+    [_lock lock];
+    NSArray<FLEXingRule *> *previousRules = _localRules;
+    NSMutableArray<FLEXingRule *> *kept = [NSMutableArray array];
+    NSUInteger removed = 0;
+    for (FLEXingRule *rule in _localRules) {
+        if ([self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID]) removed++;
+        else [kept addObject:rule];
+    }
+    if (removed == 0) {
+        [_lock unlock];
+        [ioLock unlock];
+        return YES;
+    }
+    _localRules = kept;
+    NSArray<FLEXingRule *> *snapshot = [_localRules copy];
+    [_lock unlock];
+
+#ifndef FLEXING_MANAGER_APP
+    [self _writeRules:snapshot
+        toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
+               error:nil];
+#endif
+    NSError *sharedError = nil;
+    BOOL sharedOK = [self _writeRules:snapshot
+                        toCandidates:[FLEXingRuleStore localRulesPathCandidates]
+                               error:&sharedError];
+    if (sharedOK) {
+        [self _clearPendingEnabledIfGenerationMatches:enabledGeneration];
+        [ioLock unlock];
+        return YES;
+    }
+#ifdef FLEXING_MANAGER_APP
+    [_lock lock];
+    _localRules = [previousRules mutableCopy];
+    [_lock unlock];
+    [ioLock unlock];
+    if (error) *error = sharedError;
+    return NO;
+#else
+    NSLog(@"[FlexPatch] 共享目录不可写，已从本进程沙盒移除订阅方法规则");
+    [ioLock unlock];
+    return YES;
+#endif
+}
+
+- (NSUInteger)applyEnabled:(BOOL)enabled toSubscriptionRulesWithID:(NSString *)subscriptionID {
+    if (subscriptionID.length == 0) return 0;
+    NSUInteger changed = 0;
+    [_lock lock];
+    for (FLEXingRule *rule in _localRules) {
+        if (![self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID]) continue;
+        if (rule.enabled == enabled) continue;
+        rule.enabled = enabled;
+        changed++;
+    }
+    if (changed > 0) {
+        _hasPendingEnabledChanges = YES;
+        _pendingEnabledGeneration += 1;
+    }
+    [_lock unlock];
+    return changed;
+}
+
+/// 用户删除订阅方法规则后，把去重键记入对应订阅的 deletedMethodRuleKeys：
+/// 后续订阅更新会跳过这些键，直到用户在订阅详情里「清除已删除记录」。
+- (void)_recordDeletedMethodRuleKeysForRules:(NSArray<FLEXingRule *> *)rules {
+    if (rules.count == 0) return;
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *bySubscription = [NSMutableDictionary dictionary];
+    for (FLEXingRule *rule in rules) {
+        if (![rule isKindOfClass:FLEXingRule.class]) continue;
+        if (rule.source != FLEXingRuleSourceSubscription) continue;
+        if (rule.subscriptionID.length == 0) continue;
+        NSString *key = [rule deduplicationKey];
+        if (key.length == 0) continue;
+        NSMutableArray<NSString *> *keys = bySubscription[rule.subscriptionID];
+        if (!keys) {
+            keys = [NSMutableArray array];
+            bySubscription[rule.subscriptionID] = keys;
+        }
+        [keys addObject:key];
+    }
+    if (bySubscription.count == 0) return;
+    FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
+    for (NSString *subscriptionID in bySubscription) {
+        [networkStore addDeletedMethodRuleKeys:bySubscription[subscriptionID]
+                                subscriptionID:subscriptionID
+                                         error:nil];
+    }
+}
+
 // ─── 启停：只改内存 + 合并落盘 ────────────────────────────────────────────────
 // 旧实现是「拿调用方手里的规则对象整条 merge 回写」，有两个隐患：
 //   · 对象可能是 store 重载前的旧快照，回写会把之后发生的修改覆盖掉；
@@ -1763,6 +2051,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
 
     NSError *sharedError = nil;
     if ([self _writeRules:snapshot toCandidates:[FLEXingRuleStore localRulesPathCandidates] error:&sharedError]) {
+        if (target) [self _recordDeletedMethodRuleKeysForRules:@[target]];
         return YES;
     }
 
@@ -1812,6 +2101,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
 
     NSError *sharedError = nil;
     if ([self _writeRules:snapshot toCandidates:[FLEXingRuleStore localRulesPathCandidates] error:&sharedError]) {
+        if (targets.count > 0) [self _recordDeletedMethodRuleKeysForRules:targets];
         return YES;
     }
 #ifdef FLEXING_MANAGER_APP
