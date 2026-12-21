@@ -485,10 +485,12 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     NSUInteger missCount = [self.verdictCounts[@"miss"] unsignedIntegerValue];
     NSString *text = [NSString stringWithFormat:
         @"网络监控中 · 已探测 %lu 个域名 · 生效规则 %lu 条（启用 %lu）\n"
-        @"已拦截 %lu · 允许 %lu · 未命中 %lu · 每 1.5 秒自动刷新",
+        @"已拦截 %lu · 允许 %lu · 未命中 %lu · 每 1.5 秒自动刷新\n"
+        @"%@",
         (unsigned long)self.entries.count, (unsigned long)self.effectiveRules.count,
         (unsigned long)enabled, (unsigned long)blockCount, (unsigned long)allowCount,
-        (unsigned long)missCount];
+        (unsigned long)missCount,
+        [FLEXingNetworkFilterRuntime diagnosticsSummary]];
     [self layoutHeaderWithText:text];
 }
 
@@ -894,11 +896,17 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [weakSelf addRuleWithType:FLEXingNetworkRuleTypeDomain
                            action:FLEXingNetworkRuleActionBlock pattern:entry.host];
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"拦截此域名后缀（含子域名，仅当前 App）"
+    // 「域名后缀」按基域名（eTLD+1）拦截：123456.xxx.com → xxx.com，
+    // 这样同一广告域下任意随机前缀子域名（123456 / 789012 / …）都会被拦截。
+    NSString *suffixPattern = FLEXingNetworkSuffixPatternForHost(entry.host) ?: entry.host;
+    NSString *suffixTitle = [suffixPattern isEqualToString:entry.host]
+        ? @"拦截此域名后缀（含子域名，仅当前 App）"
+        : [NSString stringWithFormat:@"拦截 %@ 后缀（含全部子域名，仅当前 App）", suffixPattern];
+    [sheet addAction:[UIAlertAction actionWithTitle:suffixTitle
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction *action) {
         [weakSelf addRuleWithType:FLEXingNetworkRuleTypeDomainSuffix
-                           action:FLEXingNetworkRuleActionBlock pattern:entry.host];
+                           action:FLEXingNetworkRuleActionBlock pattern:suffixPattern];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"允许此域名（白名单，仅当前 App）"
                                               style:UIAlertActionStyleDefault

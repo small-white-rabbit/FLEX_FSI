@@ -30,6 +30,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// 当前生效匹配器快照（调试/测试用，可为 nil）。
 + (nullable FLEXingNetworkMatcher *)currentMatcher;
 
+/// 诊断摘要（供 FLEX 面板「网络监控 / 网络规则」页显示）：引擎是否运行、授权状态、
+/// 生效规则数、DNS 钩子 / NSURLSession 拦截 / WebView 内容规则是否就绪。
++ (NSString *)diagnosticsSummary;
+
 @end
 
 NS_ASSUME_NONNULL_END

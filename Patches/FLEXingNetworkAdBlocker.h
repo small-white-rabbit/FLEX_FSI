@@ -40,6 +40,11 @@ typedef void (^FLEXingAdProbeCompletion)(NSArray<NSDictionary *> *candidates,
 /// 传入 WKContentRuleList JSON 字符串（空/nil 即关闭并卸载）；内部异步编译，
 /// 新创建或后续导航的 WKWebView 自动挂载编译好的规则列表。
 + (void)setNetworkContentBlockerJSON:(nullable NSString *)json;
+/// 编译好的 WKContentRuleList 是否已就绪（诊断用）。
++ (BOOL)isNetworkRuleListReady;
+/// 把当前已编译的规则列表挂到已经存在的在屏 WKWebView 上：规则是在 WebView 创建之后
+/// 才添加时，旧 WebView 的 configuration 没有这份列表，子资源会继续放行。
++ (void)attachNetworkRulesToExistingWebViews;
 
 /// 已下线：自定义域名名单入口已从 Manager 删除，installer 恒传空名单 + NO。
 /// 保留 API 仅用于读取/清理旧配置，不再注册拦截。

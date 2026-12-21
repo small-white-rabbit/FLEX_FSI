@@ -63,6 +63,7 @@
     self.view.backgroundColor = FLEXingDSColorBackground();
 
     self.patternField = [self makeField:self.rule.pattern placeholder:@"example.com / 关键词 / 正则" keyboard:UIKeyboardTypeURL];
+    [self updatePatternPlaceholder];
     self.hostsIPField = [self makeField:self.rule.hostsIP ?: @"" placeholder:@"仅 Hosts 类型使用，例如 0.0.0.0" keyboard:UIKeyboardTypeNumbersAndPunctuation];
     self.priorityField = [self makeField:[NSString stringWithFormat:@"%ld", (long)self.rule.priority] placeholder:@"默认 100，越大越优先" keyboard:UIKeyboardTypeNumberPad];
     self.appScopeField = [self makeField:self.rule.appScope ?: @"" placeholder:@"留空或 * 表示全部 App；或填 Bundle ID" keyboard:UIKeyboardTypeURL];
@@ -89,6 +90,32 @@
         self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
             initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(doneTapped)];
     }
+}
+
+- (void)updatePatternPlaceholder {
+    if (!self.patternField) return;
+    NSString *placeholder = @"example.com";
+    switch (self.rule.type) {
+        case FLEXingNetworkRuleTypeDomain:
+            placeholder = @"example.com（仅匹配该域名）";
+            break;
+        case FLEXingNetworkRuleTypeDomainSuffix:
+            placeholder = @"example.com（同时匹配 example.com 与全部子域名）";
+            break;
+        case FLEXingNetworkRuleTypeKeyword:
+            placeholder = @"域名或 URL 关键词，例如 ad";
+            break;
+        case FLEXingNetworkRuleTypeIPCIDR:
+            placeholder = @"1.2.3.4 或 10.0.0.0/8";
+            break;
+        case FLEXingNetworkRuleTypeURLRegex:
+            placeholder = @"^https?://ad\\.example\\.com/";
+            break;
+        case FLEXingNetworkRuleTypeHosts:
+            placeholder = @"example.com（Hosts 主机名）";
+            break;
+    }
+    self.patternField.placeholder = placeholder;
 }
 
 - (UITextField *)makeField:(NSString *)text placeholder:(NSString *)placeholder keyboard:(UIKeyboardType)keyboard {
@@ -128,7 +155,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"域名 / 后缀 / Hosts 与关键词由 DNS 层和 URL 加载层共同覆盖；URL 正则仅由 URL 加载层与 WebView 处理；IP/CIDR 在直连 IP 或测试台提供解析 IP 时生效。同优先级下允许规则优先于拦截规则。";
+        return @"域名 / 后缀 / Hosts 与关键词由 DNS 层和 URL 加载层共同覆盖；URL 正则仅由 URL 加载层与 WebView 处理；IP/CIDR 在直连 IP 或测试台提供解析 IP 时生效。同优先级下允许规则优先于拦截规则。\n「域名后缀」填 example.com 会同时匹配 example.com 与任意子域名（如 123456.example.com）；若填 123456.example.com，则只匹配它自身及它的子域名。";
     }
     return nil;
 }
@@ -235,6 +262,7 @@
             NSString *title = FLEXingNetworkRuleTypeDisplayName((FLEXingNetworkRuleType)t);
             [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
                 self.rule.type = (FLEXingNetworkRuleType)t;
+                [self updatePatternPlaceholder];
                 [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
                               withRowAnimation:UITableViewRowAnimationNone];
             }]];

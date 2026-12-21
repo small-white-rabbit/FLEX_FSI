@@ -426,7 +426,9 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"探测记录只保存在当前 App 进程内（最多 400 条），不写盘、不上传。在这里添加的规则会写入网络规则存储并立即生效，同时通过 Darwin 通知同步到 FLEXing 管理端。";
+        return [NSString stringWithFormat:
+            @"探测记录只保存在当前 App 进程内（最多 400 条），不写盘、不上传。在这里添加的规则会写入网络规则存储并立即生效，同时通过 Darwin 通知同步到 FLEXing 管理端。\n%@",
+            [FLEXingNetworkFilterRuntime diagnosticsSummary]];
     }
     if (section == 1) {
         return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求都会被记录；点一条记录可快速添加拦截 / 允许规则。WKWebView 内部子资源可能不经过本进程，因此不一定出现在这里。";
@@ -685,12 +687,18 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
                            action:FLEXingNetworkRuleActionBlock
                           pattern:entry.host];
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"拦截此域名后缀（含子域名）"
+    // 「域名后缀」按基域名（eTLD+1）拦截：123456.xxx.com → xxx.com，
+    // 这样同一广告域下任意随机前缀子域名都会被拦截。
+    NSString *suffixPattern = FLEXingNetworkSuffixPatternForHost(entry.host) ?: entry.host;
+    NSString *suffixTitle = [suffixPattern isEqualToString:entry.host]
+        ? @"拦截此域名后缀（含子域名）"
+        : [NSString stringWithFormat:@"拦截 %@ 后缀（含全部子域名）", suffixPattern];
+    [sheet addAction:[UIAlertAction actionWithTitle:suffixTitle
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction *action) {
         [weakSelf addRuleWithType:FLEXingNetworkRuleTypeDomainSuffix
                            action:FLEXingNetworkRuleActionBlock
-                          pattern:entry.host];
+                          pattern:suffixPattern];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"允许此域名（白名单）"
                                               style:UIAlertActionStyleDefault
@@ -819,7 +827,7 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
         add(FLEXingNetworkRuleTypeDomain, FLEXingNetworkRuleActionBlock, @"example.com");
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"域名后缀拦截（含子域名）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        add(FLEXingNetworkRuleTypeDomainSuffix, FLEXingNetworkRuleActionBlock, @"example.com");
+        add(FLEXingNetworkRuleTypeDomainSuffix, FLEXingNetworkRuleActionBlock, @"example.com（含全部子域名）");
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"关键词拦截" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         add(FLEXingNetworkRuleTypeKeyword, FLEXingNetworkRuleActionBlock, @"域名或 URL 关键词，例如 ad");

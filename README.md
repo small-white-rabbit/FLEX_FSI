@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.2-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.3-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -634,6 +634,7 @@ FLEX_FSI/
 **规则类型与动作**
 
 - 类型：域名（Domain）、域名后缀（DomainSuffix）、关键词（Keyword）、IP/CIDR（IPv4 / IPv6）、URL 正则（URLRegex）、Hosts（域名 → IP）。
+- 域名后缀语义：`example.com` 同时匹配 `example.com` 与任意子域名（`123456.example.com`、`a.b.example.com`）；从网络监控 / 网络规则页一键「拦截此域名后缀」时按基域名（eTLD+1）生成规则，例如对 `123456.xxx.com` 生成后缀 `xxx.com`，覆盖该域下所有随机前缀子域名（支持 `com.cn` / `co.uk` / `com.hk` 等二级公共后缀）。
 - 动作：拦截（Block）/ 允许（Allow），支持优先级（数值越大越优先，默认 100）、去重键（appScope + type + pattern + hostsIP）、App 作用域（留空或 `*` = 全部 App，否则精确 Bundle ID）。
 - 匹配优先级：优先级高者优先 → 同优先级允许先于拦截 → 类型精确度（域名 > Hosts > URL 正则 > 后缀 > 关键词 > IP/CIDR）。
 
@@ -688,6 +689,17 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.3：修复「拦截此域名后缀」对随机前缀子域名不生效**
+
+- 根因：网络监控页 / 网络规则页对某条记录点「拦截此域名后缀」时，直接把该条记录的完整主机名（如 `123456.xxx.com`）当作后缀规则，结果只拦截 `123456.xxx.com` 自身及其子域名，同一广告域下换了随机前缀（`789012.xxx.com`）就不再命中，看起来像「拦截域名没效果」。
+- 修复：新增 `FLEXingNetworkSuffixPatternForHost`（`Shared/FLEXingNetworkRuleModel`），按基域名（eTLD+1）推导后缀规则内容：`123456.xxx.com` → `xxx.com`，`a.b.example.com.cn` → `example.com.cn`，IP / 单标签主机原样保留；网络监控页与网络规则页的「拦截…后缀」一键添加改为使用基域名，菜单标题同步显示实际生效的后缀（如「拦截 xxx.com 后缀（含全部子域名）」）。
+- 规则编辑页（管理端新建 / 编辑网络规则）按当前类型动态显示内容占位提示（域名后缀显示「同时匹配 example.com 与全部子域名」），页脚补充后缀规则匹配范围说明；手动填写 `123456.example.com` 作为后缀时仍按字面后缀生效，不做隐式改写。
+- 重新核查并加固域名拦截执行链（此前「感觉没作用」的几处真实缺口）：
+  - NSURLSession 覆盖：只靠 `+[NSURLProtocol registerClass:]` 对 NSURLSession 并不可靠（会话配置的 `protocolClasses` 在创建时已定型，App 早期创建的会话或显式设置过 `protocolClasses` 的配置不会带上本协议）。新增 `-[NSURLSessionConfiguration protocolClasses]` 钩子，把所有配置的协议列表最前面插入拦截协议（不命中时返回 `NO` 继续走系统协议），保证 NSURLSession 与 NSURLConnection 两条路都被覆盖；同时支持 `ws` / `wss`。
+  - DNS 钩子：`MSHookFunction` / `getaddrinfo` 符号暂时缺失时不再永久标记已安装，后续每次 reload 重试；补充挂钩 `gethostbyname`，覆盖老式解析路径。
+  - WebView 层：`WKContentRuleList` 编译完成后自动补挂到已存在的在屏 WKWebView（规则往往是 App 运行中才添加，旧 WebView 之前拿不到规则列表）；规则变更时先 `removeContentRuleList:` 旧列表再挂新列表，清空规则时摘掉旧列表，避免删掉的拦截残留。
+  - 诊断可视化：`FLEXingNetworkFilterRuntime +diagnosticsSummary` 汇总「拦截引擎是否运行 / 当前 App 是否授权 / 生效规则与拦截规则数 / DNS 钩子是否安装 / NSURLSession 是否注入 / WebView 规则是否编译」，显示在 FLEX「net」网络监控页状态头与「网络规则」页首节页脚，便于直接在设备上确认每一层是否就绪。
 
 **3.7.2：修复 ads 潜在广告类加入规则后列表不刷新；网络规则页补齐手势多选；不可选行不再出现勾选框**
 

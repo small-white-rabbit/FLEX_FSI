@@ -414,26 +414,59 @@ static BOOL FLEXingClassDefinesSelector(Class cls, SEL selector) {
 
 /// 独立网络规则引擎：把已编译的 WKContentRuleList 挂到 WebView 的
 /// userContentController 上（每个 controller 只挂一次）。
-static void FLEXingAttachNetworkRulesToConfiguration(WKWebViewConfiguration *configuration) {
-    if (!configuration) return;
+static void FLEXingDetachNetworkRulesFromController(WKUserContentController *controller) {
+    if (!controller) return;
+    id previous = objc_getAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey);
+    if (![previous isKindOfClass:WKContentRuleList.class]) return;
+    @try {
+        [controller removeContentRuleList:(WKContentRuleList *)previous];
+    } @catch (NSException *exception) {
+        FLEXingTraceLaunch(@"netrules.webview.detach.exception", exception.reason ?: @"unknown");
+    }
+    objc_setAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void FLEXingAttachNetworkRulesToController(WKUserContentController *controller) {
+    if (!controller) return;
     WKContentRuleList *list = nil;
     [FLEXingAdBlockLock() lock];
     list = gFLEXingNetworkRuleList;
     [FLEXingAdBlockLock() unlock];
-    if (!list) return;
+    if (!list) {
+        FLEXingDetachNetworkRulesFromController(controller);
+        return;
+    }
+    id previous = objc_getAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey);
+    if (previous == list) return;
+    // 规则变更会编译出新的 WKContentRuleList：先摘掉旧列表再挂新列表，
+    // 否则旧拦截规则会一直留在 WebView 上（用户删掉的规则仍然被拦）。
+    if ([previous isKindOfClass:WKContentRuleList.class]) {
+        @try {
+            [controller removeContentRuleList:(WKContentRuleList *)previous];
+        } @catch (NSException *exception) {
+            FLEXingTraceLaunch(@"netrules.webview.detach.exception", exception.reason ?: @"unknown");
+        }
+        objc_setAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    @try {
+        [controller addContentRuleList:list];
+        objc_setAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey, list,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } @catch (NSException *exception) {
+        FLEXingTraceLaunch(@"netrules.webview.attach.exception", exception.reason ?: @"unknown");
+    }
+}
+
+static void FLEXingAttachNetworkRulesToConfiguration(WKWebViewConfiguration *configuration) {
+    if (!configuration) return;
     WKUserContentController *controller = configuration.userContentController;
     if (!controller) {
         controller = [WKUserContentController new];
         configuration.userContentController = controller;
     }
-    if (objc_getAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey)) return;
-    objc_setAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    @try {
-        [controller addContentRuleList:list];
-    } @catch (NSException *exception) {
-        FLEXingTraceLaunch(@"netrules.webview.attach.exception", exception.reason ?: @"unknown");
-    }
+    FLEXingAttachNetworkRulesToController(controller);
 }
 
 static BOOL FLEXingHasNetworkRuleList(void) {
@@ -890,7 +923,13 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
     gFLEXingNetworkRuleListJSON = trimmed.length > 0 ? [trimmed copy] : nil;
     if (trimmed.length == 0) gFLEXingNetworkRuleList = nil;
     [FLEXingAdBlockLock() unlock];
-    if (trimmed.length == 0) return;
+    if (trimmed.length == 0) {
+        // 规则清空：把已经挂在旧 WebView 上的规则列表摘掉，避免残留旧拦截。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self attachNetworkRulesToExistingWebViews];
+        });
+        return;
+    }
 
     Class ruleListStoreClass = NSClassFromString(@"WKContentRuleListStore");
     if (!ruleListStoreClass) return;
@@ -911,10 +950,25 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
         [FLEXingAdBlockLock() unlock];
         FLEXingTraceLaunch(@"netrules.webview.compile.ok",
             [NSString stringWithFormat:@"len=%lu", (unsigned long)trimmed.length]);
+        // 规则往往是 App 已经在跑之后才加的：把新编译好的列表补挂到现有在屏 WebView。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self attachNetworkRulesToExistingWebViews];
+        });
     };
     [(id)store compileContentRuleListForIdentifier:@"FLEXingNetworkRules"
                             encodedContentRuleList:trimmed
                                   completionHandler:completion];
+}
+
++ (BOOL)isNetworkRuleListReady {
+    return FLEXingHasNetworkRuleList();
+}
+
++ (void)attachNetworkRulesToExistingWebViews {
+    for (WKWebView *webView in FLEXingVisibleWebViews()) {
+        WKUserContentController *controller = webView.configuration.userContentController;
+        FLEXingAttachNetworkRulesToController(controller);
+    }
 }
 
 + (void)setWebAdSelectors:(NSArray<NSString *> *)selectors {

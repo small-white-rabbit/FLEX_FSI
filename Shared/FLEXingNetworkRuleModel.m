@@ -177,6 +177,41 @@ NSString * _Nullable FLEXingNetworkNormalizeHost(NSString * _Nullable raw) {
     return s.length > 0 ? s : nil;
 }
 
+/// 常见的二级公共后缀标签（com.cn / co.uk / com.hk 等）：当最后两段形如
+/// `com.xx` / `co.xx` 时，后缀本身占两段，基域名要多保留一段。
+static NSSet<NSString *> *FLEXingNetCompoundSecondLevelLabels(void) {
+    static NSSet<NSString *> *set;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        set = [NSSet setWithArray:@[@"com", @"net", @"org", @"gov", @"edu", @"ac", @"co",
+                                    @"ne", @"or", @"mil", @"sch", @"go", @"gob", @"gouv",
+                                    @"nic", @"res", @"idv", @"muni", @"ed", @"lg"]];
+    });
+    return set;
+}
+
+NSString * _Nullable FLEXingNetworkSuffixPatternForHost(NSString * _Nullable raw) {
+    NSString *host = FLEXingNetworkNormalizeHost(raw);
+    if (host.length == 0) return nil;
+    // IP 字面量没有「子域名」概念，原样返回。
+    if (FLEXingNetIsIPAddress(host)) return host;
+    NSArray<NSString *> *labels = [host componentsSeparatedByString:@"."];
+    if (labels.count <= 2) return host;
+    for (NSString *label in labels) {
+        if (label.length == 0) return host;
+    }
+    NSString *last = labels.lastObject;
+    NSString *secondLast = labels[labels.count - 2];
+    NSUInteger suffixLabels = 1;
+    if (last.length == 2 && [FLEXingNetCompoundSecondLevelLabels() containsObject:secondLast]) {
+        suffixLabels = 2;
+    }
+    NSUInteger keep = suffixLabels + 1;
+    if (labels.count <= keep) return host;
+    return [[labels subarrayWithRange:NSMakeRange(labels.count - keep, keep)]
+        componentsJoinedByString:@"."];
+}
+
 static BOOL FLEXingNetLooksLikeHostname(NSString *s) {
     if (s.length == 0 || s.length > 253) return NO;
     NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@" \t\r\n/:?#@*,;\"'<>\\|"];

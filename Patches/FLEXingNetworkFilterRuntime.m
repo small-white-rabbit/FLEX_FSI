@@ -10,9 +10,11 @@
 #import "Shared/FLEXingNetworkRuleStore.h"
 #import "Shared/FLEXingNetworkRuleModel.h"
 #import "Shared/FLEXingConfig.h"
+#import "Shared/FLEXingAppConfig.h"
 #import "Shared/FLEXingProcessIdentity.h"
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <objc/runtime.h>
 #import <netdb.h>
 #import <dlfcn.h>
 #import <string.h>
@@ -25,6 +27,9 @@ static BOOL gStarted = NO;
 static BOOL gProtocolRegistered = NO;
 static BOOL gDarwinObserverInstalled = NO;
 static BOOL gDNSHookInstalled = NO;
+static BOOL gProtocolClassesHookInstalled = NO;
+static BOOL gProtocolClassesHookActive = NO;
+static IMP gOrigProtocolClassesIMP = NULL;
 
 static NSLock *FLEXingRuntimeLock(void) {
     static NSLock *lock;
@@ -52,7 +57,8 @@ static FLEXingNetworkMatcher *FLEXingRuntimeMatcherSnapshot(NSString **outBundle
 + (BOOL)canInitWithRequest:(NSURLRequest *)request {
     NSURL *url = request.URL;
     NSString *scheme = url.scheme.lowercaseString;
-    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return NO;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"] &&
+        ![scheme isEqualToString:@"ws"] && ![scheme isEqualToString:@"wss"]) return NO;
     if ([NSURLProtocol propertyForKey:kFLEXingNetworkFilterHandledKey inRequest:request]) return NO;
     if (url.host.length == 0) return NO;
 
@@ -95,6 +101,60 @@ static FLEXingNetworkMatcher *FLEXingRuntimeMatcherSnapshot(NSString **outBundle
 }
 
 @end
+
+#pragma mark - NSURLSessionConfiguration.protocolClasses 注入
+
+// 只靠 +[NSURLProtocol registerClass:] 对 NSURLSession 并不可靠：会话的 protocolClasses
+// 在 NSURLSessionConfiguration 创建时就已经定型，App 早期创建的会话、或自己显式设置过
+// protocolClasses 的配置都不会带上本协议 —— 表现就是规则已命中、请求却完全没被拦截。
+// 这里直接把本协议插进所有配置的 protocolClasses 最前面（canInitWithRequest: 不命中时
+// 返回 NO，继续走系统协议），保证 NSURLSession 与 NSURLConnection 两条路都覆盖。
+static NSArray *FLEXingHookedProtocolClasses(id self, SEL _cmd) {
+    NSArray *original = gOrigProtocolClassesIMP
+        ? ((NSArray *(*)(id, SEL))gOrigProtocolClassesIMP)(self, _cmd)
+        : nil;
+    Class filterClass = [FLEXingNetworkFilterURLProtocol class];
+    if (!original) return @[filterClass];
+    if ([original containsObject:filterClass]) return original;
+    NSMutableArray *list = [original mutableCopy];
+    [list insertObject:filterClass atIndex:0];
+    return [list copy];
+}
+
+static void FLEXingInstallProtocolClassesHookIfNeeded(void) {
+    [FLEXingRuntimeLock() lock];
+    BOOL already = gProtocolClassesHookInstalled;
+    gProtocolClassesHookInstalled = YES;
+    [FLEXingRuntimeLock() unlock];
+    if (already) return;
+
+    SEL sel = @selector(protocolClasses);
+    Method method = NULL;
+    @try {
+        NSURLSessionConfiguration *probe = [NSURLSessionConfiguration defaultSessionConfiguration];
+        Class concrete = probe ? object_getClass(probe) : Nil;
+        if (concrete) method = class_getInstanceMethod(concrete, sel);
+    } @catch (NSException *exception) {
+        method = NULL;
+    }
+    if (!method) method = class_getInstanceMethod([NSURLSessionConfiguration class], sel);
+    if (!method) {
+        [FLEXingRuntimeLock() lock];
+        gProtocolClassesHookInstalled = NO; // 允许后续 reload 重试
+        [FLEXingRuntimeLock() unlock];
+        FLEXingTraceLaunch(@"netfilter.urlprotocol.hook", @"skipped (method missing)");
+        return;
+    }
+    IMP current = method_getImplementation(method);
+    if (current == (IMP)FLEXingHookedProtocolClasses) {
+        gProtocolClassesHookActive = YES;
+        return;
+    }
+    gOrigProtocolClassesIMP = current;
+    method_setImplementation(method, (IMP)FLEXingHookedProtocolClasses);
+    gProtocolClassesHookActive = YES;
+    FLEXingTraceLaunch(@"netfilter.urlprotocol.hook", @"installed");
+}
 
 static void FLEXingUpdateProtocolRegistration(BOOL shouldRegister) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -154,23 +214,44 @@ static int FLEXingHookedGetAddrInfo(const char *nodename, const char *servname,
     return gOrigGetAddrInfo(nodename, servname, hints, res);
 }
 
+/// 兼容老式/第三方库直接调用 gethostbyname 的解析路径。
+typedef struct hostent *(*FLEXingGetHostByNameFn)(const char *);
+static FLEXingGetHostByNameFn gOrigGetHostByName = NULL;
+
+static struct hostent *FLEXingHookedGetHostByName(const char *name) {
+    if (name && name[0] != '\0' && FLEXingRuntimeHostShouldBlock(name)) return NULL;
+    if (!gOrigGetHostByName) return NULL;
+    return gOrigGetHostByName(name);
+}
+
 static void FLEXingInstallDNSHookIfNeeded(void) {
     [FLEXingRuntimeLock() lock];
     BOOL already = gDNSHookInstalled;
-    gDNSHookInstalled = YES;
     [FLEXingRuntimeLock() unlock];
     if (already) return;
 
     // 使用 dlsym 动态查找 MSHookFunction：即使某些越狱环境缺少该符号也不会导致 dylib 加载失败。
     typedef void (*FLEXingMSHookFunctionFn)(void *, void *, void **);
-    void *symbol = dlsym(RTLD_DEFAULT, "getaddrinfo");
     void *msHook = dlsym(RTLD_DEFAULT, "MSHookFunction");
+    void *symbol = dlsym(RTLD_DEFAULT, "getaddrinfo");
     if (!symbol || !msHook) {
+        // 不标记已安装：符号暂时不可用时后续 reload 还会重试，不能一次失败就永久放弃 DNS 层。
         FLEXingTraceLaunch(@"netfilter.dns.hook", @"skipped (symbol missing)");
         return;
     }
+    [FLEXingRuntimeLock() lock];
+    gDNSHookInstalled = YES;
+    [FLEXingRuntimeLock() unlock];
     ((FLEXingMSHookFunctionFn)msHook)(symbol, (void *)FLEXingHookedGetAddrInfo, (void **)&gOrigGetAddrInfo);
-    FLEXingTraceLaunch(@"netfilter.dns.hook", gOrigGetAddrInfo ? @"installed" : @"failed");
+    void *gethostbynameSymbol = dlsym(RTLD_DEFAULT, "gethostbyname");
+    if (gethostbynameSymbol) {
+        ((FLEXingMSHookFunctionFn)msHook)(gethostbynameSymbol, (void *)FLEXingHookedGetHostByName,
+                                          (void **)&gOrigGetHostByName);
+    }
+    FLEXingTraceLaunch(@"netfilter.dns.hook",
+        [NSString stringWithFormat:@"%@ gethostbyname=%@",
+            gOrigGetAddrInfo ? @"installed" : @"failed",
+            gethostbynameSymbol ? (gOrigGetHostByName ? @"installed" : @"failed") : @"missing"]);
 }
 
 #pragma mark - Darwin 通知
@@ -218,6 +299,7 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
 
     FLEXingInstallDarwinObserverIfNeeded();
     FLEXingInstallDNSHookIfNeeded();
+    FLEXingInstallProtocolClassesHookIfNeeded();
     [self reload];
 }
 
@@ -228,6 +310,11 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
     BOOL started = gStarted;
     [FLEXingRuntimeLock() unlock];
     if (!started || bundleID.length == 0) return;
+
+    // 幂等补装：首次启动时符号可能尚未就绪（如 MSHookFunction 晚于本进程加载），
+    // 每次 reload 都补一次，避免 DNS 层 / NSURLSession 拦截永久缺席。
+    FLEXingInstallDNSHookIfNeeded();
+    FLEXingInstallProtocolClassesHookIfNeeded();
 
     FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
     [store reloadFromDisk];
@@ -264,7 +351,8 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
 + (BOOL)shouldBlockURL:(NSURL *)url {
     if (![url isKindOfClass:NSURL.class]) return NO;
     NSString *scheme = url.scheme.lowercaseString;
-    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return NO;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"] &&
+        ![scheme isEqualToString:@"ws"] && ![scheme isEqualToString:@"wss"]) return NO;
     if (url.host.length == 0) return NO;
     NSString *bundleID = nil;
     FLEXingNetworkMatcher *matcher = FLEXingRuntimeMatcherSnapshot(&bundleID);
@@ -283,6 +371,32 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
 
 + (FLEXingNetworkMatcher *)currentMatcher {
     return FLEXingRuntimeMatcherSnapshot(NULL);
+}
+
++ (NSString *)diagnosticsSummary {
+    NSString *bundleID = nil;
+    FLEXingNetworkMatcher *matcher = FLEXingRuntimeMatcherSnapshot(&bundleID);
+    [FLEXingRuntimeLock() lock];
+    BOOL started = gStarted;
+    BOOL dnsHook = gDNSHookInstalled && gOrigGetAddrInfo != NULL;
+    BOOL ghbnHook = gDNSHookInstalled && gOrigGetHostByName != NULL;
+    BOOL protocolRegistered = gProtocolRegistered;
+    BOOL protocolClassesHooked = gProtocolClassesHookActive;
+    [FLEXingRuntimeLock() unlock];
+
+    if (!started || matcher == nil) {
+        return @"拦截引擎：未启动（当前 App 未在「应用加载」授权规则 / 被安全模式暂停，或规则尚未加载）";
+    }
+    NSString *authorized = FLEXingIsBundleAdmittedForPatches(bundleID) ? @"已授权" : @"未授权";
+    BOOL webViewReady = [FLEXingNetworkAdBlocker isNetworkRuleListReady];
+    NSString *dnsText = dnsHook ? (ghbnHook ? @"已安装" : @"已安装（gethostbyname 未挂钩）") : @"未安装";
+    NSString *sessionText = protocolClassesHooked ? @"已注入所有会话" : (protocolRegistered ? @"已注册" : @"未注册");
+    return [NSString stringWithFormat:
+        @"拦截引擎：运行中（%@）· 生效规则 %lu 条%@\n"
+        @"DNS 钩子：%@ · NSURLSession：%@ · WebView 规则：%@",
+        authorized, (unsigned long)matcher.ruleCount,
+        matcher.hasBlockRules ? @"（含拦截规则）" : @"（无拦截规则）",
+        dnsText, sessionText, webViewReady ? @"已编译" : @"未编译"];
 }
 
 @end
