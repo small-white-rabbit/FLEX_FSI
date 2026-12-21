@@ -120,18 +120,18 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 @interface FLEXingHomeStatusView : UIView
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UILabel *applicationValueLabel;
-@property (nonatomic, strong) UILabel *ruleValueLabel;
-@property (nonatomic, strong) UILabel *enabledValueLabel;
+@property (nonatomic, strong) UILabel *methodEnabledValueLabel;
+@property (nonatomic, strong) UILabel *networkEnabledValueLabel;
 @property (nonatomic, strong) UILabel *networkStatusLabel;
 + (UILabel *)valueLabel;
 + (UIView *)tileWithValue:(UILabel *)valueLabel caption:(NSString *)caption;
 - (void)updateWithApplicationCount:(NSUInteger)applicationCount
-                         ruleCount:(NSUInteger)ruleCount
-                  enabledRuleCount:(NSUInteger)enabledRuleCount;
+           enabledMethodRuleCount:(NSUInteger)enabledMethodRuleCount
+          enabledNetworkRuleCount:(NSUInteger)enabledNetworkRuleCount;
 - (void)updateNetworkStatusWithEnabled:(NSUInteger)enabledCount
-                                 total:(NSUInteger)totalCount
+                              hasRules:(BOOL)hasRules
                      subscriptionCount:(NSUInteger)subscriptionCount
-                       subscriptionErrors:(NSUInteger)errorCount;
+                   subscriptionErrors:(NSUInteger)errorCount;
 @end
 
 @implementation FLEXingHomeStatusView
@@ -164,13 +164,13 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
         [card addSubview:self.statusLabel];
 
         self.applicationValueLabel = [FLEXingHomeStatusView valueLabel];
-        self.ruleValueLabel = [FLEXingHomeStatusView valueLabel];
-        self.enabledValueLabel = [FLEXingHomeStatusView valueLabel];
+        self.methodEnabledValueLabel = [FLEXingHomeStatusView valueLabel];
+        self.networkEnabledValueLabel = [FLEXingHomeStatusView valueLabel];
 
         UIStackView *metrics = [[UIStackView alloc] initWithArrangedSubviews:@[
             [FLEXingHomeStatusView tileWithValue:self.applicationValueLabel caption:@"已授权 App"],
-            [FLEXingHomeStatusView tileWithValue:self.ruleValueLabel caption:@"规则总数"],
-            [FLEXingHomeStatusView tileWithValue:self.enabledValueLabel caption:@"已启用规则"],
+            [FLEXingHomeStatusView tileWithValue:self.methodEnabledValueLabel caption:@"已启用方法规则"],
+            [FLEXingHomeStatusView tileWithValue:self.networkEnabledValueLabel caption:@"已启用网络规则"],
         ]];
         metrics.translatesAutoresizingMaskIntoConstraints = NO;
         metrics.axis = UILayoutConstraintAxisHorizontal;
@@ -194,7 +194,7 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
             [card.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8.0],
 
             [titleLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
-            [titleLabel.topAnchor constraintEqualToAnchor:card.topAnchor constant:14.0],
+            [titleLabel.topAnchor constraintEqualToAnchor:card.topAnchor constant:12.0],
 
             [self.statusLabel.leadingAnchor constraintEqualToAnchor:titleLabel.trailingAnchor constant:8.0],
             [self.statusLabel.centerYAnchor constraintEqualToAnchor:titleLabel.centerYAnchor],
@@ -202,15 +202,15 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 
             [metrics.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
             [metrics.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
-            [metrics.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:14.0],
+            [metrics.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:12.0],
 
             [self.networkStatusLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
             [self.networkStatusLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
-            [self.networkStatusLabel.topAnchor constraintEqualToAnchor:metrics.bottomAnchor constant:10.0],
-            [self.networkStatusLabel.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12.0],
+            [self.networkStatusLabel.topAnchor constraintEqualToAnchor:metrics.bottomAnchor constant:8.0],
+            [self.networkStatusLabel.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10.0],
         ]];
 
-        [self updateWithApplicationCount:0 ruleCount:0 enabledRuleCount:0];
+        [self updateWithApplicationCount:0 enabledMethodRuleCount:0 enabledNetworkRuleCount:0];
     }
     return self;
 }
@@ -242,27 +242,29 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 }
 
 - (void)updateWithApplicationCount:(NSUInteger)applicationCount
-                         ruleCount:(NSUInteger)ruleCount
-                  enabledRuleCount:(NSUInteger)enabledRuleCount {
+           enabledMethodRuleCount:(NSUInteger)enabledMethodRuleCount
+          enabledNetworkRuleCount:(NSUInteger)enabledNetworkRuleCount {
     self.applicationValueLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)applicationCount];
-    self.ruleValueLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)ruleCount];
-    self.enabledValueLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)enabledRuleCount];
+    self.methodEnabledValueLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)enabledMethodRuleCount];
+    self.networkEnabledValueLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)enabledNetworkRuleCount];
     self.statusLabel.text = applicationCount > 0 ? @"● 配置已就绪" : @"● 尚未启用任何应用";
     self.statusLabel.textColor = applicationCount > 0 ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
 }
 
 - (void)updateNetworkStatusWithEnabled:(NSUInteger)enabledCount
-                                 total:(NSUInteger)totalCount
+                              hasRules:(BOOL)hasRules
                      subscriptionCount:(NSUInteger)subscriptionCount
                    subscriptionErrors:(NSUInteger)errorCount {
-    if (totalCount == 0 && subscriptionCount == 0) {
+    if (!hasRules && subscriptionCount == 0) {
         self.networkStatusLabel.text = @"网络规则：尚未添加（到「导入导出」页管理网络规则与订阅）";
         self.networkStatusLabel.textColor = UIColor.secondaryLabelColor;
         return;
     }
-    NSMutableString *text = [NSMutableString stringWithFormat:@"网络规则：启用 %lu / 共 %lu 条 · 订阅 %lu 个",
-                             (unsigned long)enabledCount, (unsigned long)totalCount,
+    NSMutableString *text = [NSMutableString stringWithFormat:@"网络规则：订阅 %lu 个",
                              (unsigned long)subscriptionCount];
+    if (subscriptionCount == 0) {
+        [text setString:@"网络规则：仅本地规则"];
+    }
     if (errorCount > 0) {
         [text appendFormat:@" · %lu 个更新失败", (unsigned long)errorCount];
         self.networkStatusLabel.textColor = FLEXingDSColorDanger();
@@ -318,7 +320,7 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     // 不注册 class：注册后 dequeue 出来的永远是 Default 样式，detailTextLabel 为 nil。
 
     // 固定高度的状态卡片直接作为表头，不参与行刷新，避免首屏出现重排闪烁。
-    self.statusView = [[FLEXingHomeStatusView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 196)];
+    self.statusView = [[FLEXingHomeStatusView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 172)];
     self.tableView.tableHeaderView = self.statusView;
 
     self.reorderGesture = [[UILongPressGestureRecognizer alloc]
@@ -443,10 +445,6 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     self.ruleCountsByBundle = counts;
     self.enabledRuleCountsByBundle = enabledCounts;
 
-    [self.statusView updateWithApplicationCount:enabledApplications
-                                      ruleCount:localRules.count
-                               enabledRuleCount:enabledRules];
-
     // 独立网络规则 / 订阅源状态
     FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
     [networkStore reloadFromDisk];
@@ -461,10 +459,14 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
         if (sub.enabled) networkEnabled += sub.enabledRuleCount;
         if ([sub.lastStatus isEqualToString:@"error"]) subscriptionErrors++;
     }
+
+    [self.statusView updateWithApplicationCount:enabledApplications
+                       enabledMethodRuleCount:enabledRules
+                      enabledNetworkRuleCount:networkEnabled];
     [self.statusView updateNetworkStatusWithEnabled:networkEnabled
-                                              total:networkTotal
-                                  subscriptionCount:subscriptions.count
-                                subscriptionErrors:subscriptionErrors];
+                                           hasRules:networkTotal > 0
+                                 subscriptionCount:subscriptions.count
+                               subscriptionErrors:subscriptionErrors];
     [self.tableView reloadData];
 }
 
