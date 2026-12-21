@@ -37,8 +37,13 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
 @interface FLEXingDataViewController () <UIDocumentPickerDelegate>
 @property (nonatomic, assign) BOOL networkImportPicker;
+/// 0 = 方法规则分页，1 = 网络规则分页（订阅管理独立在页面顶部，不随分页切换）。
+@property (nonatomic, assign) NSInteger displayMode;
+@property (nonatomic, strong) UISegmentedControl *modeControl;
 - (void)openShareInboxTapped;
 - (void)importShareInboxItemAtPath:(NSString *)path;
+- (void)setDisplayMode:(NSInteger)mode;
+- (void)modeControlChanged:(UISegmentedControl *)sender;
 @end
 
 @implementation FLEXingDataViewController
@@ -55,6 +60,12 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
     self.refreshControl = [[UIRefreshControl alloc] init];
     [self.refreshControl addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
+
+    self.displayMode = 0;
+    self.modeControl = [[UISegmentedControl alloc] initWithItems:@[@"方法规则", @"网络规则"]];
+    self.modeControl.selectedSegmentIndex = 0;
+    [self.modeControl addTarget:self action:@selector(modeControlChanged:)
+               forControlEvents:UIControlEventValueChanged];
 
     // 注入侧（FLEX 面板）或订阅更新写入网络规则后，本页的数量摘要自动刷新。
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -114,10 +125,33 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     if ([normalized isEqualToString:@"subscriptions"]) {
         [self openSubscriptions];
     } else if ([normalized isEqualToString:@"test"]) {
+        [self setDisplayMode:1];
         [self openNetworkMatchTest];
     } else if (normalized.length > 0) {
+        [self setDisplayMode:1];
         [self openNetworkRules];
     }
+}
+
+#pragma mark - 分页（方法规则 / 网络规则）
+
+/// 切换分页：0 = 方法规则，1 = 网络规则。只切换本页表格数据源，不涉及其它页面。
+- (void)setDisplayMode:(NSInteger)mode {
+    NSInteger normalized = (mode == 1) ? 1 : 0;
+    if (self.displayMode == normalized) return;
+    self.displayMode = normalized;
+    if (self.modeControl) self.modeControl.selectedSegmentIndex = normalized;
+    if (self.isViewLoaded) [self.tableView reloadData];
+}
+
+- (void)modeControlChanged:(UISegmentedControl *)sender {
+    NSInteger mode = sender.selectedSegmentIndex == 1 ? 1 : 0;
+    if (mode == self.displayMode) return;
+    self.displayMode = mode;
+    [self.tableView reloadData];
+    // 两个分页行数不同，切换后回到顶部，避免停留在旧分页的滚动位置。
+    CGFloat top = -self.tableView.adjustedContentInset.top;
+    [self.tableView setContentOffset:CGPointMake(0, top) animated:NO];
 }
 
 #pragma mark - Import / Export
@@ -374,6 +408,8 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
                  message:[NSString stringWithFormat:@"无法读取「%@」。", url.lastPathComponent ?: @"文件"]];
         return;
     }
+    // 「用 FLEXing 打开」走方法规则导入链路，先切到方法规则分页。
+    [self setDisplayMode:0];
     [self reloadData];
     [self importJSONData:data sourceName:url.lastPathComponent ?: @"文件"];
 }
@@ -579,21 +615,48 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
 #pragma mark - Table
 
+/// 两个分区：section 0 是独立的「订阅管理」入口；section 1 是随分页切换的导入导出操作列表。
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"网络规则与订阅" : @"方法规则（导入与导出）";
+    return nil;
+}
+
+- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
+    if (section != 1) return nil;
+    if (!self.modeControl) {
+        self.modeControl = [[UISegmentedControl alloc] initWithItems:@[@"方法规则", @"网络规则"]];
+        [self.modeControl addTarget:self action:@selector(modeControlChanged:)
+                   forControlEvents:UIControlEventValueChanged];
+    }
+    self.modeControl.selectedSegmentIndex = self.displayMode == 1 ? 1 : 0;
+
+    CGFloat width = CGRectGetWidth(tableView.bounds);
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 48.0)];
+    container.backgroundColor = UIColor.clearColor;
+    container.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    CGFloat inset = 20.0;
+    self.modeControl.frame = CGRectMake(inset, 8.0, MAX(0.0, width - inset * 2.0), 32.0);
+    self.modeControl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [container addSubview:self.modeControl];
+    return container;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    return section == 1 ? 48.0 : 20.0;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) {
-        return @"网络规则与方法 Hook 规则完全独立。功能入口统一收口在本页：网络规则管理（新增 / 编辑 / 启停 / 删除 / 匹配测试）、订阅管理与网络规则匹配测试都复用既有页面。支持导入 Loon / Surge / Shadowrocket 模块与规则集（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、Quantumult X、Clash YAML、AdGuard、hosts（含 RouterOS AdList）、Dnsmasq / SmartDNS / mosDNS / geosite 文本、sing-box JSON、网络规则 JSON 与订阅配置；订阅按 URL 去重合并，规则按去重键合并并保留本地已有启停。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则也会同步到本页。导出为统一 JSON 包（本地规则 + 订阅源及规则），可再次导入。";
+    if (section == 0) return nil;
+    if (self.displayMode == 1) {
+        return @"网络规则与方法 Hook 规则完全独立；订阅管理已单独放在本页顶部入口。网络规则分页集中管理：网络规则管理（新增 / 编辑 / 启停 / 删除）、网络规则匹配测试与导入导出。支持导入 Loon / Surge / Shadowrocket 模块与规则集（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、Quantumult X、Clash YAML、AdGuard、hosts（含 RouterOS AdList）、Dnsmasq / SmartDNS / mosDNS / geosite 文本、sing-box JSON、网络规则 JSON 与订阅配置；订阅按 URL 去重合并，规则按去重键合并并保留本地已有启停。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则也会同步到本页。导出为统一 JSON 包（本地规则 + 订阅源及规则），可再次导入。";
     }
     return @"导入会先进入预览页，可逐条勾选后再写入；同 UUID 或同目标规则自动合并去重，并保留本地的启停与置顶状态。导出默认包含全部本地规则，也可多选指定 App 只导出它们的规则；导出为紧凑 JSON（省掉默认字段，导入端自动补齐，与原规则读回一致），也可在导出页开启 gzip 压缩（.json.gz，体积约 1/10，导入时自动解压）。导出后可选「系统分享面板」或「存储到文件」，系统面板点「更多」若在本机闪退，请改用「存储到文件」。其它 App 分享进来的内容会先落在「分享收件箱」。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 7 : 5;
+    if (section == 0) return 1;
+    return self.displayMode == 1 ? 6 : 5;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -611,29 +674,31 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     cell.detailTextLabel.text = nil;
 
     if (indexPath.section == 0) {
+        NSUInteger subCount = [[[FLEXingNetworkRuleStore sharedStore] subscriptions] count];
+        cell.textLabel.text = @"订阅管理";
+        cell.detailTextLabel.text = [NSString stringWithFormat:
+            @"订阅源 %lu 个 · 手动 / 到期自动更新 · 失败保留旧规则", (unsigned long)subCount];
+        return cell;
+    }
+
+    if (self.displayMode == 1) {
         if (indexPath.row == 0) {
             FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
             NSUInteger localCount = [[store localRules] count];
-            NSUInteger subCount = [[store subscriptions] count];
             cell.textLabel.text = @"网络规则管理";
             cell.detailTextLabel.text = [NSString stringWithFormat:
-                @"本地规则 %lu 条 · 订阅 %lu 个 · 新增 / 编辑 / 启停 / 删除 / 匹配测试",
-                (unsigned long)localCount, (unsigned long)subCount];
+                @"本地规则 %lu 条 · 新增 / 编辑 / 启停 / 删除",
+                (unsigned long)localCount];
         } else if (indexPath.row == 1) {
             cell.textLabel.text = @"网络规则匹配测试";
             cell.detailTextLabel.text = @"按优先级 / 动作 / 类型精确度测试域名或 URL 的命中结果";
         } else if (indexPath.row == 2) {
-            NSUInteger subCount = [[[FLEXingNetworkRuleStore sharedStore] subscriptions] count];
-            cell.textLabel.text = @"订阅管理";
-            cell.detailTextLabel.text = [NSString stringWithFormat:
-                @"订阅源 %lu 个 · 手动 / 到期自动更新 · 失败保留旧规则", (unsigned long)subCount];
-        } else if (indexPath.row == 3) {
             cell.textLabel.text = @"从剪贴板导入网络规则 / 订阅";
             cell.detailTextLabel.text = @"QX / Surge 规则、hosts、规则 JSON 与订阅配置";
-        } else if (indexPath.row == 4) {
+        } else if (indexPath.row == 3) {
             cell.textLabel.text = @"从文件导入网络规则 / 订阅";
             cell.detailTextLabel.text = @"选择 .list / .txt / .json / .json.gz 文件";
-        } else if (indexPath.row == 5) {
+        } else if (indexPath.row == 4) {
             cell.textLabel.text = @"导出网络规则与订阅（文件）";
             cell.detailTextLabel.text = @"导出本地网络规则 + 订阅源及规则为统一 JSON";
         } else {
@@ -671,12 +736,16 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
     if (indexPath.section == 0) {
+        [self openSubscriptions];
+        return;
+    }
+
+    if (self.displayMode == 1) {
         if (indexPath.row == 0) [self openNetworkRules];
         else if (indexPath.row == 1) [self openNetworkMatchTest];
-        else if (indexPath.row == 2) [self openSubscriptions];
-        else if (indexPath.row == 3) [self networkImportFromPasteboardTapped];
-        else if (indexPath.row == 4) [self networkImportFromFileTapped];
-        else if (indexPath.row == 5) [self exportNetworkRulesAsFile];
+        else if (indexPath.row == 2) [self networkImportFromPasteboardTapped];
+        else if (indexPath.row == 3) [self networkImportFromFileTapped];
+        else if (indexPath.row == 4) [self exportNetworkRulesAsFile];
         else [self copyNetworkJSONToPasteboard];
         return;
     }

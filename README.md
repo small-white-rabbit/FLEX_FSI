@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.3-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.4-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -308,7 +308,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 - **首页**：运行状态、应用统计、已添加应用列表（真实图标、名称、总开关），右上角「+」进入应用选择/搜索。
 - **应用设置**：FLEX 状态、自动打开 FLEX、Hook 引擎策略、FLEX UI 加载时机、单 App 备用跳过开关（开启即自动学习位置，关闭即清除）、单 App 列表占位自愈开关、该应用全部规则、备注；右上角「+」直接启动目标 App。这两个开关没有全局总开关。
 - **测试台**：顶部 App 图标滚轮只列出有规则的 App，首次进入停在最后一条规则所属的 App；**正中间的图标才是选中项**，App 多时首尾相接循环滚动，少时整组居中对称平铺；再点一次已选中的图标直接启动该 App。此后按**规则内容指纹**实时感知「哪个 App 的规则刚变过」并自动切过去（无论变动来自本页、应用设置页、导入还是目标 App 内新建），概况行会说明「已自动切到本 App」几秒；搜索中 / 多选编辑中不抢焦点。滚轮下方有可收起的 FLEX 快速开关（与首页的 FLEX 状态共用配置）。下方的规则列表只显示该 App 的规则，默认展开；导航栏搜索框常驻且只在当前选中 App 的规则内检索，切换 App 会清空关键词——**当前 App 0 命中但其它 App 有命中时**，空态会直接列出那些 App，点一行就切过去且保留当前关键词。每个 App 分组头右侧的「…」菜单可**收纳该组 / 倒序显示规则 / 删除该 App 未置顶规则（保留置顶规则）**：倒序时非置顶规则按添加倒序排列（最新加的排最前，置顶仍固定最上），带勾选态且自动记忆，下次进入沿用。左滑规则可**创建副本或删除**，置顶也在左滑菜单里（置顶行浅橙底），长按复制规则 JSON。多选沿用 iOS 原生交互（两指拖动 / 编辑态沿勾选框滑选）。
-- **导入导出**：从剪贴板 / 文件（支持 `.json.gz`，自动解压）/ Flex3 补丁 plist / 目标 App 沙盒 / **分享收件箱**导入，导出为文件或复制 JSON 到剪贴板；导出统一为紧凑 JSON（省略与缺省值相同的字段、不缩进，读回值不变，约为完整字段 + 缩进的一半），导出范围选择页可开启 gzip 压缩输出 `.json.gz`（体积约 1/10，导入时按文件头自动解压）；导出后可走系统分享面板或「存储到文件」，见 [分享](#分享share-extension-与三通道导出)。
+- **导入导出**：页面顶部是独立的「订阅管理」入口，下方用「方法规则 / 网络规则」分段控件分页：方法规则分页可从剪贴板 / 文件（支持 `.json.gz`，自动解压）/ Flex3 补丁 plist / 目标 App 沙盒 / **分享收件箱**导入，导出为文件或复制 JSON 到剪贴板；网络规则分页含网络规则管理、匹配测试与网络规则 / 订阅的剪贴板 / 文件导入导出。导出统一为紧凑 JSON（省略与缺省值相同的字段、不缩进，读回值不变，约为完整字段 + 缩进的一半），导出范围选择页可开启 gzip 压缩输出 `.json.gz`（体积约 1/10，导入时按文件头自动解压）；导出后可走系统分享面板或「存储到文件」，见 [分享](#分享share-extension-与三通道导出)。
 - **设置**：默认规则（Hook 引擎、FLEX UI 加载时机）、应用列表、数据与诊断（本地规则 / 偏好文件路径、**规则检查（含自动清理）**、**注入诊断（每次冷启动的启动结果与规则条数）**）、关于（版本、使用说明）。启动广告备用跳过 / 列表占位自愈不再有全局总开关，只在单 App 设置里开关；广告类族记忆不再有单独分区与入口（公共资料库自动积累）。
 
 ---
@@ -688,6 +688,12 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.4：导入导出页改版——订阅管理独立入口 + 方法规则 / 网络规则分页**
+
+- 导入导出页顶部单独放「订阅管理」入口（显示订阅源数量），不再混在网络规则操作列表里。
+- 下方改为与测试台一致的「方法规则 / 网络规则」分段控件分页展示：方法规则分页含从剪贴板导入规则、从文件导入规则、导出本地规则（文件）、复制规则 JSON 到剪贴板、分享收件箱；网络规则分页含网络规则管理、网络规则匹配测试、从剪贴板 / 文件导入网络规则与订阅、导出网络规则与订阅（文件）、复制网络规则 JSON 到剪贴板。分页直接切换本页数据源并回到顶部，不走覆盖层，避免测试台此前出现过的错位问题。
+- `flexing://test`、`flexing://network` 等路由在推入功能页前自动切到网络规则分页；「用 FLEXing 打开」外部文件时切回方法规则分页。分享扩展、使用说明中的入口文案同步更新。
 
 **3.6.3：修复注入侧网络规则容器镜像路径拼错导致手动新增规则不同步到管理端**
 

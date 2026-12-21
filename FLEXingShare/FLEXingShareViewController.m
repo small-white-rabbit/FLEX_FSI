@@ -34,7 +34,7 @@
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *detailLabel = [[UILabel alloc] init];
-    detailLabel.text = @"内容先存进分享收件箱，不会自动导入。打开 FLEXing → 「导入导出」→「分享收件箱」即可逐条预览导入。";
+    detailLabel.text = @"内容先存进分享收件箱，不会自动导入。打开 FLEXing → 「导入导出」→「方法规则」→「分享收件箱」即可逐条预览导入。";
     detailLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
     detailLabel.textColor = UIColor.secondaryLabelColor;
     detailLabel.numberOfLines = 0;
@@ -249,7 +249,7 @@
 
     self.statusLabel.textColor = UIColor.systemGreenColor;
     self.statusLabel.text = [NSString stringWithFormat:
-        @"已保存 %lu 项。打开 FLEXing → 「导入导出」→「分享收件箱」导入。",
+        @"已保存 %lu 项。打开 FLEXing → 「导入导出」→「方法规则」→「分享收件箱」导入。",
         (unsigned long)saved];
 
     // 留一点时间让用户看到结果，再收起扩展。
