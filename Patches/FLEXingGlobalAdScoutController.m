@@ -9084,8 +9084,8 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
     // 更新内存表，不依赖 0.15s 后的热重载通知），保证原列表马上出现「已加入 / 已停用」变化。
     [self _refreshAppliedState];
     // 已写入规则的行清掉勾选：既避免重复清扫，也让「已加入」的视觉变化一眼可见。
-    NSArray<NSIndexPath *> *selectedBeforeReload =
-        [self.tableView indexPathsForSelectedRows copy] ?: @[];
+    NSArray<NSIndexPath *> *selectedBeforeReload = [self.tableView indexPathsForSelectedRows];
+    if (selectedBeforeReload.count == 0) selectedBeforeReload = @[];
     for (NSIndexPath *path in selectedBeforeReload) {
         if ([self _isAppliedRowAtIndexPath:path]) {
             [self.tableView deselectRowAtIndexPath:path animated:NO];
