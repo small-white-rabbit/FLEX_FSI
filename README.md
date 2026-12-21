@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.2.1-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.3.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -667,6 +667,26 @@ FLEX_FSI/
 - 订阅下载：`NSURLSessionConfiguration` 显式打开 `allowsCellularAccess`、`allowsExpensiveNetworkAccess`、`allowsConstrainedNetworkAccess` 与 `waitsForConnectivity`（等网络 / 授权就绪，不再立刻失败）；失败提示按 `CTCellularData` 当前状态给出可操作步骤（去设置切「WLAN 与蜂窝网络」，或先点「刷新网络权限」）。
 - 设置页新增「网络权限」分组：显示当前蜂窝数据权限状态、刷新网络权限（重新登记 + 触发授权询问）、打开蜂窝网络设置、打开 WLAN 设置；订阅管理页脚与错误提示同步引导用户到这里处理。
 - `FLEXingManager.entitlements` 的 `com.apple.CommCenter.fine-grained` 扩展为 `spi / cellular-plan / data-usage / data-allowed-write / preferences-write`（系统「设置」同款），CI 同步校验该 key 存在。
+
+**3.3.0：网络规则多格式解析（Loon / Surge / Shadowrocket / Clash / AdGuard / sing-box 等）**
+
+订阅更新与「导入导出 → 网络规则导入」共用 `FLEXingNetworkRulesFromText`，现在按内容自动识别格式，不再局限于 Quantumult X / Surge 的 `TYPE,value,policy` 行：
+
+| 格式 | 识别方式 | 映射 |
+| --- | --- | --- |
+| Loon `.module` / Surge `.sgmodule` / Shadowrocket `.module` | 只解析 `[Rule]` 段，`#!name=` 等元数据与 `[URL Rewrite]` / `[Script]` / `[MITM]` / `[General]` 等段跳过；`TYPE,value,POLICY[,options]`，`pre-matching` / `extended-matching` / `no-resolve` 等选项忽略 | `DOMAIN` / `DOMAIN-SUFFIX` / `DOMAIN-KEYWORD` / `IP-CIDR` / `URL-REGEX` → 对应规则类型；`REJECT*` / `BLOCK*` 拦截，`DIRECT` / `PROXY` / `ALLOW` 允许，无策略默认拦截 |
+| Surge DOMAIN-SET `.list` | 每行 `.domain` / `+.domain` / `*.domain` | 域名后缀拦截 |
+| Surge RULE-SET / Quantumult X `.list` | `TYPE,value[,no-resolve]`（无策略列） | 同类型规则，默认拦截 |
+| Clash / Mihomo YAML（`payload:` 或 `rules:` 列表） | `- 'domain'`（精确域名）、`- '+.domain'`（后缀）、`- 'DOMAIN-SUFFIX,x'` / `- 'IP-CIDR,...'` 等 Classical 行 | 对应规则类型，默认拦截 |
+| AdGuard / AdGuard Home `.txt` | `||domain^`（忽略 `$` 修饰符）、`@@||domain^` 白名单、`*keyword*`；`!` 注释 | 域名后缀 / 关键词 |
+| hosts（含 RouterOS AdList） | `0.0.0.0 host`、`:: host`、`::1 host` 等 | 空路由 IP（`0.0.0.0` / `::` / `127.0.0.1` / `::1`）拦截，其他 IP 为 Hosts 允许 |
+| Dnsmasq `.conf` | `address=/domain/#`（支持 `/a/b/#` 多域名与目标 IP） | 域名后缀拦截；目标为具体 IP 时生成 Hosts 规则 |
+| SmartDNS `.conf` | `address /domain/#`、`address /-.domain/#` | 域名后缀拦截 |
+| mosDNS / geosite `.txt` | `full:`（精确）、`domain:`（后缀）、`keyword:`（关键词），以及裸域名行 | 对应规则类型 |
+| sing-box `.json` | `{"rules":[{"domain":[],"domain_suffix":[],"domain_keyword":[],"domain_regex":[],"ip_cidr":[]}]}`，支持 logical 嵌套；`action: reject` 拦截、`allow` / `direct` 允许，`resolve` / `sniff` 与指向代理出站的规则跳过 | 对应规则类型 |
+
+- 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
+- 解析失败提示与导入确认弹窗同步列出支持的格式。
 
 **3.2.0：FLEX 侧网络探测与双向通信**
 

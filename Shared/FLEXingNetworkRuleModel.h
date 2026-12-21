@@ -97,8 +97,10 @@ FOUNDATION_EXPORT NSString *FLEXingNetworkRuleActionIdentifier(FLEXingNetworkRul
 /// 统一主机名规范化：去空格 / scheme / path / port / 末尾点，转小写。
 FOUNDATION_EXPORT NSString * _Nullable FLEXingNetworkNormalizeHost(NSString * _Nullable raw);
 
-/// 解析文本：JSON（规则数组 / {"networkRules":[]} / 统一导出包）、
-/// Quantumult X / Surge 规则、hosts 文本。失败返回空数组并写 outError。
+/// 解析文本：JSON（规则数组 / {"networkRules":[]} / sing-box 规则集 / 统一导出包）、
+/// Loon / Surge / Shadowrocket 模块与规则集、Quantumult X、Clash YAML、AdGuard、
+/// hosts（含 RouterOS AdList）、Dnsmasq / SmartDNS / mosDNS / geosite 文本。
+/// 失败返回空数组并写 outError。
 FOUNDATION_EXPORT NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromText(
     NSString * _Nullable text, NSString * _Nullable * _Nullable outError);
 

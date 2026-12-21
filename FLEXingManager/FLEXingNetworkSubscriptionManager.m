@@ -5,6 +5,7 @@
 
 #import "FLEXingNetworkSubscriptionManager.h"
 #import "FLEXingNetworkPermission.h"
+#import "FLEXingRuleExporter.h"
 #import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Shared/FLEXingNetworkRuleModel.h"
 #import "../Shared/FLEXingConfig.h"
@@ -186,11 +187,19 @@ static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
                 message = @"订阅内容超过 8MB 上限";
             } else if (responseData.length == 0) {
                 message = @"订阅内容为空";
+            } else if (responseData.length >= 4 && ((const uint8_t *)responseData.bytes)[0] == 0x28 &&
+                       ((const uint8_t *)responseData.bytes)[1] == 0xB5 &&
+                       ((const uint8_t *)responseData.bytes)[2] == 0x2F &&
+                       ((const uint8_t *)responseData.bytes)[3] == 0xFD) {
+                message = @"该订阅是 Clash / Mihomo 的 MRS（zstd 压缩）规则集，暂不支持直接解析，请改用 YAML / 文本格式的订阅地址";
             } else {
-                NSString *text = [[NSString alloc] initWithData:responseData encoding:NSUTF8StringEncoding];
+                // 部分订阅源会返回 gzip 压缩内容，先尝试解压
+                NSError *gunzipError = nil;
+                NSData *payload = FLEXingGunzipIfNeeded(responseData, &gunzipError) ?: responseData;
+                NSString *text = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
                 if (!text) {
                     NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
-                    text = [[NSString alloc] initWithData:responseData encoding:gb];
+                    text = [[NSString alloc] initWithData:payload encoding:gb];
                 }
                 if (text.length == 0) {
                     message = @"无法识别订阅文本编码";

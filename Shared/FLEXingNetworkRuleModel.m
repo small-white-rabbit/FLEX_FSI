@@ -689,12 +689,192 @@ static BOOL FLEXingNetPolicyKnown(NSString *policy, FLEXingNetworkRuleAction *ou
     return NO;
 }
 
+static NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromQXLine(NSString *line);
+
+static NSArray<FLEXingNetworkRule *> *FLEXingNetRulesFromSingle(FLEXingNetworkRuleType type,
+                                                               FLEXingNetworkRuleAction action,
+                                                               NSString *pattern,
+                                                               NSString *hostsIP) {
+    NSMutableArray<FLEXingNetworkRule *> *out = [NSMutableArray array];
+    NSString *normalized = type == FLEXingNetworkRuleTypeURLRegex
+        ? FLEXingNetTrim(pattern) : FLEXingNetNormalizePattern(pattern, type);
+    if (normalized.length == 0) return out;
+    FLEXingNetworkRule *rule = [FLEXingNetworkRule ruleWithType:type action:action pattern:normalized];
+    rule.hostsIP = hostsIP;
+    rule.source = @"local";
+    if ([rule validationError] == nil) [out addObject:rule];
+    return out;
+}
+
+/// Surge DOMAIN-SET / Clash `+.domain` / SmartDNS `-.domain` / `*.domain` / `.domain` 后缀行
+static NSArray<FLEXingNetworkRule *> *FLEXingNetRulesFromSuffixToken(NSString *token,
+                                                                     FLEXingNetworkRuleAction action) {
+    NSString *s = FLEXingNetTrim(token);
+    while ([s hasPrefix:@"+."] || [s hasPrefix:@"*."] || [s hasPrefix:@"-."]) {
+        s = [s substringFromIndex:2];
+    }
+    while ([s hasPrefix:@"."]) s = [s substringFromIndex:1];
+    if (!FLEXingNetLooksLikeHostname(s) || [s rangeOfString:@"."].location == NSNotFound) return @[];
+    return FLEXingNetRulesFromSingle(FLEXingNetworkRuleTypeDomainSuffix, action, s, nil);
+}
+
+/// AdGuard / AdGuard Home：`||domain^`、`@@||domain^`、`*keyword*`
+static NSArray<FLEXingNetworkRule *> *FLEXingNetRulesFromAdGuardLine(NSString *line) {
+    NSString *s = FLEXingNetTrim(line);
+    BOOL allow = NO;
+    if ([s hasPrefix:@"@@"]) {
+        allow = YES;
+        s = [s substringFromIndex:2];
+    }
+    FLEXingNetworkRuleAction action = allow ? FLEXingNetworkRuleActionAllow : FLEXingNetworkRuleActionBlock;
+    if ([s hasPrefix:@"||"]) {
+        NSString *rest = [s substringFromIndex:2];
+        NSCharacterSet *stop = [NSCharacterSet characterSetWithCharactersInString:@"^/$|"];
+        NSRange r = [rest rangeOfCharacterFromSet:stop];
+        if (r.location != NSNotFound) rest = [rest substringToIndex:r.location];
+        rest = FLEXingNetTrim(rest);
+        if (rest.length == 0) return @[];
+        // 含通配符的域名规则不精确，跳过
+        if ([rest rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"*"]].location != NSNotFound) {
+            return @[];
+        }
+        return FLEXingNetRulesFromSuffixToken(rest, action);
+    }
+    // `|http://...`、`/regex/` 等 URL 级规则不识别
+    if ([s hasPrefix:@"|"] || [s hasPrefix:@"/"]) return @[];
+    if (s.length > 2 && [s hasPrefix:@"*"] && [s hasSuffix:@"*"]) {
+        NSString *inner = FLEXingNetTrim([s substringWithRange:NSMakeRange(1, s.length - 2)]);
+        if (inner.length == 0) return @[];
+        if ([inner rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"*|/^$"]].location != NSNotFound) {
+            return @[];
+        }
+        return FLEXingNetRulesFromSingle(FLEXingNetworkRuleTypeKeyword, action, inner, nil);
+    }
+    return @[];
+}
+
+/// Dnsmasq `address=/domain/#`、SmartDNS `address /-.domain/#`（含多域名与目标 IP）
+static NSArray<FLEXingNetworkRule *> *FLEXingNetRulesFromAddressLine(NSString *line) {
+    NSString *s = FLEXingNetTrim(line);
+    NSString *lower = s.lowercaseString;
+    if (![lower hasPrefix:@"address="] && ![lower hasPrefix:@"address "]) return @[];
+    if (s.length <= 8) return @[];
+    NSString *rest = FLEXingNetTrim([s substringFromIndex:8]);
+    if (![rest hasPrefix:@"/"]) return @[];
+    NSArray<NSString *> *parts = [rest componentsSeparatedByString:@"/"];
+    if (parts.count < 3) return @[];
+    NSString *target = FLEXingNetTrim(parts.lastObject);
+    FLEXingNetworkRuleAction action = FLEXingNetworkRuleActionBlock;
+    NSString *hostsIP = nil;
+    BOOL hostsRule = NO;
+    if (target.length > 0 && ![target isEqualToString:@"#"]) {
+        if (!FLEXingNetIsIPAddress(target)) return @[];
+        hostsIP = target.lowercaseString;
+        if (FLEXingNetIsNullRouteIP(target)) {
+            action = FLEXingNetworkRuleActionBlock;
+        } else {
+            action = FLEXingNetworkRuleActionAllow;
+            hostsRule = YES;
+        }
+    }
+    NSMutableArray<FLEXingNetworkRule *> *out = [NSMutableArray array];
+    NSArray<NSString *> *domains = [parts subarrayWithRange:NSMakeRange(1, parts.count - 2)];
+    for (NSString *d in domains) {
+        NSString *dom = FLEXingNetTrim(d);
+        if (dom.length == 0 || [dom isEqualToString:@"#"] || [dom isEqualToString:@"."]) continue;
+        while ([dom hasPrefix:@"-."] || [dom hasPrefix:@"+."] || [dom hasPrefix:@"*."]) {
+            dom = [dom substringFromIndex:2];
+        }
+        while ([dom hasPrefix:@"."]) dom = [dom substringFromIndex:1];
+        if (!FLEXingNetLooksLikeHostname(dom) || [dom rangeOfString:@"."].location == NSNotFound) continue;
+        if (hostsRule) {
+            [out addObjectsFromArray:FLEXingNetRulesFromSingle(FLEXingNetworkRuleTypeHosts, action, dom, hostsIP)];
+        } else {
+            [out addObjectsFromArray:FLEXingNetRulesFromSingle(FLEXingNetworkRuleTypeDomainSuffix, action, dom, nil)];
+        }
+    }
+    return out;
+}
+
+/// mosDNS / geosite 前缀规则：`full:`（精确）、`domain:`（后缀）、`keyword:`
+static NSArray<FLEXingNetworkRule *> *FLEXingNetRulesFromDomainListPrefix(NSString *line) {
+    NSString *s = FLEXingNetTrim(line);
+    NSString *lower = s.lowercaseString;
+    FLEXingNetworkRuleType type;
+    NSUInteger prefixLength = 0;
+    if ([lower hasPrefix:@"full:"]) {
+        type = FLEXingNetworkRuleTypeDomain;
+        prefixLength = 5;
+    } else if ([lower hasPrefix:@"domain:"]) {
+        type = FLEXingNetworkRuleTypeDomainSuffix;
+        prefixLength = 7;
+    } else if ([lower hasPrefix:@"keyword:"]) {
+        type = FLEXingNetworkRuleTypeKeyword;
+        prefixLength = 8;
+    } else {
+        return @[];
+    }
+    if (s.length <= prefixLength) return @[];
+    NSString *value = FLEXingNetTrim([s substringFromIndex:prefixLength]);
+    if (value.length == 0) return @[];
+    if (type == FLEXingNetworkRuleTypeDomainSuffix) {
+        while ([value hasPrefix:@"+."] || [value hasPrefix:@"-."] || [value hasPrefix:@"*."]) {
+            value = [value substringFromIndex:2];
+        }
+        while ([value hasPrefix:@"."]) value = [value substringFromIndex:1];
+    }
+    return FLEXingNetRulesFromSingle(type, FLEXingNetworkRuleActionBlock, value, nil);
+}
+
+/// Clash / Mihomo YAML 列表项：`- 'domain'`、`- '+.domain'`、`- DOMAIN-SUFFIX,x`、`- IP-CIDR,...`
+static NSArray<FLEXingNetworkRule *> *FLEXingNetRulesFromYAMLItem(NSString *raw) {
+    NSString *s = FLEXingNetTrim(raw);
+    if ([s hasPrefix:@"-"]) s = FLEXingNetTrim([s substringFromIndex:1]);
+    if (s.length >= 2) {
+        unichar f = [s characterAtIndex:0];
+        unichar l = [s characterAtIndex:s.length - 1];
+        if ((f == '\'' && l == '\'') || (f == '"' && l == '"')) {
+            s = FLEXingNetTrim([s substringWithRange:NSMakeRange(1, s.length - 2)]);
+        }
+    }
+    if (s.length == 0 || [s hasPrefix:@"#"] || [s hasPrefix:@"//"]) return @[];
+    if ([s rangeOfString:@","].location != NSNotFound) {
+        return FLEXingNetworkRulesFromQXLine(s);
+    }
+    if ([s hasPrefix:@"+."] || [s hasPrefix:@"*."] || [s hasPrefix:@"-."] ||
+        ([s hasPrefix:@"."] && s.length > 1)) {
+        return FLEXingNetRulesFromSuffixToken(s, FLEXingNetworkRuleActionBlock);
+    }
+    if (FLEXingNetLooksLikeHostname(s) && [s rangeOfString:@"."].location != NSNotFound) {
+        // Clash 规则集里裸域名 = DOMAIN（精确匹配）
+        return FLEXingNetRulesFromSingle(FLEXingNetworkRuleTypeDomain, FLEXingNetworkRuleActionBlock, s, nil);
+    }
+    return @[];
+}
+
+static BOOL FLEXingNetIsKnownModuleSection(NSString *name) {
+    static NSSet<NSString *> *sections;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sections = [NSSet setWithArray:@[
+            @"rule", @"rules", @"filter",
+            @"general", @"url rewrite", @"rewrite", @"map local", @"map remote",
+            @"script", @"script filter", @"mitm", @"host", @"hosts",
+            @"header rewrite", @"body rewrite", @"panel", @"plugin",
+            @"proxy", @"proxies", @"proxy group", @"proxy groups", @"proxy-providers",
+            @"server", @"dns", @"vpn", @"remote filter", @"rule-providers",
+            @"sniffing", @"experimental", @"tun", @"listeners", @"inbound", @"outbound"
+        ]];
+    });
+    return [sections containsObject:name];
+}
+
 static NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromQXLine(NSString *line) {
     NSMutableArray<FLEXingNetworkRule *> *out = [NSMutableArray array];
     NSString *trimmed = FLEXingNetTrim(line);
     if (trimmed.length == 0) return out;
     if ([trimmed hasPrefix:@"#"] || [trimmed hasPrefix:@"//"] || [trimmed hasPrefix:@";"] ||
-        [trimmed hasPrefix:@"["]) return out;
+        [trimmed hasPrefix:@"!"] || [trimmed hasPrefix:@"["]) return out;
 
     // ① hosts 格式：0.0.0.0 a.com b.com
     NSArray<NSString *> *tokens = [trimmed componentsSeparatedByCharactersInSet:
@@ -724,8 +904,41 @@ static NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromQXLine(NSString *li
         return out;
     }
 
-    // ② Quantumult X / Surge 规则：TYPE,value,policy[,options]
-    if ([trimmed rangeOfString:@","].location == NSNotFound) return out;
+    // ② AdGuard / AdGuard Home：||domain^ / @@||domain^ / *keyword*
+    if ([trimmed hasPrefix:@"||"] || [trimmed hasPrefix:@"@@"] ||
+        ([trimmed hasPrefix:@"*"] && [trimmed hasSuffix:@"*"] && trimmed.length > 2)) {
+        NSArray<FLEXingNetworkRule *> *ad = FLEXingNetRulesFromAdGuardLine(trimmed);
+        if (ad.count > 0) return ad;
+    }
+    // ③ Dnsmasq / SmartDNS：address=/domain/#、address /-.domain/#
+    NSString *lowerTrimmed = trimmed.lowercaseString;
+    if ([lowerTrimmed hasPrefix:@"address="] || [lowerTrimmed hasPrefix:@"address "]) {
+        NSArray<FLEXingNetworkRule *> *addr = FLEXingNetRulesFromAddressLine(trimmed);
+        if (addr.count > 0) return addr;
+    }
+    // ④ mosDNS / geosite 前缀：full: / domain: / keyword:
+    if ([lowerTrimmed hasPrefix:@"full:"] || [lowerTrimmed hasPrefix:@"domain:"] ||
+        [lowerTrimmed hasPrefix:@"keyword:"]) {
+        NSArray<FLEXingNetworkRule *> *pre = FLEXingNetRulesFromDomainListPrefix(trimmed);
+        if (pre.count > 0) return pre;
+    }
+    // ⑤ Surge DOMAIN-SET / Clash 后缀行：.domain / +.domain / *.domain
+    if ([trimmed hasPrefix:@"+."] || [trimmed hasPrefix:@"*."] || [trimmed hasPrefix:@"-."] ||
+        ([trimmed hasPrefix:@"."] && trimmed.length > 1)) {
+        return FLEXingNetRulesFromSuffixToken(trimmed, FLEXingNetworkRuleActionBlock);
+    }
+
+    // ⑥ Quantumult X / Surge / Loon / Shadowrocket 规则：TYPE,value,policy[,options]
+    if ([trimmed rangeOfString:@","].location == NSNotFound) {
+        // ⑦ geosite 风格纯域名列表：按域名后缀拦截
+        if ([trimmed rangeOfString:@"."].location != NSNotFound &&
+            FLEXingNetLooksLikeHostname(trimmed) &&
+            ![trimmed hasPrefix:@"-"] && ![trimmed hasPrefix:@"*"]) {
+            return FLEXingNetRulesFromSingle(FLEXingNetworkRuleTypeDomainSuffix,
+                                             FLEXingNetworkRuleActionBlock, trimmed, nil);
+        }
+        return out;
+    }
 
     // 从末尾识别策略（URL-REGEX 的正则里可能含逗号，不能直接 componentsSeparatedByString）
     NSString *body = trimmed;
@@ -812,15 +1025,80 @@ static NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromQXLine(NSString *li
     }
     if (!policyFound) action = FLEXingNetworkRuleActionBlock;
 
-    NSString *normalized = type == FLEXingNetworkRuleTypeURLRegex
-        ? pattern : FLEXingNetNormalizePattern(pattern, type);
-    if (normalized.length == 0) return out;
+    return FLEXingNetRulesFromSingle(type, action, pattern, hostsIP);
+}
 
-    FLEXingNetworkRule *rule = [FLEXingNetworkRule ruleWithType:type action:action pattern:normalized];
-    rule.hostsIP = hostsIP;
-    rule.source = @"local";
-    if ([rule validationError] == nil) [out addObject:rule];
-    return out;
+static BOOL FLEXingNetIsSingBoxRuleDictionary(NSDictionary *d) {
+    if (d[@"domain"] || d[@"domain_suffix"] || d[@"domain_keyword"] || d[@"domain_regex"] || d[@"ip_cidr"]) return YES;
+    if ([d[@"rules"] isKindOfClass:NSArray.class]) {
+        if ([d[@"type"] isKindOfClass:NSString.class] && [d[@"type"] isEqualToString:@"logical"]) return YES;
+        if (d[@"mode"] != nil) return YES;
+    }
+    return NO;
+}
+
+static void FLEXingNetAppendSingBoxRule(NSDictionary *d, NSMutableArray<FLEXingNetworkRule *> *out, NSUInteger depth) {
+    if (depth > 4) return;
+    if ([d[@"rules"] isKindOfClass:NSArray.class] &&
+        (([d[@"type"] isKindOfClass:NSString.class] && [d[@"type"] isEqualToString:@"logical"]) || d[@"mode"] != nil)) {
+        for (id sub in (NSArray *)d[@"rules"]) {
+            if ([sub isKindOfClass:NSDictionary.class]) {
+                FLEXingNetAppendSingBoxRule(sub, out, depth + 1);
+            }
+        }
+    }
+    FLEXingNetworkRuleAction action = FLEXingNetworkRuleActionBlock;
+    NSString *actionStr = [d[@"action"] isKindOfClass:NSString.class] ? [d[@"action"] lowercaseString] : nil;
+    NSString *outbound = [d[@"outbound"] isKindOfClass:NSString.class] ? [d[@"outbound"] lowercaseString] : nil;
+    if (actionStr.length > 0) {
+        if ([actionStr isEqualToString:@"reject"]) {
+            action = FLEXingNetworkRuleActionBlock;
+        } else if ([actionStr isEqualToString:@"allow"] || [actionStr isEqualToString:@"direct"]) {
+            action = FLEXingNetworkRuleActionAllow;
+        } else if ([actionStr isEqualToString:@"route"]) {
+            if (outbound.length > 0 && ![outbound isEqualToString:@"direct"] &&
+                ![outbound isEqualToString:@"allow"] && ![outbound isEqualToString:@"block"] &&
+                ![outbound isEqualToString:@"reject"]) {
+                return;
+            }
+            action = ([outbound isEqualToString:@"direct"] || [outbound isEqualToString:@"allow"])
+                ? FLEXingNetworkRuleActionAllow : FLEXingNetworkRuleActionBlock;
+        } else {
+            // resolve / sniff / route-options 等不产生拦截规则
+            return;
+        }
+    } else if (outbound.length > 0) {
+        if ([outbound isEqualToString:@"direct"] || [outbound isEqualToString:@"allow"]) {
+            action = FLEXingNetworkRuleActionAllow;
+        } else if ([outbound isEqualToString:@"block"] || [outbound isEqualToString:@"reject"]) {
+            action = FLEXingNetworkRuleActionBlock;
+        } else {
+            // 指向代理 / 出站标签的路由规则不是拦截规则
+            return;
+        }
+    }
+
+    void (^appendArray)(NSString *, FLEXingNetworkRuleType) = ^(NSString *key, FLEXingNetworkRuleType type) {
+        id arr = d[key];
+        if (![arr isKindOfClass:NSArray.class]) return;
+        for (id v in (NSArray *)arr) {
+            if (![v isKindOfClass:NSString.class]) continue;
+            NSString *s = FLEXingNetTrim((NSString *)v);
+            if (s.length == 0) continue;
+            if (type == FLEXingNetworkRuleTypeDomainSuffix) {
+                while ([s hasPrefix:@"+."] || [s hasPrefix:@"*."] || [s hasPrefix:@"-."]) {
+                    s = [s substringFromIndex:2];
+                }
+                while ([s hasPrefix:@"."]) s = [s substringFromIndex:1];
+            }
+            [out addObjectsFromArray:FLEXingNetRulesFromSingle(type, action, s, nil)];
+        }
+    };
+    appendArray(@"domain", FLEXingNetworkRuleTypeDomain);
+    appendArray(@"domain_suffix", FLEXingNetworkRuleTypeDomainSuffix);
+    appendArray(@"domain_keyword", FLEXingNetworkRuleTypeKeyword);
+    appendArray(@"domain_regex", FLEXingNetworkRuleTypeURLRegex);
+    appendArray(@"ip_cidr", FLEXingNetworkRuleTypeIPCIDR);
 }
 
 NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromJSONObject(id json) {
@@ -838,6 +1116,11 @@ NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromJSONObject(id json) {
     for (id item in rawRules ?: @[]) {
         if (![item isKindOfClass:NSDictionary.class]) continue;
         NSDictionary *d = item;
+        // sing-box / SagerNet 规则集：{"rules":[{"domain":[...],"domain_suffix":[...],"ip_cidr":[...]}]}
+        if (FLEXingNetIsSingBoxRuleDictionary(d)) {
+            FLEXingNetAppendSingBoxRule(d, rules, 0);
+            continue;
+        }
         // 订阅对象里的 rules 不在这里展开（由 Store 解析）
         if (d[@"pattern"] == nil && d[@"type"] == nil) continue;
         FLEXingNetworkRule *rule = [FLEXingNetworkRule fromDictionary:d];
@@ -885,12 +1168,56 @@ NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromText(NSString *text, NSStr
         // JSON 解析失败：继续按文本规则解析（可能只是以 [ 开头的无效行）
     }
 
-    for (NSString *line in [trimmed componentsSeparatedByCharactersInSet:
-                            [NSCharacterSet newlineCharacterSet]]) {
+    // 按格式自动识别：Loon / Surge / Shadowrocket 模块（[Rule] 段）、Surge DOMAIN-SET / RULE-SET、
+    // Quantumult X、Clash YAML（payload:/rules:）、AdGuard、Dnsmasq / SmartDNS / mosDNS / geosite、
+    // hosts（含 RouterOS AdList）等。模块里的 [URL Rewrite] / [Script] / [MITM] 等段直接跳过。
+    NSString *section = nil;
+    BOOL sawSection = NO;
+    BOOL yamlList = NO;
+    for (NSString *rawLine in [trimmed componentsSeparatedByCharactersInSet:
+                               [NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = FLEXingNetTrim(rawLine);
+        if (line.length == 0) continue;
+        if ([line hasPrefix:@"#"] || [line hasPrefix:@"//"] || [line hasPrefix:@";"] ||
+            [line hasPrefix:@"!"]) continue;
+        // YAML 顶层键：payload: / rules: 之后是列表项；其他顶层键结束列表模式
+        unichar firstRaw = [rawLine characterAtIndex:0];
+        if (firstRaw != ' ' && firstRaw != '\t' && firstRaw != '-') {
+            NSString *lowerLine = line.lowercaseString;
+            if ([lowerLine isEqualToString:@"payload:"] || [lowerLine isEqualToString:@"rules:"]) {
+                yamlList = YES;
+                section = nil;
+                continue;
+            }
+            if ([line hasSuffix:@":"]) {
+                yamlList = NO;
+                section = nil;
+                continue;
+            }
+        }
+        if ([line hasPrefix:@"["] && [line hasSuffix:@"]"] && line.length > 2) {
+            NSString *name = FLEXingNetTrim([line substringWithRange:NSMakeRange(1, line.length - 2)]).lowercaseString;
+            if (FLEXingNetIsKnownModuleSection(name)) {
+                section = name;
+                sawSection = YES;
+                yamlList = NO;
+                continue;
+            }
+        }
+        if (sawSection) {
+            if (![section isEqualToString:@"rule"] && ![section isEqualToString:@"rules"] &&
+                ![section isEqualToString:@"filter"]) continue;
+        }
+        if (yamlList) {
+            if ([line hasPrefix:@"-"]) {
+                [result addObjectsFromArray:FLEXingNetRulesFromYAMLItem(line)];
+            }
+            continue;
+        }
         [result addObjectsFromArray:FLEXingNetworkRulesFromQXLine(line)];
     }
     if (result.count == 0) {
-        error = @"没有识别到有效规则（支持 Quantumult X / Surge 文本、hosts 与 JSON）";
+        error = @"没有识别到有效规则（支持 Loon / Surge / Shadowrocket 模块与规则集、Quantumult X、Clash YAML、AdGuard、hosts、Dnsmasq / SmartDNS / mosDNS / geosite 与 sing-box JSON）";
         if (outError) *outError = error;
     }
     return [result copy];

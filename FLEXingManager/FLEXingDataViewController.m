@@ -172,7 +172,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     NSString *text = UIPasteboard.generalPasteboard.string;
     if (text.length == 0) {
         [self showAlert:@"剪贴板为空"
-                 message:@"先复制 Quantumult X / Surge 规则、hosts 文本、网络规则 JSON 或订阅配置再试。"];
+                 message:@"先复制 Loon / Surge / Shadowrocket / Quantumult X / Clash / AdGuard / hosts / sing-box 规则文本，或网络规则 JSON / 订阅配置再试。"];
         return;
     }
     [self importNetworkText:text sourceName:@"剪贴板"];
@@ -189,6 +189,14 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 }
 
 - (void)importNetworkData:(NSData *)data sourceName:(NSString *)sourceName {
+    if (data.length >= 4) {
+        const uint8_t *magic = (const uint8_t *)data.bytes;
+        if (magic[0] == 0x28 && magic[1] == 0xB5 && magic[2] == 0x2F && magic[3] == 0xFD) {
+            [self showAlert:@"暂不支持 MRS 文件"
+                     message:@"该文件是 Clash / Mihomo 的 .mrs（zstd 压缩二进制）规则集，当前无法直接解压导入。\n\n请改用同一份规则的 YAML / Classical 文本版本导入，或把远程 URL 添加为订阅源（会自动下载并解析文本格式）。"];
+            return;
+        }
+    }
     NSError *gunzipError = nil;
     NSData *payload = FLEXingGunzipIfNeeded(data, &gunzipError);
     if (!payload) {
@@ -266,7 +274,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
     if (rules.count == 0 && subs.count == 0) {
         [self showAlert:@"解析失败"
-                 message:@"未识别到网络规则或订阅配置。支持：Quantumult X / Surge 规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、hosts 文本、网络规则 JSON 与订阅导出 JSON。"];
+                 message:@"未识别到网络规则或订阅配置。支持：Loon / Surge / Shadowrocket 模块与规则集（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、Quantumult X、Clash YAML、AdGuard、hosts（含 RouterOS AdList）、Dnsmasq / SmartDNS / mosDNS / geosite 文本、sing-box JSON，以及网络规则 / 订阅导出 JSON。"];
         return;
     }
 
@@ -579,7 +587,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"网络规则与方法 Hook 规则完全独立。功能入口统一收口在本页：网络规则管理（新增 / 编辑 / 启停 / 删除 / 匹配测试）、订阅管理与网络规则匹配测试都复用既有页面。支持导入 Quantumult X / Surge 规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、hosts 文本、网络规则 JSON 与订阅配置；订阅按 URL 去重合并，规则按去重键合并并保留本地已有启停。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则也会同步到本页。导出为统一 JSON 包（本地规则 + 订阅源及规则），可再次导入。";
+        return @"网络规则与方法 Hook 规则完全独立。功能入口统一收口在本页：网络规则管理（新增 / 编辑 / 启停 / 删除 / 匹配测试）、订阅管理与网络规则匹配测试都复用既有页面。支持导入 Loon / Surge / Shadowrocket 模块与规则集（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、Quantumult X、Clash YAML、AdGuard、hosts（含 RouterOS AdList）、Dnsmasq / SmartDNS / mosDNS / geosite 文本、sing-box JSON、网络规则 JSON 与订阅配置；订阅按 URL 去重合并，规则按去重键合并并保留本地已有启停。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则也会同步到本页。导出为统一 JSON 包（本地规则 + 订阅源及规则），可再次导入。";
     }
     return @"导入会先进入预览页，可逐条勾选后再写入；同 UUID 或同目标规则自动合并去重，并保留本地的启停与置顶状态。导出默认包含全部本地规则，也可多选指定 App 只导出它们的规则；导出为紧凑 JSON（省掉默认字段，导入端自动补齐，与原规则读回一致），也可在导出页开启 gzip 压缩（.json.gz，体积约 1/10，导入时自动解压）。导出后可选「系统分享面板」或「存储到文件」，系统面板点「更多」若在本机闪退，请改用「存储到文件」。其它 App 分享进来的内容会先落在「分享收件箱」。";
 }

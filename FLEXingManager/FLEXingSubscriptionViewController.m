@@ -343,7 +343,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 
 - (void)presentAddAlert {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"添加订阅源"
-                                                                   message:@"支持 Quantumult X / Surge 规则、hosts 文本与 JSON 规则。"
+                                                                   message:@"支持 Loon / Surge / Shadowrocket / Quantumult X / Clash YAML / AdGuard / hosts / Dnsmasq / SmartDNS / mosDNS / geosite / sing-box JSON 等规则文本或订阅配置。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"名称（可选）";
