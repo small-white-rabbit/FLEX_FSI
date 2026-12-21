@@ -523,7 +523,7 @@ static NSInteger FLEXingNetworkTypeSpecificity(FLEXingNetworkRuleType type) {
     NSMutableArray<FLEXingNetworkRule *> *keywords = [NSMutableArray array];
     NSMutableArray<FLEXingNetworkRule *> *ipRules = [NSMutableArray array];
     NSMutableArray<FLEXingNetworkCompiledRegex *> *regexRules = [NSMutableArray array];
-    BOOL hasBlock = NO;
+    __block BOOL hasBlock = NO;
 
     [_sortedRules enumerateObjectsUsingBlock:^(FLEXingNetworkRule *rule, NSUInteger idx, BOOL *stop) {
         [_rankTable setObject:@(idx) forKey:rule];
