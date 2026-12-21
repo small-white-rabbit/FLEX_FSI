@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.5-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.6-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -688,6 +688,12 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.6：修复代码审查发现的高优先级并发 / 状态一致性问题**
+
+- 订阅刷新改为纯异步（`FLEXingNetworkSubscriptionManager`）：去掉串行队列上的 `dispatch_semaphore_wait` 阻塞等待，避免 45 秒超时后与 `completionHandler` 并发读写同一组 `__block` 变量，也不再卡住其它订阅刷新；请求超时由 `NSURLSession` 自身的 20s / 40s 配置保证。
+- 网络规则编辑页（`FLEXingNetworkRuleEditorViewController`）：动作分段控件与启用开关改为只创建一次并持有，切换规则类型触发 `reloadSections:` 时不再被按旧值重建，用户已改的动作 / 启停不再丢失。
+- 网络规则存储（`FLEXingNetworkRuleStore`）：所有会修改内存并落盘的写操作（启停规则、批量启停、删除规则 / 订阅、保存规则 / 订阅的覆盖分支、订阅启停、订阅更新结果、覆盖表合并、批量合并）在写盘失败时回滚内存状态，修复写盘失败后内存与磁盘不一致、重启后回退或已删订阅复活的问题。
 
 **3.6.5：修复导入导出页点击网络规则管理闪退**
 

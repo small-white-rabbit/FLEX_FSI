@@ -68,6 +68,16 @@
     self.appScopeField = [self makeField:self.rule.appScope ?: @"" placeholder:@"留空或 * 表示全部 App；或填 Bundle ID" keyboard:UIKeyboardTypeURL];
     self.noteField = [self makeField:self.rule.note ?: @"" placeholder:@"可选备注" keyboard:UIKeyboardTypeDefault];
 
+    // 动作 / 启用控件只创建一次并作为编辑态的唯一来源：cell 会因切换类型等 reloadSections 而重建，
+    // 如果每次 cellForRow 都重新创建并按 self.rule 旧值初始化，用户已改的动作 / 启停会被静默重置。
+    self.actionControl = [[UISegmentedControl alloc] initWithItems:@[@"拦截", @"允许"]];
+    self.actionControl.selectedSegmentIndex = self.rule.action == FLEXingNetworkRuleActionAllow ? 1 : 0;
+    self.actionControl.enabled = !self.readOnly;
+    [self.actionControl sizeToFit];
+    self.enabledSwitch = [[UISwitch alloc] init];
+    self.enabledSwitch.on = self.rule.enabled;
+    self.enabledSwitch.enabled = !self.readOnly;
+
     for (UITextField *field in @[self.patternField, self.hostsIPField, self.priorityField, self.appScopeField, self.noteField]) {
         field.enabled = !self.readOnly;
     }
@@ -141,10 +151,6 @@
             }
             case 1: {
                 cell.textLabel.text = @"动作";
-                self.actionControl = [[UISegmentedControl alloc] initWithItems:@[@"拦截", @"允许"]];
-                self.actionControl.selectedSegmentIndex = self.rule.action == FLEXingNetworkRuleActionAllow ? 1 : 0;
-                self.actionControl.enabled = !self.readOnly;
-                [self.actionControl sizeToFit];
                 cell.accessoryView = self.actionControl;
                 return cell;
             }
@@ -165,9 +171,6 @@
                 return [self attachField:self.noteField toCell:cell];
             default: {
                 cell.textLabel.text = @"启用";
-                self.enabledSwitch = [[UISwitch alloc] init];
-                self.enabledSwitch.on = self.rule.enabled;
-                self.enabledSwitch.enabled = !self.readOnly;
                 cell.accessoryView = self.enabledSwitch;
                 return cell;
             }

@@ -21,6 +21,11 @@ static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, assign) BOOL started;
+- (void)_finishRefreshForSubscriptionID:(NSString *)subscriptionID
+                                   data:(NSData *)data
+                               response:(NSURLResponse *)response
+                                  error:(NSError *)requestError
+                             completion:(void (^)(BOOL, NSString *))completion;
 @end
 
 @implementation FLEXingManagerNetworkSubscriptionManager
@@ -147,100 +152,111 @@ static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
         request.HTTPMethod = @"GET";
         [request setValue:@"FLEXing/2.4 SubscriptionUpdater" forHTTPHeaderField:@"User-Agent"];
 
-        dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-        __block NSData *responseData = nil;
-        __block NSURLResponse *response = nil;
-        __block NSError *requestError = nil;
+        // 纯异步：不再用信号量在串行队列上阻塞等待（原先 45s 超时后既会卡住其它订阅刷新，
+        // 又会让超时后的读取与 completionHandler 的回调写入并发访问同一组 __block 变量）。
+        // 请求超时由 NSURLSession 配置（timeoutIntervalForRequest=20 / timeoutIntervalForResource=40）保证。
         NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request
-            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
-                responseData = data;
-                response = resp;
-                requestError = error;
-                dispatch_semaphore_signal(semaphore);
+            completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                [self _finishRefreshForSubscriptionID:subscriptionID
+                                                 data:data
+                                             response:response
+                                                error:error
+                                           completion:completion];
             }];
+        if (!task) {
+            [self _endUpdateForID:subscriptionID];
+            if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, @"无法创建订阅请求"); });
+            return;
+        }
         [task resume];
-        dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45.0 * NSEC_PER_SEC)));
-
-        BOOL success = NO;
-        NSString *message = nil;
-        NSArray<FLEXingNetworkRule *> *parsedRules = nil;
-
-        if (requestError) {
-            // 独立 App 没有联网权限 / 蜂窝权限被系统拒绝时，底层报错为
-            // “A data connection is not currently allowed.”（或 NSURLErrorNotConnectedToInternet）。
-            // 这种时候不是订阅地址的问题，结合当前 CTCellularData 状态给出可操作提示，
-            // 并顺手让 CommCenter 刷新一次策略记录（用户允许后下次重试即可成功）。
-            message = [FLEXingNetworkPermission actionableMessageForNetworkError:requestError];
-            NSString *lower = (requestError.localizedDescription ?: @"").lowercaseString;
-            if (requestError.code == NSURLErrorNotConnectedToInternet ||
-                [lower containsString:@"data connection"] ||
-                [lower containsString:@"not currently allowed"]) {
-                [FLEXingNetworkPermission refreshNetworkPermission];
-            }
-        } else if (![response isKindOfClass:NSHTTPURLResponse.class]) {
-            message = @"服务器响应无效";
-        } else {
-            NSInteger status = [(NSHTTPURLResponse *)response statusCode];
-            if (status != 200) {
-                message = [NSString stringWithFormat:@"HTTP %ld", (long)status];
-            } else if (responseData.length > kFLEXingSubscriptionMaxBytes) {
-                message = @"订阅内容超过 8MB 上限";
-            } else if (responseData.length == 0) {
-                message = @"订阅内容为空";
-            } else if (responseData.length >= 4 && ((const uint8_t *)responseData.bytes)[0] == 0x28 &&
-                       ((const uint8_t *)responseData.bytes)[1] == 0xB5 &&
-                       ((const uint8_t *)responseData.bytes)[2] == 0x2F &&
-                       ((const uint8_t *)responseData.bytes)[3] == 0xFD) {
-                message = @"该订阅是 Clash / Mihomo 的 MRS（zstd 压缩）规则集，暂不支持直接解析，请改用 YAML / 文本格式的订阅地址";
-            } else {
-                // 部分订阅源会返回 gzip 压缩内容，先尝试解压
-                NSError *gunzipError = nil;
-                NSData *payload = FLEXingGunzipIfNeeded(responseData, &gunzipError) ?: responseData;
-                NSString *text = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
-                if (!text) {
-                    NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
-                    text = [[NSString alloc] initWithData:payload encoding:gb];
-                }
-                if (text.length == 0) {
-                    message = @"无法识别订阅文本编码";
-                } else {
-                    NSString *parseError = nil;
-                    parsedRules = FLEXingNetworkRulesFromText(text, &parseError);
-                    if (parsedRules.count == 0) {
-                        message = parseError ?: @"未解析到有效规则";
-                    } else {
-                        success = YES;
-                    }
-                }
-            }
-        }
-
-        if (success) {
-            [store finishUpdateForSubscriptionID:subscriptionID
-                                           rules:parsedRules
-                                    errorMessage:nil
-                                          atDate:[NSDate date]
-                                           error:nil];
-            message = [NSString stringWithFormat:@"已更新 %lu 条规则", (unsigned long)parsedRules.count];
-        } else {
-            // 失败保留旧规则，仅记录错误与下次重试时间
-            [store finishUpdateForSubscriptionID:subscriptionID
-                                           rules:nil
-                                    errorMessage:message ?: @"更新失败"
-                                          atDate:[NSDate date]
-                                           error:nil];
-        }
-        FLEXingTraceLaunch(@"netsub.refresh",
-            [NSString stringWithFormat:@"id=%@ ok=%@ msg=%@", subscriptionID,
-                success ? @"YES" : @"NO", message ?: @""]);
-        [self _endUpdateForID:subscriptionID];
-        if (completion) {
-            NSString *finalMessage = message;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                completion(success, finalMessage);
-            });
-        }
     });
+}
+
+- (void)_finishRefreshForSubscriptionID:(NSString *)subscriptionID
+                                   data:(NSData *)responseData
+                               response:(NSURLResponse *)response
+                                  error:(NSError *)requestError
+                             completion:(void (^)(BOOL, NSString *))completion {
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    BOOL success = NO;
+    NSString *message = nil;
+    NSArray<FLEXingNetworkRule *> *parsedRules = nil;
+
+    if (requestError) {
+        // 独立 App 没有联网权限 / 蜂窝权限被系统拒绝时，底层报错为
+        // “A data connection is not currently allowed.”（或 NSURLErrorNotConnectedToInternet）。
+        // 这种时候不是订阅地址的问题，结合当前 CTCellularData 状态给出可操作提示，
+        // 并顺手让 CommCenter 刷新一次策略记录（用户允许后下次重试即可成功）。
+        message = [FLEXingNetworkPermission actionableMessageForNetworkError:requestError];
+        NSString *lower = (requestError.localizedDescription ?: @"").lowercaseString;
+        if (requestError.code == NSURLErrorNotConnectedToInternet ||
+            [lower containsString:@"data connection"] ||
+            [lower containsString:@"not currently allowed"]) {
+            [FLEXingNetworkPermission refreshNetworkPermission];
+        }
+    } else if (![response isKindOfClass:NSHTTPURLResponse.class]) {
+        message = @"服务器响应无效";
+    } else {
+        NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        if (status != 200) {
+            message = [NSString stringWithFormat:@"HTTP %ld", (long)status];
+        } else if (responseData.length > kFLEXingSubscriptionMaxBytes) {
+            message = @"订阅内容超过 8MB 上限";
+        } else if (responseData.length == 0) {
+            message = @"订阅内容为空";
+        } else if (responseData.length >= 4 && ((const uint8_t *)responseData.bytes)[0] == 0x28 &&
+                   ((const uint8_t *)responseData.bytes)[1] == 0xB5 &&
+                   ((const uint8_t *)responseData.bytes)[2] == 0x2F &&
+                   ((const uint8_t *)responseData.bytes)[3] == 0xFD) {
+            message = @"该订阅是 Clash / Mihomo 的 MRS（zstd 压缩）规则集，暂不支持直接解析，请改用 YAML / 文本格式的订阅地址";
+        } else {
+            // 部分订阅源会返回 gzip 压缩内容，先尝试解压
+            NSError *gunzipError = nil;
+            NSData *payload = FLEXingGunzipIfNeeded(responseData, &gunzipError) ?: responseData;
+            NSString *text = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
+            if (!text) {
+                NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
+                text = [[NSString alloc] initWithData:payload encoding:gb];
+            }
+            if (text.length == 0) {
+                message = @"无法识别订阅文本编码";
+            } else {
+                NSString *parseError = nil;
+                parsedRules = FLEXingNetworkRulesFromText(text, &parseError);
+                if (parsedRules.count == 0) {
+                    message = parseError ?: @"未解析到有效规则";
+                } else {
+                    success = YES;
+                }
+            }
+        }
+    }
+
+    if (success) {
+        [store finishUpdateForSubscriptionID:subscriptionID
+                                       rules:parsedRules
+                                errorMessage:nil
+                                      atDate:[NSDate date]
+                                       error:nil];
+        message = [NSString stringWithFormat:@"已更新 %lu 条规则", (unsigned long)parsedRules.count];
+    } else {
+        // 失败保留旧规则，仅记录错误与下次重试时间
+        [store finishUpdateForSubscriptionID:subscriptionID
+                                       rules:nil
+                                errorMessage:message ?: @"更新失败"
+                                      atDate:[NSDate date]
+                                       error:nil];
+    }
+    FLEXingTraceLaunch(@"netsub.refresh",
+        [NSString stringWithFormat:@"id=%@ ok=%@ msg=%@", subscriptionID,
+            success ? @"YES" : @"NO", message ?: @""]);
+    [self _endUpdateForID:subscriptionID];
+    if (completion) {
+        NSString *finalMessage = message;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(success, finalMessage);
+        });
+    }
 }
 
 - (void)refreshIDs:(NSArray<NSString *> *)ids

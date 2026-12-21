@@ -677,6 +677,88 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     return YES;
 }
 
+#pragma mark 写盘失败回滚辅助（调用方必须持有 lock）
+
+- (NSArray<FLEXingNetworkRule *> *)_deepCopiedRules:(NSArray<FLEXingNetworkRule *> *)rules {
+    NSMutableArray<FLEXingNetworkRule *> *copies = [NSMutableArray arrayWithCapacity:rules.count];
+    for (FLEXingNetworkRule *r in rules) [copies addObject:[r copy]];
+    return [copies copy];
+}
+
+- (FLEXingNetworkSubscription *)_deepCopiedSubscription:(FLEXingNetworkSubscription *)sub {
+    FLEXingNetworkSubscription *c = [sub copy];
+    c.rules = [self _deepCopiedRules:sub.rules];
+    return c;
+}
+
+- (NSDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *)_deepCopiedOverrides {
+    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *overrides =
+        [NSMutableDictionary dictionaryWithCapacity:self.appOverrideStorage.count];
+    for (NSString *bundle in self.appOverrideStorage) {
+        overrides[bundle] = [self.appOverrideStorage[bundle] mutableCopy];
+    }
+    return overrides;
+}
+
+/// 记录与启停相关的全部内存状态（规则 enabled 与「仅此 App」覆盖表），写盘失败时回滚。
+- (NSDictionary *)_enabledStateSnapshotLocked {
+    NSMutableArray<NSNumber *> *local = [NSMutableArray arrayWithCapacity:self.localStorage.count];
+    for (FLEXingNetworkRule *r in self.localStorage) [local addObject:@(r.enabled)];
+    NSMutableArray<NSArray<NSNumber *> *> *subs = [NSMutableArray arrayWithCapacity:self.subscriptionStorage.count];
+    for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
+        NSMutableArray<NSNumber *> *arr = [NSMutableArray arrayWithCapacity:sub.rules.count];
+        for (FLEXingNetworkRule *r in sub.rules) [arr addObject:@(r.enabled)];
+        [subs addObject:[arr copy]];
+    }
+    return @{@"local": [local copy], @"subs": [subs copy], @"overrides": [self _deepCopiedOverrides]};
+}
+
+- (void)_restoreEnabledStateLocked:(NSDictionary *)snapshot {
+    NSArray<NSNumber *> *local = snapshot[@"local"];
+    for (NSUInteger i = 0; i < self.localStorage.count && i < local.count; i++) {
+        self.localStorage[i].enabled = local[i].boolValue;
+    }
+    NSArray<NSArray<NSNumber *> *> *subs = snapshot[@"subs"];
+    for (NSUInteger i = 0; i < self.subscriptionStorage.count && i < subs.count; i++) {
+        FLEXingNetworkSubscription *sub = self.subscriptionStorage[i];
+        NSArray<NSNumber *> *arr = subs[i];
+        for (NSUInteger j = 0; j < sub.rules.count && j < arr.count; j++) {
+            sub.rules[j].enabled = arr[j].boolValue;
+        }
+    }
+    [self.appOverrideStorage removeAllObjects];
+    NSDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *overrides = snapshot[@"overrides"];
+    for (NSString *bundle in overrides) {
+        self.appOverrideStorage[bundle] = [overrides[bundle] mutableCopy];
+    }
+}
+
+/// 完整内存快照（本地规则 / 订阅 / 覆盖表），合并类批量写盘失败时整体回滚。
+- (NSDictionary *)_fullStateSnapshotLocked {
+    NSMutableArray<FLEXingNetworkSubscription *> *subs =
+        [NSMutableArray arrayWithCapacity:self.subscriptionStorage.count];
+    for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
+        [subs addObject:[self _deepCopiedSubscription:sub]];
+    }
+    return @{
+        @"local": [self _deepCopiedRules:self.localStorage],
+        @"subs": [subs copy],
+        @"overrides": [self _deepCopiedOverrides],
+    };
+}
+
+- (void)_restoreFullStateLocked:(NSDictionary *)snapshot {
+    NSArray<FLEXingNetworkRule *> *locals = snapshot[@"local"];
+    if (locals) [self.localStorage setArray:locals];
+    NSArray<FLEXingNetworkSubscription *> *subs = snapshot[@"subs"];
+    if (subs) [self.subscriptionStorage setArray:subs];
+    [self.appOverrideStorage removeAllObjects];
+    NSDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *overrides = snapshot[@"overrides"];
+    for (NSString *bundle in overrides) {
+        self.appOverrideStorage[bundle] = [overrides[bundle] mutableCopy];
+    }
+}
+
 #pragma mark 读取
 
 - (NSArray<FLEXingNetworkRule *> *)localRules {
@@ -906,6 +988,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
     [self.lock lock];
     [self _ensureLoadedLocked];
+    NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
     BOOL found = [self _applyRuleEnabledLocked:enabled rule:rule bundle:bundle];
     if (!found) {
         [self.lock unlock];
@@ -916,6 +999,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         return NO;
     }
     BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok) [self _restoreEnabledStateLocked:snapshot];
     [self.lock unlock];
     return ok;
 }
@@ -928,6 +1012,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
     [self.lock lock];
     [self _ensureLoadedLocked];
+    NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
     NSUInteger applied = 0;
     for (FLEXingNetworkRule *rule in rules) {
         if ([self _applyRuleEnabledLocked:enabled rule:rule bundle:bundle]) applied += 1;
@@ -941,6 +1026,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         return NO;
     }
     BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok) [self _restoreEnabledStateLocked:snapshot];
     [self.lock unlock];
     return ok;
 }
@@ -950,6 +1036,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     NSDictionary *raw = json;
     [self.lock lock];
     [self _ensureLoadedLocked];
+    NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
     BOOL changed = NO;
     for (id bundleKey in raw) {
         if (![bundleKey isKindOfClass:NSString.class]) continue;
@@ -972,6 +1059,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
     }
     BOOL ok = changed ? [self _persistLocked:YES error:nil] : YES;
+    if (!ok) [self _restoreEnabledStateLocked:snapshot];
     [self.lock unlock];
     return ok;
 }
@@ -1011,8 +1099,12 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     stored.updatedAt = [[NSDate date] timeIntervalSince1970];
     if (stored.ruleUUID.length == 0) stored.ruleUUID = [NSUUID UUID].UUIDString;
     BOOL replaced = NO;
+    NSUInteger replacedIndex = NSNotFound;
+    FLEXingNetworkRule *previousRule = nil;
     for (NSUInteger i = 0; i < self.localStorage.count; i++) {
         if ([self.localStorage[i].ruleUUID isEqualToString:stored.ruleUUID]) {
+            previousRule = self.localStorage[i];
+            replacedIndex = i;
             self.localStorage[i] = stored;
             replaced = YES;
             break;
@@ -1020,27 +1112,40 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     }
     if (!replaced) [self.localStorage addObject:stored];
     BOOL ok = [self _persistLocked:YES error:outError];
-    if (!ok && !replaced) [self.localStorage removeLastObject];
+    if (!ok) {
+        if (!replaced) {
+            [self.localStorage removeLastObject];
+        } else if (previousRule && replacedIndex < self.localStorage.count) {
+            self.localStorage[replacedIndex] = previousRule;
+        }
+    }
     [self.lock unlock];
     return ok;
 }
 
-- (BOOL)_deleteLocalRuleLocked:(NSString *)uuid {
-    if (uuid.length == 0) return NO;
-    for (NSUInteger i = 0; i < self.localStorage.count; i++) {
-        if ([self.localStorage[i].ruleUUID isEqualToString:uuid]) {
-            [self.localStorage removeObjectAtIndex:i];
-            return YES;
-        }
-    }
-    return NO;
-}
-
 - (BOOL)deleteLocalRuleWithUUID:(NSString *)uuid error:(NSError **)outError {
+    if (uuid.length == 0) return NO;
     [self.lock lock];
     [self _ensureLoadedLocked];
-    BOOL removed = [self _deleteLocalRuleLocked:uuid];
-    BOOL ok = removed ? [self _persistLocked:YES error:outError] : NO;
+    NSUInteger removedIndex = NSNotFound;
+    FLEXingNetworkRule *removedRule = nil;
+    for (NSUInteger i = 0; i < self.localStorage.count; i++) {
+        if ([self.localStorage[i].ruleUUID isEqualToString:uuid]) {
+            removedIndex = i;
+            removedRule = self.localStorage[i];
+            break;
+        }
+    }
+    if (removedIndex == NSNotFound) {
+        [self.lock unlock];
+        return NO;
+    }
+    [self.localStorage removeObjectAtIndex:removedIndex];
+    BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok && removedRule) {
+        [self.localStorage insertObject:removedRule
+                                atIndex:MIN(removedIndex, self.localStorage.count)];
+    }
     [self.lock unlock];
     return ok;
 }
@@ -1052,6 +1157,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     if (uuid.length == 0) return NO;
     [self.lock lock];
     [self _ensureLoadedLocked];
+    NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
     BOOL found = NO;
     if (subscriptionID.length == 0) {
         for (FLEXingNetworkRule *rule in self.localStorage) {
@@ -1067,6 +1173,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
     }
     BOOL ok = found ? [self _persistLocked:YES error:outError] : NO;
+    if (found && !ok) [self _restoreEnabledStateLocked:snapshot];
     [self.lock unlock];
     return ok;
 }
@@ -1082,6 +1189,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     NSUInteger added = 0, updated = 0, skipped = 0;
     [self.lock lock];
     [self _ensureLoadedLocked];
+    NSDictionary *snapshot = [self _fullStateSnapshotLocked];
     NSMutableDictionary<NSString *, FLEXingNetworkRule *> *byKey = [NSMutableDictionary dictionary];
     for (FLEXingNetworkRule *existing in self.localStorage) byKey[[existing dedupeKey]] = existing;
 
@@ -1114,6 +1222,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
     }
     BOOL ok = (added + updated) > 0 ? [self _persistLocked:YES error:nil] : YES;
+    if (!ok) [self _restoreFullStateLocked:snapshot];
     [self.lock unlock];
     return @{@"added": @(added), @"updated": @(updated), @"skipped": @(skipped), @"ok": @(ok)};
 }
@@ -1137,8 +1246,12 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         rule.subscriptionName = stored.name;
     }
     BOOL replaced = NO;
+    NSUInteger replacedIndex = NSNotFound;
+    FLEXingNetworkSubscription *previousSub = nil;
     for (NSUInteger i = 0; i < self.subscriptionStorage.count; i++) {
         if ([self.subscriptionStorage[i].subscriptionID isEqualToString:stored.subscriptionID]) {
+            previousSub = self.subscriptionStorage[i];
+            replacedIndex = i;
             self.subscriptionStorage[i] = stored;
             replaced = YES;
             break;
@@ -1146,7 +1259,13 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     }
     if (!replaced) [self.subscriptionStorage addObject:stored];
     BOOL ok = [self _persistLocked:YES error:outError];
-    if (!ok && !replaced) [self.subscriptionStorage removeLastObject];
+    if (!ok) {
+        if (!replaced) {
+            [self.subscriptionStorage removeLastObject];
+        } else if (previousSub && replacedIndex < self.subscriptionStorage.count) {
+            self.subscriptionStorage[replacedIndex] = previousSub;
+        }
+    }
     [self.lock unlock];
     return ok;
 }
@@ -1155,15 +1274,25 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     if (subscriptionID.length == 0) return NO;
     [self.lock lock];
     [self _ensureLoadedLocked];
-    BOOL removed = NO;
+    NSUInteger removedIndex = NSNotFound;
+    FLEXingNetworkSubscription *removedSub = nil;
     for (NSUInteger i = 0; i < self.subscriptionStorage.count; i++) {
         if ([self.subscriptionStorage[i].subscriptionID isEqualToString:subscriptionID]) {
-            [self.subscriptionStorage removeObjectAtIndex:i];
-            removed = YES;
+            removedIndex = i;
+            removedSub = self.subscriptionStorage[i];
             break;
         }
     }
-    BOOL ok = removed ? [self _persistLocked:YES error:outError] : NO;
+    if (removedIndex == NSNotFound) {
+        [self.lock unlock];
+        return NO;
+    }
+    [self.subscriptionStorage removeObjectAtIndex:removedIndex];
+    BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok && removedSub) {
+        [self.subscriptionStorage insertObject:removedSub
+                                       atIndex:MIN(removedIndex, self.subscriptionStorage.count)];
+    }
     [self.lock unlock];
     return ok;
 }
@@ -1174,6 +1303,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     if (subscriptionID.length == 0) return NO;
     [self.lock lock];
     [self _ensureLoadedLocked];
+    NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
     BOOL found = NO;
     for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
         if ([sub.subscriptionID isEqualToString:subscriptionID]) {
@@ -1183,6 +1313,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
     }
     BOOL ok = found ? [self _persistLocked:YES error:outError] : NO;
+    if (found && !ok) [self _restoreEnabledStateLocked:snapshot];
     [self.lock unlock];
     return ok;
 }
@@ -1197,10 +1328,16 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     [self.lock lock];
     [self _ensureLoadedLocked];
     FLEXingNetworkSubscription *target = nil;
-    for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
-        if ([sub.subscriptionID isEqualToString:subscriptionID]) { target = sub; break; }
+    NSUInteger targetIndex = NSNotFound;
+    for (NSUInteger i = 0; i < self.subscriptionStorage.count; i++) {
+        if ([self.subscriptionStorage[i].subscriptionID isEqualToString:subscriptionID]) {
+            target = self.subscriptionStorage[i];
+            targetIndex = i;
+            break;
+        }
     }
     if (!target) { [self.lock unlock]; return NO; }
+    FLEXingNetworkSubscription *snapshot = [self _deepCopiedSubscription:target];
     target.lastAttemptAt = now;
     if (errorMessage != nil) {
         // 失败：保留旧规则，记录错误并设置 15 分钟后重试
@@ -1237,6 +1374,9 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         target.nextUpdateAt = now + interval;
     }
     BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok && targetIndex < self.subscriptionStorage.count) {
+        self.subscriptionStorage[targetIndex] = snapshot;
+    }
     [self.lock unlock];
     return ok;
 }
@@ -1245,6 +1385,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     NSUInteger added = 0, updated = 0, skipped = 0;
     [self.lock lock];
     [self _ensureLoadedLocked];
+    NSDictionary *snapshot = [self _fullStateSnapshotLocked];
     NSMutableDictionary<NSString *, FLEXingNetworkSubscription *> *byURL = [NSMutableDictionary dictionary];
     for (FLEXingNetworkSubscription *existing in self.subscriptionStorage) {
         NSString *url = FLEXingNetStoreTrim(existing.urlString);
@@ -1289,6 +1430,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
     }
     BOOL ok = (added + updated) > 0 ? [self _persistLocked:YES error:nil] : YES;
+    if (!ok) [self _restoreFullStateLocked:snapshot];
     [self.lock unlock];
     return @{@"added": @(added), @"updated": @(updated), @"skipped": @(skipped), @"ok": @(ok)};
 }
