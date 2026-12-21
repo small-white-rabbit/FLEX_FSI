@@ -23,6 +23,7 @@
 #import "FLEXingAICaptureViewController.h"
 #import "FLEXingAdDiagnostics.h"
 #import "FLEXingRuleAudit.h"
+#import "FLEXingNetworkProbe.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -1110,6 +1111,32 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
         };
         ((void(*)(id,SEL,NSString*,FLEXActionBlock))
          [flexManager methodForSelector:oldSel])(flexManager, oldSel, @"FlexPatch — 规则检查", auditAction);
+    }
+
+    // 第六个并列入口：网络规则探测。记录当前 App 的 DNS / HTTP(S) 请求，
+    // 展示命中状态并一键添加拦截 / 允许规则，写入共享网络规则存储并同步到管理端。
+    if ([flexManager respondsToSelector:newSel]) {
+        typedef UIViewController * (^FLEXViewControllerBlock)(void);
+        FLEXViewControllerBlock netBlock = ^UIViewController * {
+            return [[FLEXingNetworkProbeViewController alloc] initForCurrentBundle];
+        };
+        ((void(*)(id,SEL,NSString*,FLEXViewControllerBlock))
+         [flexManager methodForSelector:newSel])(flexManager, newSel, @"FlexPatch — 网络规则", netBlock);
+        NSLog(@"[FlexPatch] 已注册全局菜单「FlexPatch — 网络规则」");
+    } else if ([flexManager respondsToSelector:oldSel]) {
+        typedef void (^FLEXActionBlock)(__kindof UITableViewController *host);
+        FLEXActionBlock netAction = ^(__kindof UITableViewController *host) {
+            FLEXingNetworkProbeViewController *vc =
+                [[FLEXingNetworkProbeViewController alloc] initForCurrentBundle];
+            if (host.navigationController) {
+                [host.navigationController pushViewController:vc animated:YES];
+            } else {
+                UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:vc];
+                [(UIViewController *)host presentViewController:nav animated:YES completion:nil];
+            }
+        };
+        ((void(*)(id,SEL,NSString*,FLEXActionBlock))
+         [flexManager methodForSelector:oldSel])(flexManager, oldSel, @"FlexPatch — 网络规则", netAction);
     }
 
     // setSkippedViewPredicate: 让 FLEX 视图选择器跳过 FlexPatch 自身覆盖层

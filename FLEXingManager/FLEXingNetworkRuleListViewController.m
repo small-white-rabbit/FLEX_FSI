@@ -158,7 +158,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section != (NSInteger)self.groups.count - 1) return nil;
-    return @"本页与「方法规则」完全独立：域名 / 后缀 / 关键词 / Hosts 规则由 DNS 层与 URL 加载层共同拦截；URL 正则只作用于 URL 加载层与 WebView；IP/CIDR 用于直连 IP。左滑可删除本地规则；订阅规则随订阅更新整体替换。";
+    return @"本页与方法规则完全独立：域名 / 后缀 / 关键词 / Hosts 规则由 DNS 层与 URL 加载层共同拦截；URL 正则只作用于 URL 加载层与 WebView；IP/CIDR 用于直连 IP。左滑可删除本地规则；订阅规则随订阅更新整体替换。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则，会通过容器镜像与 Darwin 通知自动同步到这里。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {

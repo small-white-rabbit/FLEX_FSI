@@ -11,8 +11,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// 网络规则 / 订阅发生变化时的 Darwin 通知名（跨进程：管理 App → 注入进程）
+/// 网络规则 / 订阅发生变化时的 Darwin 通知名（跨进程：管理 App ↔ 注入进程）
 FOUNDATION_EXPORT NSString * const FLEXingNetworkRulesChangedNotification;
+/// 注入侧（FLEX 面板）在目标 App 沙盒里写不了共享文件，退写到自己的容器镜像后广播此通知；
+/// 管理 App 收到后从各 App 容器导入并合并回共享文件，完成「FLEX 侧添加 → 管理端可见」。
+FOUNDATION_EXPORT NSString * const FLEXingNetworkRulesPendingNotification;
 /// 本进程内存储已变更（NSNotificationCenter，管理 App 各页面刷新用）
 FOUNDATION_EXPORT NSString * const FLEXingNetworkRuleStoreDidChangeNotification;
 
@@ -51,6 +54,13 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 + (instancetype)sharedStore;
 + (NSString *)storePath;
 + (NSArray<NSString *> *)storePathCandidates;
+/// 注入进程容器内的网络规则镜像路径；管理 App 返回空串（它必须写共享目录）。
++ (NSString *)processLocalStorePath;
+/// 本进程最近一次成功写盘的时间（CFAbsoluteTimeGetCurrent），用于忽略自身写入的 Darwin 回声。
++ (CFAbsoluteTime)lastLocalWriteTime;
+/// 管理 App 专用：扫描各 App 容器里的网络规则镜像并合并进共享文件（成功后清理镜像）。
+/// 注入侧调用恒返回 0。
++ (NSUInteger)importPendingRulesFromContainers;
 
 /// 从磁盘重新加载（只更新内存，不发通知）
 - (void)reloadFromDisk;

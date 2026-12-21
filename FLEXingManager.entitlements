@@ -26,5 +26,21 @@
 	<true/>
 	<key>com.apple.private.security.storage.AppDataContainers</key>
 	<true/>
+	<!--
+	  独立联网能力（3.2.0）：
+	  没有这两项时，独立 App 发起的 NSURLSession 会被系统直接拒绝，日志与报错为
+	  “A data connection is not currently allowed.”，订阅源因此无法下载 / 更新。
+	  network.client 允许出站连接，network.server 允许监听（订阅回环 / 本地调试）。
+	  CommCenter.fine-grained=spi 让系统把本 App 纳入蜂窝数据权限管理，首次联网时
+	  会正常弹出「允许 FLEXing 使用无线数据？」授权框。
+	-->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.network.server</key>
+	<true/>
+	<key>com.apple.CommCenter.fine-grained</key>
+	<array>
+		<string>spi</string>
+	</array>
 </dict>
 </plist>

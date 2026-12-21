@@ -5,6 +5,7 @@
 
 #import "FLEXingNetworkFilterRuntime.h"
 #import "FLEXingNetworkAdBlocker.h"
+#import "FLEXingNetworkProbe.h"
 #import "FLEXingRuleStore.h"
 #import "Shared/FLEXingNetworkRuleStore.h"
 #import "Shared/FLEXingNetworkRuleModel.h"
@@ -57,7 +58,13 @@ static FLEXingNetworkMatcher *FLEXingRuntimeMatcherSnapshot(NSString **outBundle
 
     NSString *bundleID = nil;
     FLEXingNetworkMatcher *matcher = FLEXingRuntimeMatcherSnapshot(&bundleID);
-    if (!matcher || !matcher.hasBlockRules) return NO;
+    if (!matcher) return NO;
+
+    // 探测：即使没有任何拦截规则也记录请求（返回 NO 不接管请求，只观测不改变行为），
+    // 供 FLEX 面板「FlexPatch — 网络规则」展示并一键添加规则。
+    [FLEXingNetworkProbe recordURL:url source:@"URL"];
+
+    if (!matcher.hasBlockRules) return NO;
 
     FLEXingNetworkMatchResult *result =
         [matcher matchHost:url.host
@@ -118,11 +125,14 @@ static FLEXingGetAddrInfoFn gOrigGetAddrInfo = NULL;
 static BOOL FLEXingRuntimeHostShouldBlock(const char *cHost) {
     if (!cHost || cHost[0] == '\0') return NO;
     @autoreleasepool {
+        NSString *host = [NSString stringWithUTF8String:cHost];
+        if (host.length == 0) return NO;
+        // 探测：记录本进程真实发生的 DNS 解析（不改变解析行为）。
+        [FLEXingNetworkProbe recordHost:host source:@"DNS"];
+
         NSString *bundleID = nil;
         FLEXingNetworkMatcher *matcher = FLEXingRuntimeMatcherSnapshot(&bundleID);
         if (!matcher || !matcher.hasBlockRules) return NO;
-        NSString *host = [NSString stringWithUTF8String:cHost];
-        if (host.length == 0) return NO;
         // DNS 层只做 DNS 可覆盖的规则（域名 / 后缀 / 关键词 / IP / hosts），不做 URL 正则
         FLEXingNetworkMatchResult *result =
             [matcher matchHost:host
@@ -228,7 +238,9 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
     gCurrentMatcher = matcher;
     [FLEXingRuntimeLock() unlock];
 
-    FLEXingUpdateProtocolRegistration(matcher.hasBlockRules);
+    // 即使没有拦截规则也保持注册：canInitWithRequest 只记录探测并返回 NO，
+    // 不接管请求；有拦截规则时再返回 YES 合成 204。
+    FLEXingUpdateProtocolRegistration(YES);
 
     NSString *json = FLEXingNetworkContentBlockerJSON(effective);
     [FLEXingNetworkAdBlocker setNetworkContentBlockerJSON:json];
@@ -256,7 +268,10 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
     if (url.host.length == 0) return NO;
     NSString *bundleID = nil;
     FLEXingNetworkMatcher *matcher = FLEXingRuntimeMatcherSnapshot(&bundleID);
-    if (!matcher || !matcher.hasBlockRules) return NO;
+    if (!matcher) return NO;
+    // WKWebView 主框架导航也纳入探测（子资源在 WebContent 进程里，本进程看不到）。
+    [FLEXingNetworkProbe recordURL:url source:@"WebView"];
+    if (!matcher.hasBlockRules) return NO;
     FLEXingNetworkMatchResult *result =
         [matcher matchHost:url.host
                  URLString:url.absoluteString

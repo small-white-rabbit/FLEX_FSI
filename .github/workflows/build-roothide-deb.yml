@@ -529,12 +529,20 @@ jobs:
           # 独立 App 要写 jbroot 下与注入侧共享的规则文件；缺少这两个 entitlement 时
           # 真机上会提示“没有权限将文件存储到 preferences 文件夹”。构建期直接校验，
           # 避免 CODESIGN_FLAGS 失效后静默回归。
+          # 3.2.0：还要校验联网能力，缺少 network.client 时订阅更新会报
+          # “A data connection is not currently allowed.”。
           if command -v ldid >/dev/null 2>&1; then
             entitlements="$(ldid -e "$app/FLEXingManager" 2>/dev/null || true)"
             for key in 'com.apple.private.security.no-sandbox' 'platform-application'; do
               case "$entitlements" in
                 *"$key"*) echo "OK: entitlement $key" ;;
                 *) echo "::error::FLEXingManager binary is missing entitlements key '$key'; rule saving would fail with a Preferences permission error"; exit 1 ;;
+              esac
+            done
+            for key in 'com.apple.security.network.client' 'com.apple.security.network.server'; do
+              case "$entitlements" in
+                *"$key"*) echo "OK: entitlement $key" ;;
+                *) echo "::error::FLEXingManager binary is missing entitlements key '$key'; network requests would fail with 'A data connection is not currently allowed.'"; exit 1 ;;
               esac
             done
           else

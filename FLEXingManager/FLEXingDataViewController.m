@@ -9,6 +9,9 @@
 #import "FLEXingImportPreviewViewController.h"
 #import "FLEXingRuleExportViewController.h"
 #import "FLEXingRuleExporter.h"
+#import "FLEXingNetworkRuleListViewController.h"
+#import "FLEXingNetworkMatchTestViewController.h"
+#import "FLEXingSubscriptionViewController.h"
 #import "../Patches/FLEXingRuleModel.h"
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Shared/FLEXingNoticePanel.h"
@@ -52,6 +55,24 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
     self.refreshControl = [[UIRefreshControl alloc] init];
     [self.refreshControl addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
+
+    // 注入侧（FLEX 面板）或订阅更新写入网络规则后，本页的数量摘要自动刷新。
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(networkStoreDidChange:)
+                                                 name:FLEXingNetworkRuleStoreDidChangeNotification
+                                               object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)networkStoreDidChange:(NSNotification *)notification {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self reloadData]; });
+        return;
+    }
+    [self reloadData];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -66,7 +87,37 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
 - (void)reloadData {
     [[FLEXingRuleStore sharedStore] reloadFromDisk];
+    [[FLEXingNetworkRuleStore sharedStore] reloadFromDisk];
     [self.tableView reloadData];
+}
+
+#pragma mark - 功能入口（网络规则 / 订阅管理）
+
+- (void)openNetworkRules {
+    FLEXingNetworkRuleListViewController *list =
+        [[FLEXingNetworkRuleListViewController alloc] initWithSubscriptionFilterID:nil];
+    [self.navigationController pushViewController:list animated:YES];
+}
+
+- (void)openNetworkMatchTest {
+    FLEXingNetworkMatchTestViewController *test = [FLEXingNetworkMatchTestViewController new];
+    [self.navigationController pushViewController:test animated:YES];
+}
+
+- (void)openSubscriptions {
+    FLEXingSubscriptionViewController *subscriptions = [[FLEXingSubscriptionViewController alloc] init];
+    [self.navigationController pushViewController:subscriptions animated:YES];
+}
+
+- (void)handleRoute:(NSString *)route {
+    NSString *normalized = [route isKindOfClass:NSString.class] ? route.lowercaseString : @"";
+    if ([normalized isEqualToString:@"subscriptions"]) {
+        [self openSubscriptions];
+    } else if ([normalized isEqualToString:@"test"]) {
+        [self openNetworkMatchTest];
+    } else if (normalized.length > 0) {
+        [self openNetworkRules];
+    }
 }
 
 #pragma mark - Import / Export
@@ -528,13 +579,13 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"网络规则与方法 Hook 规则完全独立。支持导入 Quantumult X / Surge 规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、hosts 文本、网络规则 JSON 与订阅配置；订阅按 URL 去重合并，规则按去重键合并并保留本地已有启停。导出为统一 JSON 包（本地规则 + 订阅源及规则），可再次导入。";
+        return @"网络规则与方法 Hook 规则完全独立。功能入口统一收口在本页：网络规则管理（新增 / 编辑 / 启停 / 删除 / 匹配测试）、订阅管理与网络规则匹配测试都复用既有页面。支持导入 Quantumult X / Surge 规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、hosts 文本、网络规则 JSON 与订阅配置；订阅按 URL 去重合并，规则按去重键合并并保留本地已有启停。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则也会同步到本页。导出为统一 JSON 包（本地规则 + 订阅源及规则），可再次导入。";
     }
     return @"导入会先进入预览页，可逐条勾选后再写入；同 UUID 或同目标规则自动合并去重，并保留本地的启停与置顶状态。导出默认包含全部本地规则，也可多选指定 App 只导出它们的规则；导出为紧凑 JSON（省掉默认字段，导入端自动补齐，与原规则读回一致），也可在导出页开启 gzip 压缩（.json.gz，体积约 1/10，导入时自动解压）。导出后可选「系统分享面板」或「存储到文件」，系统面板点「更多」若在本机闪退，请改用「存储到文件」。其它 App 分享进来的内容会先落在「分享收件箱」。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 4 : 5;
+    return section == 0 ? 7 : 5;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -553,12 +604,28 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
     if (indexPath.section == 0) {
         if (indexPath.row == 0) {
+            FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+            NSUInteger localCount = [[store localRules] count];
+            NSUInteger subCount = [[store subscriptions] count];
+            cell.textLabel.text = @"网络规则管理";
+            cell.detailTextLabel.text = [NSString stringWithFormat:
+                @"本地规则 %lu 条 · 订阅 %lu 个 · 新增 / 编辑 / 启停 / 删除 / 匹配测试",
+                (unsigned long)localCount, (unsigned long)subCount];
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"网络规则匹配测试";
+            cell.detailTextLabel.text = @"按优先级 / 动作 / 类型精确度测试域名或 URL 的命中结果";
+        } else if (indexPath.row == 2) {
+            NSUInteger subCount = [[[FLEXingNetworkRuleStore sharedStore] subscriptions] count];
+            cell.textLabel.text = @"订阅管理";
+            cell.detailTextLabel.text = [NSString stringWithFormat:
+                @"订阅源 %lu 个 · 手动 / 到期自动更新 · 失败保留旧规则", (unsigned long)subCount];
+        } else if (indexPath.row == 3) {
             cell.textLabel.text = @"从剪贴板导入网络规则 / 订阅";
             cell.detailTextLabel.text = @"QX / Surge 规则、hosts、规则 JSON 与订阅配置";
-        } else if (indexPath.row == 1) {
+        } else if (indexPath.row == 4) {
             cell.textLabel.text = @"从文件导入网络规则 / 订阅";
             cell.detailTextLabel.text = @"选择 .list / .txt / .json / .json.gz 文件";
-        } else if (indexPath.row == 2) {
+        } else if (indexPath.row == 5) {
             cell.textLabel.text = @"导出网络规则与订阅（文件）";
             cell.detailTextLabel.text = @"导出本地网络规则 + 订阅源及规则为统一 JSON";
         } else {
@@ -596,9 +663,12 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
     if (indexPath.section == 0) {
-        if (indexPath.row == 0) [self networkImportFromPasteboardTapped];
-        else if (indexPath.row == 1) [self networkImportFromFileTapped];
-        else if (indexPath.row == 2) [self exportNetworkRulesAsFile];
+        if (indexPath.row == 0) [self openNetworkRules];
+        else if (indexPath.row == 1) [self openNetworkMatchTest];
+        else if (indexPath.row == 2) [self openSubscriptions];
+        else if (indexPath.row == 3) [self networkImportFromPasteboardTapped];
+        else if (indexPath.row == 4) [self networkImportFromFileTapped];
+        else if (indexPath.row == 5) [self exportNetworkRulesAsFile];
         else [self copyNetworkJSONToPasteboard];
         return;
     }

@@ -62,16 +62,19 @@
     return navigationController;
 }
 
-- (void)openNetworkRuleMode {
+/// flexing://network → 导入导出页内推入网络规则管理；
+/// flexing://subscriptions → 订阅管理；flexing://test → 网络规则匹配测试。
+- (void)openRoute:(NSString *)route {
     [self loadViewIfNeeded];
-    self.selectedIndex = 1;
+    self.selectedIndex = 2;
+
     UINavigationController *navigation = (UINavigationController *)self.selectedViewController;
     if (![navigation isKindOfClass:UINavigationController.class]) return;
     [navigation popToRootViewControllerAnimated:NO];
+
     UIViewController *root = navigation.viewControllers.firstObject;
-    if ([root isKindOfClass:FLEXingPatchListViewController.class]) {
-        [(FLEXingPatchListViewController *)root selectNetworkRuleMode];
-    }
+    if (![root isKindOfClass:FLEXingDataViewController.class]) return;
+    [(FLEXingDataViewController *)root handleRoute:route];
 }
 
 - (void)openImportForFileURL:(NSURL *)url {

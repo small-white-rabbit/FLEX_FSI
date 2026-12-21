@@ -125,6 +125,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Patches/FLEXingAdCaseStore.m \
 	Patches/FLEXingNetworkAdBlocker.m \
 	Patches/FLEXingNetworkFilterRuntime.m \
+	Patches/FLEXingNetworkProbe.m \
 	Shared/FLEXingNetworkRuleModel.m \
 	Shared/FLEXingNetworkRuleStore.m \
 	Patches/FLEXingAdConfigRewriter.m \

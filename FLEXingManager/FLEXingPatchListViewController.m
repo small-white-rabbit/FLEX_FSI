@@ -9,7 +9,6 @@
 #import "FLEXingAppWheelView.h"
 #import "FLEXingAppIconLoader.h"
 #import "FLEXingRuleExporter.h"
-#import "FLEXingNetworkRuleListViewController.h"
 #import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingPathSearch.h"
 #import "../Shared/FLEXingUIStyle.h"
@@ -341,13 +340,6 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 @property (nonatomic, assign) NSTimeInterval lastHitStatsLoadTime;
 @property (nonatomic, assign) BOOL importingContainerRules;
 @property (nonatomic, assign) NSTimeInterval lastContainerImportTime;
-// 测试台模式切换：方法规则 / 网络规则（独立网络规则列表覆盖显示，不改动原数据源）
-@property (nonatomic, strong) UISegmentedControl *ruleModeControl;
-@property (nonatomic, strong) FLEXingNetworkRuleListViewController *networkListController;
-@property (nonatomic, strong) UIView *networkOverlayView;
-@property (nonatomic, copy) NSArray<UIBarButtonItem *> *methodRightBarItems;
-@property (nonatomic, assign) BOOL networkRuleMode;
-
 - (void)setupHeaderView;
 - (void)toggleSortDescending;
 - (NSInteger)flexStateIndexForBundleID:(NSString *)bundleID;
@@ -504,23 +496,6 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
         self.selectBarButton,
     ];
 
-    // 方法规则 / 网络规则切换（网络规则为独立存储与独立规则列表）
-    self.ruleModeControl = [[UISegmentedControl alloc] initWithItems:@[@"方法规则", @"网络规则"]];
-    self.ruleModeControl.selectedSegmentIndex = 0;
-    [self.ruleModeControl sizeToFit];
-    [self.ruleModeControl addTarget:self action:@selector(ruleModeChanged:)
-                  forControlEvents:UIControlEventValueChanged];
-    self.navigationItem.titleView = self.ruleModeControl;
-
-    self.networkListController = [[FLEXingNetworkRuleListViewController alloc] initWithSubscriptionFilterID:nil];
-    [self addChildViewController:self.networkListController];
-    self.networkOverlayView = self.networkListController.view;
-    self.networkOverlayView.frame = self.view.bounds;
-    self.networkOverlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.networkOverlayView.hidden = YES;
-    [self.view addSubview:self.networkOverlayView];
-    [self.networkListController didMoveToParentViewController:self];
-
     self.refreshControl = [[UIRefreshControl alloc] init];
     [self.refreshControl addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
 
@@ -550,56 +525,6 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
     [self requestReload];
 }
 
-- (void)ruleModeChanged:(UISegmentedControl *)sender {
-    [self setNetworkRuleMode:(sender.selectedSegmentIndex == 1)];
-}
-
-/// 首页「网络规则测试」入口调用。
-- (void)selectNetworkRuleMode {
-    [self loadViewIfNeeded];
-    if (self.ruleModeControl.selectedSegmentIndex != 1) self.ruleModeControl.selectedSegmentIndex = 1;
-    [self setNetworkRuleMode:YES];
-}
-
-- (void)setNetworkRuleMode:(BOOL)network {
-    if (self.networkRuleMode == network) return;
-    if (self.ruleModeControl.selectedSegmentIndex != (network ? 1 : 0)) {
-        self.ruleModeControl.selectedSegmentIndex = network ? 1 : 0;
-    }
-    _networkRuleMode = network;
-    if (network) {
-        if (self.tableView.isEditing) [self exitSelectMode];
-        self.methodRightBarItems = self.navigationItem.rightBarButtonItems ?: @[];
-        self.navigationItem.searchController = nil;
-        if (self.searchController.active) self.searchController.active = NO;
-        self.searchController.searchBar.text = @"";
-        self.query = @"";
-        [self.view endEditing:YES];
-        self.sectionReorderGesture.enabled = NO;
-        self.networkOverlayView.frame = self.view.bounds;
-        self.networkOverlayView.hidden = NO;
-        [self.view bringSubviewToFront:self.networkOverlayView];
-        [self.networkListController reloadFromStore];
-        UIBarButtonItem *testItem = [[UIBarButtonItem alloc]
-            initWithTitle:@"测试" style:UIBarButtonItemStylePlain
-                   target:self.networkListController action:@selector(presentMatchTest)];
-        UIBarButtonItem *addItem = [[UIBarButtonItem alloc]
-            initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
-                                 target:self.networkListController action:@selector(presentAddRule)];
-        self.navigationItem.rightBarButtonItems = @[addItem, testItem];
-    } else {
-        self.networkOverlayView.hidden = YES;
-        self.sectionReorderGesture.enabled = YES;
-        self.navigationItem.searchController = self.searchController;
-        self.navigationItem.rightBarButtonItems = self.methodRightBarItems ?: @[
-            [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
-                                                          target:self action:@selector(addTapped)],
-            self.selectBarButton,
-        ];
-        [self reloadRulesFromStorePreservingScroll:YES];
-    }
-}
-
 /// 通知驱动的重算入口：多次通知在 0.15 秒内合并成一次，避免批量启停规则时
 /// 反复全量导入容器规则（每次都要枚举已安装 App 并读取各自沙盒）。
 - (void)requestReload {
@@ -611,10 +536,6 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf.reloadPending = NO;
-        if (strongSelf.networkRuleMode) {
-            [strongSelf.networkListController reloadFromStore];
-            return;
-        }
         [strongSelf reloadRules];
     });
 }
@@ -1289,10 +1210,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (self.networkRuleMode) {
-        [self.networkListController reloadFromStore];
-        return;
-    }
     // 从规则详情返回：尽量只刷新可见行；确实要重建时也保持滚动位置。
     [self reloadRulesFromStorePreservingScroll:YES];
     [self scheduleContainerImportIfNeeded];
@@ -1300,12 +1217,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    if (self.networkOverlayView && !CGRectEqualToRect(self.networkOverlayView.frame, self.view.bounds)) {
-        self.networkOverlayView.frame = self.view.bounds;
-    }
-    if (self.networkRuleMode && !self.networkOverlayView.hidden) {
-        [self.view bringSubviewToFront:self.networkOverlayView];
-    }
     // tableHeaderView 不跟随 Auto Layout 自动更新高度，需要手动 reassign。
     // 这样无论字号/动态字体怎么变，header 都不会被裁切。
     UIView *header = self.tableView.tableHeaderView;
@@ -1367,12 +1278,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (void)reloadRulesFromStorePreservingScroll:(BOOL)preserveScroll {
-    // 网络规则模式下隐藏的方法规则表不需要重载，避免表格重排把覆盖层压到旧 cell 下面。
-    if (self.networkRuleMode) {
-        [self.networkListController reloadFromStore];
-        [self.view bringSubviewToFront:self.networkOverlayView];
-        return;
-    }
     FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
     NSArray<FLEXingRule *> *newRules = [store allLocalRules] ?: @[];
 

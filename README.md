@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.1.1-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.2.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -645,11 +645,24 @@ FLEX_FSI/
 
 **管理界面**
 
-- 首页：状态卡片新增网络规则启用 / 总数、订阅数量与更新失败数；新增「功能入口」区域（网络规则测试、订阅管理）。
-- 测试台：导航栏标题切换「方法规则 / 网络规则」；网络规则模式提供本地规则与每个订阅的分组列表，支持启停、新增、编辑、左滑删除本地规则与匹配测试。
+- 首页：状态卡片新增网络规则启用 / 总数、订阅数量与更新失败数（空态提示到「导入导出」页管理）。**3.2.0 起首页不再放功能入口**，只在导入导出页统一收口。
+- 测试台：**3.2.0 起恢复方法规则单一模式**，导航栏不再有「方法规则 / 网络规则」分段控件，也不再以浮层方式叠加网络规则页（此前的浮层会顶到导航栏下面，导致网络规则页顶部内容显示不全、被分段栏遮挡）。
+- 导入导出：**功能入口统一收口在本页**「网络规则与订阅」分组——依次为「网络规则管理」（既有网络规则列表页，支持启停、新增、编辑、左滑删除本地规则、进入匹配测试）、「网络规则匹配测试」、「订阅管理」（复用既有订阅管理页），以及原有的剪贴板 / 文件导入、导出统一 JSON 包与复制 JSON。所有入口都是正常 push 既有页面，不再新造页面，也不再有覆盖在导航栏上的浮层。
 - 订阅管理：独立订阅源列表，显示规则数量、更新状态、上次 / 下次更新与错误信息；支持新增、编辑、启停、删除、单个立即更新与全部立即更新、下拉刷新；自动到期刷新（启动 / 回前台 / 每分钟检查），失败保留旧规则并 15 分钟后重试。
-- 导入导出：新增「网络规则与订阅」分组，支持从剪贴板 / 文件导入（Quantumult X / Surge 文本、hosts、网络规则 JSON、订阅配置）、导出统一 JSON 包（本地规则 + 订阅源及规则）与复制 JSON 到剪贴板；导入自动去重合并（订阅按 URL，规则按去重键，保留本地已有规则的 UUID 与启停）。原有方法规则导入导出保持不变。
 - 底部保留原有四个导航入口：首页 / 测试台 / 导入导出 / 设置。
+
+**3.2.0：独立联网权限**
+
+- `FLEXingManager.entitlements` 增加 `com.apple.security.network.client`、`com.apple.security.network.server` 与 `com.apple.CommCenter.fine-grained = [spi]`。缺少这些项时独立 App 发起的 `NSURLSession` 会被系统直接拒绝，表现为订阅更新报 `A data connection is not currently allowed.`；`CommCenter.fine-grained` 让首次联网正常弹出「允许 FLEXing 使用无线数据？」。
+- `Info.plist` 增加 `NSAppTransportSecurity.NSAllowsArbitraryLoads = YES`，允许订阅源使用明文 HTTP；订阅下载遇到 `NSURLErrorNotConnectedToInternet` 或上述错误文案时，会提示用户检查系统联网权限 / 允许 FLEXing 联网。
+- CI 打包后校验二进制里带有 `com.apple.security.network.client`，防止 CODESIGN_FLAGS 失效后静默回归。
+
+**3.2.0：FLEX 侧网络探测与双向通信**
+
+- 注入侧新增 `Patches/FLEXingNetworkProbe`：网络引擎在 DNS 层（`getaddrinfo` 钩子）与 URL 加载层（`NSURLProtocol` 的 `canInitWithRequest:`）记录本进程真实发生的域名 / URL（WebView 主框架导航也记录），最多 400 个主机、每主机保留 3 条 URL 样本，只存内存、不写盘不上传；即使没有任何拦截规则也保持注册（只观测、不接管请求）。
+- FLEX 全局菜单新增第 6 个入口「FlexPatch — 网络规则」：显示当前 App、探测到的网络活动（命中状态：已拦截 / 允许 / 未命中、次数、URL 样本，点击可一键添加域名拦截、后缀拦截、白名单、URL 正则拦截或复制）、当前生效的网络规则（本地规则可启停 / 删除）。添加的规则自动限定为当前 App（`appScope = 当前 bundleID`），写入后立即热重载生效。
+- 双向通信：注入进程写不了共享规则文件时，退写到自己的容器镜像 `Library/Preferences/com.roothide.flexpatch.networkrules.json` 并广播 `FLEXingNetworkRulesPendingNotification`；管理 App 监听 `Changed` / `Pending`（自身写盘回声按 1.2s 时间窗忽略），去抖后扫描各 App 容器导入合并回共享文件并删除镜像，再刷新页面。注入进程读取时以共享文件为底、叠加容器镜像里的本地规则，避免加一条规则把订阅规则冲掉。
+- `flexing://` 路由：`flexing://network` 打开网络规则管理、`flexing://subscriptions` 打开订阅管理、`flexing://test` 打开匹配测试；FLEX 面板页内也可直接唤起管理端。规则页 / 导入导出页监听 `FLEXingNetworkRuleStoreDidChangeNotification` 自动刷新。
 
 **MITM 后续规划（本次不纳入，默认关闭，不影响现有网络规则引擎）**
 

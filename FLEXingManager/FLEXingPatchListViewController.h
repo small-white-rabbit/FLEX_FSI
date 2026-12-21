@@ -12,6 +12,4 @@
 #import <UIKit/UIKit.h>
 
 @interface FLEXingPatchListViewController : UITableViewController
-/// 首页「网络规则测试」入口：切换到网络规则模式。
-- (void)selectNetworkRuleMode;
 @end

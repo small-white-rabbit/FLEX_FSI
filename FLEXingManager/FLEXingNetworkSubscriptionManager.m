@@ -154,6 +154,15 @@ static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
 
         if (requestError) {
             message = requestError.localizedDescription ?: @"网络请求失败";
+            // 独立 App 没有联网 entitlement 时系统会直接拒绝连接，底层报错为
+            // “A data connection is not currently allowed.”（或 NSURLErrorNotConnectedToInternet）。
+            // 这种时候不是订阅地址的问题，给出能操作的提示而不是让用户反复改 URL。
+            NSString *lower = message.lowercaseString;
+            if (requestError.code == NSURLErrorNotConnectedToInternet ||
+                [lower containsString:@"data connection"] ||
+                [lower containsString:@"not currently allowed"]) {
+                message = @"网络连接被系统拒绝：请确认已安装带联网权限的 FLEXing，并在系统「设置 → 蜂窝网络 / WLAN 与蜂窝网络」中允许 FLEXing 联网后重试";
+            }
         } else if (![response isKindOfClass:NSHTTPURLResponse.class]) {
             message = @"服务器响应无效";
         } else {

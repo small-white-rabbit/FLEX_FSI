@@ -14,8 +14,16 @@
 #endif
 
 NSString * const FLEXingNetworkRulesChangedNotification = @"com.roothide.flexpatch.networkruleschanged";
+NSString * const FLEXingNetworkRulesPendingNotification = @"com.roothide.flexpatch.networkrulespending";
 NSString * const FLEXingNetworkRuleStoreDidChangeNotification = @"com.roothide.flexpatch.networkrulesstorechanged";
 const NSTimeInterval FLEXingNetworkDefaultUpdateInterval = 24 * 60 * 60;
+
+/// 本进程最近一次写盘时间：管理 App 据此忽略自己写入触发的 Darwin 通知回声。
+static CFAbsoluteTime gFLEXingNetLastLocalWriteTime = 0;
+
+/// 注入进程容器里的镜像相对路径：与管理 App 扫描容器时使用的相对路径保持一致。
+static NSString * const FLEXingNetContainerMirrorRelativePath =
+    @"Library/Preferences/com.roothide.flexpatch.networkrules.json";
 
 static NSString *FLEXingNetStoreTrim(NSString *s) {
     if (![s isKindOfClass:NSString.class]) return @"";
@@ -209,8 +217,133 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     return FLEXING_ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.roothide.flexpatch.networkrules.json");
 }
 
+/// 注入到目标 App 的进程只有自己沙盒容器的写权限，共享 Preferences 目录会被沙盒拒绝。
+/// 因此给注入进程额外准备一份「进程本地镜像」：在 FLEX 面板里添加的网络规则先写这里
+/// 并立即生效，同时广播 Pending 通知，由管理 App 导入并合并回共享文件。
+/// 独立 App 不返回本地路径：它必须写共享目录，规则才能对所有 App 生效。
++ (NSString *)processLocalStorePath {
+#ifdef FLEXING_MANAGER_APP
+    return @"";
+#else
+    NSString *library = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
+    if (library.length == 0) return @"";
+    return [library stringByAppendingPathComponent:FLEXingNetContainerMirrorRelativePath];
+#endif
+}
+
++ (CFAbsoluteTime)lastLocalWriteTime {
+    return gFLEXingNetLastLocalWriteTime;
+}
+
 + (NSArray<NSString *> *)storePathCandidates {
-    return FLEXingNetPathCandidates([self storePath]);
+    NSMutableArray<NSString *> *candidates = [FLEXingNetPathCandidates([self storePath]) mutableCopy];
+    // 注入侧：共享路径在前（能写就直接写共享文件），进程本地镜像兜底在后。
+    // 管理 App 的 processLocalStorePath 为空串，不会把自己的容器混进候选。
+    NSString *localPath = [self processLocalStorePath];
+    if (localPath.length > 0 && ![candidates containsObject:localPath]) {
+        [candidates addObject:localPath];
+    }
+    return candidates;
+}
+
+#ifdef FLEXING_MANAGER_APP
+/// 容器根候选：优先用本 App 自己容器的上一级，再补常见挂载点（与 FLEXingRuleStore 同款）。
++ (NSArray<NSString *> *)containerRoots {
+    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    void (^addRoot)(NSString *) = ^(NSString *path) {
+        if (path.length == 0) return;
+        if (![roots containsObject:path]) [roots addObject:path];
+    };
+    NSString *home = NSHomeDirectory();
+    NSString *parent = [home stringByDeletingLastPathComponent];
+    if ([parent.lastPathComponent isEqualToString:@"Application"]) addRoot(parent);
+    addRoot(@"/var/mobile/Containers/Data/Application");
+    addRoot(@"/private/var/mobile/Containers/Data/Application");
+    return roots;
+}
+
+/// 各 App 容器里的网络规则镜像路径：优先 LSApplicationWorkspace 的 dataContainerURL，
+/// 拿不到时再用目录扫描兜底。
++ (NSArray<NSString *> *)pendingContainerStorePaths {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    void (^addContainer)(NSString *) = ^(NSString *container) {
+        if (container.length == 0) return;
+        NSString *path = [container stringByAppendingPathComponent:FLEXingNetContainerMirrorRelativePath];
+        if (![paths containsObject:path]) [paths addObject:path];
+    };
+
+    @try {
+        Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+        SEL defaultSelector = NSSelectorFromString(@"defaultWorkspace");
+        SEL listSelector = NSSelectorFromString(@"allInstalledApplications");
+        if (workspaceClass && [workspaceClass respondsToSelector:defaultSelector]) {
+            id workspace = ((id (*)(id, SEL))[workspaceClass methodForSelector:defaultSelector])(workspaceClass, defaultSelector);
+            if (workspace && [workspace respondsToSelector:listSelector]) {
+                NSArray *proxies = ((id (*)(id, SEL))[workspace methodForSelector:listSelector])(workspace, listSelector);
+                if (![proxies isKindOfClass:NSArray.class]) proxies = nil;
+                for (id proxy in proxies) {
+                    SEL containerSelector = NSSelectorFromString(@"dataContainerURL");
+                    if (![proxy respondsToSelector:containerSelector]) continue;
+                    id containerURL = ((id (*)(id, SEL))[proxy methodForSelector:containerSelector])(proxy, containerSelector);
+                    if ([containerURL isKindOfClass:NSURL.class]) {
+                        addContainer([(NSURL *)containerURL path]);
+                    }
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+        NSLog(@"[FlexPatch] 枚举应用容器失败（网络规则）：%@", exception.reason);
+    }
+
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    for (NSString *root in [self containerRoots]) {
+        NSArray<NSString *> *children = [fileManager contentsOfDirectoryAtPath:root error:nil];
+        for (NSString *child in children) {
+            addContainer([root stringByAppendingPathComponent:child]);
+        }
+    }
+    return paths;
+}
+#endif
+
++ (NSUInteger)importPendingRulesFromContainers {
+#ifdef FLEXING_MANAGER_APP
+    FLEXingNetworkRuleStore *store = [self sharedStore];
+    [store reloadFromDisk];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSUInteger imported = 0;
+    for (NSString *path in [self pendingContainerStorePaths]) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data.length == 0) continue;
+        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![json isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *dict = json;
+        NSArray *rawRules = [dict[@"networkRules"] isKindOfClass:NSArray.class]
+            ? dict[@"networkRules"]
+            : ([dict[@"localRules"] isKindOfClass:NSArray.class] ? dict[@"localRules"] : nil);
+        if (![rawRules isKindOfClass:NSArray.class]) continue;
+        NSMutableArray<FLEXingNetworkRule *> *rules = [NSMutableArray array];
+        for (id item in rawRules) {
+            if (![item isKindOfClass:NSDictionary.class]) continue;
+            FLEXingNetworkRule *rule = [FLEXingNetworkRule fromDictionary:item];
+            if (!rule || rule.pattern.length == 0 || [rule validationError] != nil) continue;
+            rule.source = @"local";
+            rule.subscriptionID = nil;
+            rule.subscriptionName = nil;
+            [rules addObject:rule];
+        }
+        if (rules.count == 0) continue;
+        NSDictionary<NSString *, NSNumber *> *result = [store mergeLocalRules:rules];
+        imported += [result[@"added"] unsignedIntegerValue];
+        // 合并成功后删除容器镜像：共享文件成为唯一数据源，避免管理端删除规则后又被旧镜像复活。
+        if ([result[@"ok"] boolValue]) {
+            [fm removeItemAtPath:path error:nil];
+        }
+    }
+    return imported;
+#else
+    return 0;
+#endif
 }
 
 #pragma mark 磁盘读写
@@ -231,39 +364,76 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     return best;
 }
 
-- (void)reloadFromDisk {
-    [self.lock lock];
-    NSString *path = [self _newestExistingPath];
-    NSMutableArray<FLEXingNetworkRule *> *locals = [NSMutableArray array];
-    NSMutableArray<FLEXingNetworkSubscription *> *subs = [NSMutableArray array];
-    if (path.length > 0) {
-        NSData *data = [NSData dataWithContentsOfFile:path];
-        if (data.length > 0) {
-            id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if ([json isKindOfClass:NSDictionary.class]) {
-                NSDictionary *dict = json;
-                NSArray *rawRules = [dict[@"networkRules"] isKindOfClass:NSArray.class]
-                    ? dict[@"networkRules"]
-                    : ([dict[@"localRules"] isKindOfClass:NSArray.class] ? dict[@"localRules"] : @[]);
-                for (id item in rawRules) {
-                    if (![item isKindOfClass:NSDictionary.class]) continue;
-                    FLEXingNetworkRule *rule = [FLEXingNetworkRule fromDictionary:item];
-                    if (!rule || rule.pattern.length == 0) continue;
-                    rule.source = @"local";
-                    rule.subscriptionID = nil;
-                    rule.subscriptionName = nil;
-                    [locals addObject:rule];
-                }
-                if ([dict[@"subscriptions"] isKindOfClass:NSArray.class]) {
-                    for (id item in dict[@"subscriptions"]) {
-                        if (![item isKindOfClass:NSDictionary.class]) continue;
-                        FLEXingNetworkSubscription *sub = [FLEXingNetworkSubscription fromDictionary:item];
-                        if (sub) [subs addObject:sub];
-                    }
-                }
-            }
+/// 解析单个存储文件，把规则 / 订阅追加到传入数组（调用方负责加锁）。
+- (void)_loadStoreFileAtPath:(NSString *)path
+                      locals:(NSMutableArray<FLEXingNetworkRule *> *)locals
+               subscriptions:(NSMutableArray<FLEXingNetworkSubscription *> *)subs {
+    if (path.length == 0) return;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data.length == 0) return;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![json isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *dict = json;
+    NSArray *rawRules = [dict[@"networkRules"] isKindOfClass:NSArray.class]
+        ? dict[@"networkRules"]
+        : ([dict[@"localRules"] isKindOfClass:NSArray.class] ? dict[@"localRules"] : @[]);
+    for (id item in rawRules) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        FLEXingNetworkRule *rule = [FLEXingNetworkRule fromDictionary:item];
+        if (!rule || rule.pattern.length == 0) continue;
+        rule.source = @"local";
+        rule.subscriptionID = nil;
+        rule.subscriptionName = nil;
+        [locals addObject:rule];
+    }
+    if ([dict[@"subscriptions"] isKindOfClass:NSArray.class]) {
+        for (id item in dict[@"subscriptions"]) {
+            if (![item isKindOfClass:NSDictionary.class]) continue;
+            FLEXingNetworkSubscription *sub = [FLEXingNetworkSubscription fromDictionary:item];
+            if (sub) [subs addObject:sub];
         }
     }
+}
+
+- (void)reloadFromDisk {
+    [self.lock lock];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *localPath = [FLEXingNetworkRuleStore processLocalStorePath];
+    NSMutableArray<FLEXingNetworkRule *> *locals = [NSMutableArray array];
+    NSMutableArray<FLEXingNetworkSubscription *> *subs = [NSMutableArray array];
+
+    if (localPath.length == 0) {
+        // 管理 App：只有共享文件一份数据源，取最新的候选路径（兼容 rootless / roothide 挂载点）。
+        NSString *path = [self _newestExistingPath];
+        if (path.length > 0) [self _loadStoreFileAtPath:path locals:locals subscriptions:subs];
+    } else {
+        // 注入进程：共享文件（管理端下发）与容器镜像（FLEX 面板添加）并存。
+        // 共享文件能读到时以它为底，再把镜像里的本地规则按去重键叠加（镜像覆盖同键），
+        // 这样在 FLEX 面板加一条规则不会把该进程里的订阅规则冲掉；共享文件读不到时
+        // 才完全退回镜像。
+        NSString *sharedPath = nil;
+        for (NSString *path in [FLEXingNetworkRuleStore storePathCandidates]) {
+            if ([path isEqualToString:localPath]) continue;
+            if ([fm fileExistsAtPath:path]) { sharedPath = path; break; }
+        }
+        if (sharedPath) [self _loadStoreFileAtPath:sharedPath locals:locals subscriptions:subs];
+        if ([fm fileExistsAtPath:localPath]) {
+            NSMutableArray<FLEXingNetworkRule *> *mirrorLocals = [NSMutableArray array];
+            NSMutableArray<FLEXingNetworkSubscription *> *mirrorSubs = [NSMutableArray array];
+            [self _loadStoreFileAtPath:localPath locals:mirrorLocals subscriptions:mirrorSubs];
+            for (FLEXingNetworkRule *rule in mirrorLocals) {
+                NSString *key = [rule dedupeKey];
+                NSUInteger existingIndex = NSNotFound;
+                for (NSUInteger i = 0; i < locals.count; i++) {
+                    if ([[locals[i] dedupeKey] isEqualToString:key]) { existingIndex = i; break; }
+                }
+                if (existingIndex != NSNotFound) locals[existingIndex] = rule;
+                else [locals addObject:rule];
+            }
+            if (subs.count == 0 && mirrorSubs.count > 0) [subs addObjectsFromArray:mirrorSubs];
+        }
+    }
+
     self.localStorage = locals;
     self.subscriptionStorage = subs;
     self.loadedOnce = YES;
@@ -302,13 +472,18 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     }
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL wrote = NO;
+    BOOL wroteToProcessLocal = NO;
     NSError *lastError = nil;
+    NSString *localPath = [FLEXingNetworkRuleStore processLocalStorePath];
     for (NSString *path in [FLEXingNetworkRuleStore storePathCandidates]) {
         NSString *dir = [path stringByDeletingLastPathComponent];
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
         NSError *writeError = nil;
         if ([data writeToFile:path options:NSDataWritingAtomic error:&writeError]) {
             chmod(path.fileSystemRepresentation, 0666);
+            wroteToProcessLocal = (localPath.length > 0 && [path isEqualToString:localPath]);
+            // 容器镜像要允许管理 App（mobile uid）读取并在导入后清理，目录也要可遍历。
+            if (wroteToProcessLocal) chmod(dir.fileSystemRepresentation, 0777);
             wrote = YES;
             break;
         }
@@ -320,10 +495,17 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
                                                               userInfo:@{NSLocalizedDescriptionKey: @"无法写入网络规则文件"}];
         return NO;
     }
+    gFLEXingNetLastLocalWriteTime = CFAbsoluteTimeGetCurrent();
     if (post) {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                              (__bridge CFStringRef)FLEXingNetworkRulesChangedNotification,
                                              NULL, NULL, YES);
+        if (wroteToProcessLocal) {
+            // 注入侧退写到容器镜像：通知管理 App 扫描容器并合并回共享文件。
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                 (__bridge CFStringRef)FLEXingNetworkRulesPendingNotification,
+                                                 NULL, NULL, YES);
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSNotificationCenter defaultCenter] postNotificationName:FLEXingNetworkRuleStoreDidChangeNotification
                                                                 object:nil];
