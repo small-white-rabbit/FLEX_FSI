@@ -13,6 +13,8 @@
 #import <errno.h>
 #import <stdlib.h>
 #import <sys/stat.h>
+#import <time.h>
+#import <stdio.h>
 #import <mach/mach_time.h>
 
 // ─── 进程启动计时（冷启动窗口判定）──────────────────────────────────────────
@@ -181,17 +183,69 @@ static NSDateFormatter *FLEXingLaunchTraceFormatter(void) {
     return formatter;
 }
 
-// 追加写之前检查文件大小：trace 只追加不裁剪会无限增长，长期使用后诊断页读取变慢。
-// 超过 512KB 时保留最后 200KB，避免丢掉最近的启动现场。
+// 2.3.63：trace 按「记录条数」封顶，防止文件随启动次数持续增长。
+// 之前只在超过 512KB 时按字节裁到 200KB：小设备/长期使用前会在 0~512KB 之间无界增长，
+// 且裁剪只按体积不按条数，单次启动（10~20 行）能保留多少历史不可控。
+// 现在：默认保留最近 FLEXingLaunchTraceMaxLines 行（约 25 次冷启动），硬上限 256KB；
+// 每次追加前只读文件尾部窗口做行数判定（通常 <100KB，一次 read），未超限零改动返回；
+// 超限时按整行边界保留最后 N 行，文件开头写一条 `trace.trimmed` 标记行（含丢弃/保留
+// 的行数与字节数），读侧跳过该标记不当作启动步骤。
+// 2.3.91：再叠加按时间裁剪——只保留最近 7 天的启动记录，避免启动次数少时旧条目长期堆积。
+static const NSUInteger FLEXingLaunchTraceMaxLines = 400;    // 触发阈值：超过即裁剪
+static const NSUInteger FLEXingLaunchTraceKeepLines = 300;   // 触发后保留：留 100 行余量，避免每次追加都重写
+static const off_t FLEXingLaunchTraceMaxBytes = 256 * 1024;
+static const NSTimeInterval FLEXingLaunchTraceRetentionSeconds = 7 * 24 * 60 * 60;  // 保留最近 7 天
+
+/// 解析行首 "MM-dd HH:mm:ss.SSS" 时间（无年份，按读侧同样规则补当前年，跨年回退一年）。
+static time_t FLEXingLaunchTraceParseLineTime(const char *line, size_t length) {
+    if (!line || length < 14) return 0;
+    int month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (sscanf(line, "%2d-%2d %2d:%2d:%2d", &month, &day, &hour, &minute, &second) != 5) return 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+        second < 0 || second > 60) return 0;
+    time_t now = time(NULL);
+    struct tm nowParts;
+    localtime_r(&now, &nowParts);
+    struct tm parts;
+    memset(&parts, 0, sizeof(parts));
+    parts.tm_year = nowParts.tm_year;
+    parts.tm_mon = month - 1;
+    parts.tm_mday = day;
+    parts.tm_hour = hour;
+    parts.tm_min = minute;
+    parts.tm_sec = second;
+    parts.tm_isdst = -1;
+    time_t stamp = mktime(&parts);
+    if (stamp == (time_t)-1) return 0;
+    if (stamp > now + 24 * 60 * 60) {
+        parts.tm_year -= 1;
+        parts.tm_isdst = -1;
+        stamp = mktime(&parts);
+    }
+    return stamp == (time_t)-1 ? 0 : stamp;
+}
+
+/// 裁剪标记行本身带时间戳但不是启动记录，按时间裁剪时跳过它。
+static BOOL FLEXingLaunchTraceLineIsTrimMarker(const char *line, size_t length) {
+    static const char needle[] = "| trace.trimmed |";
+    const size_t needleLength = sizeof(needle) - 1;
+    if (!line || length < needleLength) return NO;
+    for (size_t i = 0; i + needleLength <= length; i++) {
+        if (memcmp(line + i, needle, needleLength) == 0) return YES;
+    }
+    return NO;
+}
+
 static void FLEXingTrimLaunchTraceIfNeeded(const char *fsPath) {
     if (!fsPath) return;
     struct stat st;
     if (stat(fsPath, &st) != 0) return;
-    const off_t maxSize = 512 * 1024;
-    const off_t keepSize = 200 * 1024;
-    if (st.st_size <= maxSize) return;
+    if (st.st_size <= 0) return;
 
-    off_t start = st.st_size > keepSize ? st.st_size - keepSize : 0;
+    // 只读尾部窗口（最多 256KB）：包含全部历史或至少覆盖保留行数。
+    const size_t window = 256 * 1024;
+    off_t start = st.st_size > (off_t)window ? st.st_size - (off_t)window : 0;
     int readFD = open(fsPath, O_RDONLY);
     if (readFD < 0) return;
     if (lseek(readFD, start, SEEK_SET) == (off_t)-1) {
@@ -211,17 +265,119 @@ static void FLEXingTrimLaunchTraceIfNeeded(const char *fsPath) {
         total += (size_t)n;
     }
     close(readFD);
-    if (total > 0) {
-        int writeFD = open(fsPath, O_WRONLY | O_TRUNC, 0666);
-        if (writeFD >= 0) {
+    if (total == 0) {
+        free(buffer);
+        return;
+    }
+
+    // 统计窗口内的换行数（末尾无换行的半行按最后一行计）。
+    size_t lineCount = 0;
+    for (size_t i = 0; i < total; i++) {
+        if (buffer[i] == '\n') lineCount++;
+    }
+    if (total > 0 && buffer[total - 1] != '\n') lineCount++;
+
+    BOOL overBytes = st.st_size > FLEXingLaunchTraceMaxBytes;
+    BOOL overLines = (start > 0) || lineCount > FLEXingLaunchTraceMaxLines;
+
+    // 按时间裁剪：只保留最近 7 天的记录。只在读到完整文件时判定（start > 0 时
+    // 文件已超过尾部窗口，交给行数裁剪处理）。
+    BOOL overAge = NO;
+    size_t ageKeepStart = 0;
+    if (start == 0) {
+        time_t cutoff = time(NULL) - (time_t)FLEXingLaunchTraceRetentionSeconds;
+        size_t lineStart = 0;
+        BOOL foundRecent = NO;
+        BOOL anyDataLine = NO;
+        for (size_t i = 0; i <= total; i++) {
+            if (i < total && buffer[i] != '\n') continue;
+            size_t lineLength = i - lineStart;
+            if (lineLength > 0 &&
+                !FLEXingLaunchTraceLineIsTrimMarker(buffer + lineStart, lineLength)) {
+                time_t stamp = FLEXingLaunchTraceParseLineTime(buffer + lineStart, lineLength);
+                if (stamp != 0) {
+                    anyDataLine = YES;
+                    if (stamp >= cutoff) {
+                        ageKeepStart = lineStart;
+                        foundRecent = YES;
+                        break;
+                    }
+                    overAge = YES;   // 早于保留窗口
+                }
+            }
+            lineStart = i + 1;
+        }
+        // 有数据行但全部早于保留窗口：丢弃全部旧记录（新记录随后追加）。
+        if (!foundRecent && anyDataLine) {
+            overAge = YES;
+            ageKeepStart = total;
+        }
+    }
+    if (!overBytes && !overLines && !overAge) {
+        free(buffer);
+        return;
+    }
+
+    // 从末尾倒着数 KeepLines 个换行，确定保留区起点（保证从整行开始）；
+    // 留出 MaxLines - KeepLines 的余量，裁剪后要再积累 100 行才会触发下一次重写。
+    size_t keepStart = 0;
+    if (overLines && lineCount > FLEXingLaunchTraceMaxLines) {
+        size_t seen = 0;
+        size_t i = total;
+        while (i > 0) {
+            i--;
+            if (buffer[i] == '\n') {
+                if (seen == FLEXingLaunchTraceKeepLines) {
+                    keepStart = i + 1;
+                    break;
+                }
+                seen++;
+            }
+        }
+    }
+    // 末尾无换行时上面的计数会把最后半行多算一行，这里不需要额外修正：宁可多留一行。
+    if (overAge && ageKeepStart > keepStart) keepStart = ageKeepStart;
+    if (keepStart >= total) keepStart = total;
+
+    size_t droppedLines = 0;
+    for (size_t i = 0; i < keepStart; i++) {
+        if (buffer[i] == '\n') droppedLines++;
+    }
+    size_t keptLines = lineCount > droppedLines ? lineCount - droppedLines : 0;
+    size_t keptBytes = total - keepStart;
+
+    NSString *marker = [NSString stringWithFormat:
+        @"%@ | pid=%d | bundle=%@ | proc=%@ | trace.trimmed | droppedLines=%zu keptLines=%zu droppedBytes=%lld keptBytes=%zu\n",
+        [FLEXingLaunchTraceFormatter() stringFromDate:[NSDate date]],
+        getpid(),
+        NSBundle.mainBundle.bundleIdentifier ?: @"(none)",
+        NSProcessInfo.processInfo.processName ?: @"(none)",
+        droppedLines, keptLines,
+        (long long)(st.st_size - (off_t)keptBytes), keptBytes];
+    const char *markerBytes = marker.UTF8String;
+
+    int writeFD = open(fsPath, O_WRONLY | O_TRUNC, 0666);
+    if (writeFD >= 0) {
+        BOOL markerOK = NO;
+        if (markerBytes) {
+            size_t markerLength = strlen(markerBytes);
             size_t offset = 0;
+            markerOK = YES;
+            while (offset < markerLength) {
+                ssize_t n = write(writeFD, markerBytes + offset, markerLength - offset);
+                if (n <= 0) { markerOK = NO; break; }
+                offset += (size_t)n;
+            }
+        }
+        if (markerOK && keptBytes > 0) {
+            size_t offset = keepStart;
             while (offset < total) {
                 ssize_t n = write(writeFD, buffer + offset, total - offset);
                 if (n <= 0) break;
                 offset += (size_t)n;
             }
-            close(writeFD);
         }
+        close(writeFD);
     }
     free(buffer);
 }
@@ -272,48 +428,17 @@ static NSObject *FLEXingLaunchTraceStateLock(void) {
     return lock;
 }
 
-// 1.7.32（审查 F1-4）：注入诊断 trace 总开关。默认开（保持现有诊断能力与诊断页可用）。
-// 关掉后 FLEXingTraceLaunch 立即返回，不再往任何 App 容器写 trace 文件 —— 设置 / 信息
-// 等未准入进程也不会多出 trace 文件；已准入进程的 trace 也一并停写。
-// 进程内缓存：首次调用读一次共享偏好，之后零 IO；运行中切换下次冷启动生效（与其它
-// 偏好的进程内缓存策略一致，见 F2-12）。沙盒 App 读不到共享偏好时按默认开处理。
-static NSString * const FLEXingDiagnosticsEnabledKey = @"FLEXingDiagnosticsEnabled";
-static BOOL gFLEXingDiagnosticsLoaded = NO;
-static BOOL gFLEXingDiagnosticsEnabled = YES;
-
+// 2.3.62：注入诊断 trace 恒开。
+// 1.7.32（审查 F1-4）曾有总开关并写共享偏好 FLEXingDiagnosticsEnabled；2.3.0 重构
+// 设置页时开关连 UI 一起删除，但注入侧仍在读这个键。曾把它关过的设备从此所有 App
+// 都一条 trace 不写（真机实测：诊断开关=OFF、721 个候选容器 0 个 trace 文件），而
+// 页面上已没有入口再打开。现在彻底忽略该历史键，永不因为偏好而停写。
 BOOL FLEXingDiagnosticsEnabled(void) {
-    @synchronized (FLEXingLaunchTraceStateLock()) {
-        if (gFLEXingDiagnosticsLoaded) return gFLEXingDiagnosticsEnabled;
-        gFLEXingDiagnosticsLoaded = YES;
-        NSDictionary *prefs = FLEXingLoadPreferences();
-        id v = prefs[FLEXingDiagnosticsEnabledKey];
-        gFLEXingDiagnosticsEnabled = [v isKindOfClass:[NSNumber class]] ? [v boolValue] : YES;
-        return gFLEXingDiagnosticsEnabled;
-    }
-}
-
-void FLEXingSetDiagnosticsEnabled(BOOL enabled) {
-    NSMutableDictionary *preferences = FLEXingLoadMutablePreferences() ?: [NSMutableDictionary dictionary];
-    preferences[FLEXingDiagnosticsEnabledKey] = @(enabled);
-    NSString *directory = [FLEXingPreferencesPath() stringByDeletingLastPathComponent];
-    [[NSFileManager defaultManager] createDirectoryAtPath:directory
-                              withIntermediateDirectories:YES attributes:nil error:nil];
-    BOOL saved = [preferences writeToFile:FLEXingPreferencesPath() atomically:YES];
-    if (saved) {
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                             (__bridge CFStringRef)FLEXingPreferencesChangedNotification,
-                                             NULL, NULL, true);
-    }
-    // 同步刷新本进程缓存：Manager 切完开关后再进诊断页要立刻看到最新状态。
-    @synchronized (FLEXingLaunchTraceStateLock()) {
-        gFLEXingDiagnosticsEnabled = enabled;
-        gFLEXingDiagnosticsLoaded = YES;
-    }
+    return YES;
 }
 
 void FLEXingTraceLaunch(NSString *event, NSString *detail) {
-    // 诊断开关关闭：零 IO，直接返回（审查 F1-4）。
-    if (!FLEXingDiagnosticsEnabled()) return;
+    // 诊断 trace 恒开（2.3.62）：不再检查历史开关，保证每次冷启动都有记录。
     NSCharacterSet *newlines = [NSCharacterSet newlineCharacterSet];
     NSString *cleanEvent = [[event ?: @"event" componentsSeparatedByCharactersInSet:newlines] componentsJoinedByString:@" "];
     NSString *cleanDetail = [[detail ?: @"" componentsSeparatedByCharactersInSet:newlines] componentsJoinedByString:@" "];
@@ -364,6 +489,25 @@ void FLEXingTraceLaunch(NSString *event, NSString *detail) {
         NSLog(@"[FLEXing] launch trace could not be persisted anywhere. event=%@ detail=%@",
               cleanEvent, cleanDetail);
     }
+}
+
+NSString *FLEXingCurrentLaunchID(void) {
+    static NSString *launchID = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        launchID = [NSString stringWithFormat:@"%d-%08x", getpid(), arc4random()];
+    });
+    return launchID;
+}
+
+void FLEXingTraceLaunchResult(NSString *status, NSInteger rules, NSInteger l1Ok,
+                              NSInteger l1Fail, NSInteger l2l3, NSInteger adskip) {
+    NSString *detail = [NSString stringWithFormat:
+        @"launch=%@ status=%@ rules=%ld l1_ok=%ld l1_fail=%ld l2l3=%ld adskip=%ld",
+        FLEXingCurrentLaunchID(),
+        status.length ? status : @"unknown",
+        (long)rules, (long)l1Ok, (long)l1Fail, (long)l2l3, (long)adskip];
+    FLEXingTraceLaunch(@"launch.result", detail);
 }
 
 static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
@@ -433,6 +577,44 @@ NSString *FLEXingLaunchTraceContents(void) {
     return combined;
 }
 
+NSArray<NSString *> *FLEXingLaunchTraceFileSnippets(void) {
+    NSMutableArray<NSString *> *snippets = [NSMutableArray array];
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    const NSUInteger maxBytesPerFile = 64 * 1024;
+    for (NSString *path in FLEXingLaunchTraceCandidatePaths()) {
+        if (![fileManager fileExistsAtPath:path]) continue;
+        NSDictionary *attributes = [fileManager attributesOfItemAtPath:path error:nil];
+        unsigned long long fileSize = [attributes[NSFileSize] unsignedLongLongValue];
+        NSData *data = nil;
+        if (fileSize > maxBytesPerFile) {
+            // 只读文件尾部：先按字节定位到尾部 64KB，再丢弃第一行半行，保证从整行开始。
+            NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:path];
+            if (!handle) continue;
+            @try {
+                [handle seekToFileOffset:fileSize - maxBytesPerFile];
+                data = [handle readDataToEndOfFile];
+            } @catch (NSException *exception) {
+                data = nil;
+            }
+            [handle closeFile];
+            if (!data.length) continue;
+            const char *bytes = data.bytes;
+            NSUInteger i = 0;
+            while (i < data.length && bytes[i] != '\n') i++;
+            if (i < data.length) i++;   // 跳过换行本身
+            if (i >= data.length) continue;
+            data = [data subdataWithRange:NSMakeRange(i, data.length - i)];
+        } else {
+            data = [NSData dataWithContentsOfFile:path];
+        }
+        if (!data.length) continue;
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (text.length == 0) continue;
+        [snippets addObject:[NSString stringWithFormat:@"--- %@ ---\n%@", path, text]];
+    }
+    return snippets;
+}
+
 BOOL FLEXingClearLaunchTrace(void) {
     BOOL removed = NO;
     NSFileManager *fileManager = [NSFileManager defaultManager];
@@ -485,30 +667,35 @@ NSString *FLEXingLaunchTraceWriteTestReport(void) {
     NSMutableString *report = [NSMutableString string];
     NSFileManager *fileManager = [NSFileManager defaultManager];
 
-    [report appendFormat:@"当前进程：%@ (pid=%d) 诊断开关=%@\n",
-     NSBundle.mainBundle.bundleIdentifier ?: @"(none)", getpid(),
-     FLEXingDiagnosticsEnabled() ? @"ON" : @"OFF"];
+    [report appendFormat:@"管理 App：%@ (pid=%d) · trace 记录=恒开\n",
+     NSBundle.mainBundle.bundleIdentifier ?: @"(none)", getpid()];
+    [report appendFormat:@"单文件上限：%lu 行 / %lldKB；超出后按行裁剪保留最近 %lu 行，并按时间只保留最近 %lu 天，裁剪时写 trace.trimmed 标记\n",
+     (unsigned long)FLEXingLaunchTraceMaxLines, (long long)(FLEXingLaunchTraceMaxBytes / 1024),
+     (unsigned long)FLEXingLaunchTraceKeepLines,
+     (unsigned long)(FLEXingLaunchTraceRetentionSeconds / (24 * 60 * 60))];
 
+    // 写入自检：这里只测管理 App 自己的落盘路径，不读文件内容（不存在的路径不再打印
+    // 噪音式的「读错误=no such file」），用 stat 拿大小。
+    [report appendString:@"\n【写入路径自检（仅管理 App 自身进程，不代表目标 App）】\n"];
     for (NSString *path in FLEXingLaunchTraceWritePaths()) {
         if (path.length == 0) {
-            [report appendString:@"· (路径解析为空)\n"];
+            [report appendString:@"  · (路径解析为空)\n"];
             continue;
         }
         BOOL exists = [fileManager fileExistsAtPath:path];
-        NSError *readError = nil;
-        NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&readError];
+        NSDictionary *attributes = exists ? [fileManager attributesOfItemAtPath:path error:nil] : nil;
+        unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
         int failure = 0;
         BOOL writable = FLEXingTestLaunchTraceWritable(path, &failure);
-        [report appendFormat:@"· %@\n    存在=%@ 现有字节=%lu 可写=%@",
-         path, exists ? @"YES" : @"NO", (unsigned long)data.length,
-         writable ? @"YES" : @"NO"];
-        if (!writable) {
-            [report appendFormat:@" errno=%d (%s)", failure, strerror(failure)];
+        NSString *state = nil;
+        if (exists) {
+            state = writable ? @"可写" : [NSString stringWithFormat:@"不可写 errno=%d (%s)", failure, strerror(failure)];
+        } else {
+            state = writable ? @"不存在（可新建）" : [NSString stringWithFormat:@"不存在且不可新建 errno=%d (%s)", failure, strerror(failure)];
         }
-        if (readError) {
-            [report appendFormat:@" 读错误=%@", readError.localizedDescription];
-        }
-        [report appendString:@"\n"];
+        [report appendFormat:@"  %@", path];
+        if (exists) [report appendFormat:@" · %lluB", size];
+        [report appendFormat:@"\n    → %@\n", state];
     }
 
 #ifdef FLEXING_MANAGER_APP
@@ -518,25 +705,34 @@ NSString *FLEXingLaunchTraceWriteTestReport(void) {
     for (NSString *prefPath in containerPrefPaths) {
         if ([fileManager fileExistsAtPath:prefPath]) existingContainerTraces++;
     }
-    [report appendFormat:@"\n容器发现：NSHomeDirectory=%@\n"
-     @"· 候选容器路径=%lu 个，其中已存在 trace 文件=%lu 个\n",
-     NSHomeDirectory(), (unsigned long)containerPrefPaths.count,
-     (unsigned long)existingContainerTraces];
+    [report appendFormat:@"\n【容器发现】候选容器 %lu 个 · 其中已有 trace 文件 %lu 个\n  NSHomeDirectory=%@\n",
+     (unsigned long)containerPrefPaths.count, (unsigned long)existingContainerTraces, NSHomeDirectory()];
 #endif
 
-    // 读侧候选：确认管理 App 到底能从哪里读到内容。
-    [report appendString:@"\n读侧候选（仅列出实际存在 trace 的文件）：\n"];
+    // 读侧实际可读到的文件（只 stat，不读内容，页面上另有清单）。
+    NSUInteger readableFiles = 0;
+    unsigned long long readableBytes = 0;
     for (NSString *path in FLEXingLaunchTraceCandidatePaths()) {
         if (![fileManager fileExistsAtPath:path]) continue;
-        NSData *data = [NSData dataWithContentsOfFile:path];
-        [report appendFormat:@"· %@ → %lu bytes\n", path, (unsigned long)data.length];
+        NSDictionary *attributes = [fileManager attributesOfItemAtPath:path error:nil];
+        readableFiles++;
+        readableBytes += [attributes[NSFileSize] unsignedLongLongValue];
     }
+    [report appendFormat:@"\n【读侧】可读到的 trace 文件 %lu 个 · 合计 %lluB\n",
+     (unsigned long)readableFiles, readableBytes];
     return report;
 }
 
 NSDictionary *FLEXingLoadPreferences(void) {
     NSDictionary *preferences = [NSDictionary dictionaryWithContentsOfFile:FLEXingPreferencesPath()];
     return [preferences isKindOfClass:NSDictionary.class] ? preferences : @{};
+}
+
+NSRecursiveLock *FLEXingPreferencesTransactionLock(void) {
+    static NSRecursiveLock *lock;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ lock = [NSRecursiveLock new]; });
+    return lock;
 }
 
 NSMutableDictionary *FLEXingLoadMutablePreferences(void) {
@@ -610,30 +806,33 @@ BOOL FLEXingSaveSettingsForBundle(NSString *bundleIdentifier, BOOL enabled, BOOL
         return NO;
     }
 
-    NSMutableDictionary *preferences = FLEXingLoadMutablePreferences();
-    NSMutableDictionary *applications = [preferences[FLEXingApplicationsKey] mutableCopy];
-    if (!applications) {
-        applications = [NSMutableDictionary dictionary];
+    BOOL saved = NO;
+    @synchronized (FLEXingPreferencesTransactionLock()) {
+        NSMutableDictionary *preferences = FLEXingLoadMutablePreferences();
+        NSMutableDictionary *applications = [preferences[FLEXingApplicationsKey] mutableCopy];
+        if (!applications) {
+            applications = [NSMutableDictionary dictionary];
+        }
+
+        // 合并写入而不是整块替换：PatchesEnabled / ExplorerEnabled / HookEngine /
+        // ExplorerLoadTrigger / AdSkipFallbackEnabled 等 FlexPatch 字段也存放在同一个
+        // App 字典里，直接替换会把这些配置抹掉。
+        id existingSettings = applications[bundleIdentifier];
+        NSMutableDictionary *settings = [existingSettings isKindOfClass:NSDictionary.class]
+            ? [existingSettings mutableCopy] : [NSMutableDictionary dictionary];
+        settings[FLEXingEnabledKey] = @(enabled);
+        settings[FLEXingAutoShowKey] = @(autoShow);
+        settings[FLEXingAdjustmentsKey] = adjustments ?: @"";
+        settings[FLEXingUpdatedKey] = @([[NSDate date] timeIntervalSince1970]);
+        applications[bundleIdentifier] = settings;
+
+        preferences[FLEXingApplicationsKey] = applications;
+
+        NSString *directory = [FLEXingPreferencesPath() stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+
+        saved = [preferences writeToFile:FLEXingPreferencesPath() atomically:YES];
     }
-
-    // 合并写入而不是整块替换：PatchesEnabled / ExplorerEnabled / HookEngine /
-    // ExplorerLoadTrigger 等 FlexPatch 字段也存放在同一个 App 字典里，直接替换会
-    // 把这些配置抹掉。
-    id existingSettings = applications[bundleIdentifier];
-    NSMutableDictionary *settings = [existingSettings isKindOfClass:NSDictionary.class]
-        ? [existingSettings mutableCopy] : [NSMutableDictionary dictionary];
-    settings[FLEXingEnabledKey] = @(enabled);
-    settings[FLEXingAutoShowKey] = @(autoShow);
-    settings[FLEXingAdjustmentsKey] = adjustments ?: @"";
-    settings[FLEXingUpdatedKey] = @([[NSDate date] timeIntervalSince1970]);
-    applications[bundleIdentifier] = settings;
-
-    preferences[FLEXingApplicationsKey] = applications;
-
-    NSString *directory = [FLEXingPreferencesPath() stringByDeletingLastPathComponent];
-    [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
-
-    BOOL saved = [preferences writeToFile:FLEXingPreferencesPath() atomically:YES];
     if (saved) {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge CFStringRef)FLEXingPreferencesChangedNotification, NULL, NULL, true);
     }

@@ -4,14 +4,19 @@
 //
 
 #import "FLEXingDataViewController.h"
+#import "FLEXingDesignSystem.h"
+#import <CoreFoundation/CoreFoundation.h>
 #import "FLEXingImportPreviewViewController.h"
 #import "FLEXingRuleExportViewController.h"
+#import "FLEXingRuleExporter.h"
 #import "../Patches/FLEXingRuleModel.h"
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingShareCenter.h"
 #import "../Shared/FLEXingShareInbox.h"
 #import "../Shared/FLEXingNavigationController.h"
+#import "../Shared/FLEXingNetworkRuleStore.h"
+#import "../Shared/FLEXingNetworkRuleModel.h"
 
 /// 把 App 名转成可安全用于文件名的片段：去掉路径分隔符与非法字符，保留中文。
 /// 全部导出不使用它，文件名保持 FLEXingRules-日期.json 不变。
@@ -28,6 +33,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 }
 
 @interface FLEXingDataViewController () <UIDocumentPickerDelegate>
+@property (nonatomic, assign) BOOL networkImportPicker;
 - (void)openShareInboxTapped;
 - (void)importShareInboxItemAtPath:(NSString *)path;
 @end
@@ -38,7 +44,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     [super viewDidLoad];
 
     self.title = @"导入导出";
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.view.backgroundColor = FLEXingDSColorBackground();
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     // 副标题允许两行：默认 44pt 行高会把第二行裁掉并压到下一行上。
     self.tableView.rowHeight = UITableViewAutomaticDimension;
@@ -86,6 +92,8 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url = urls.firstObject;
     if (!url) return;
+    BOOL isNetwork = self.networkImportPicker;
+    self.networkImportPicker = NO;
 
     BOOL accessing = [url startAccessingSecurityScopedResource];
     NSData *data = [NSData dataWithContentsOfURL:url];
@@ -95,11 +103,202 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
         [self showAlert:@"读取失败" message:@"无法读取所选文件。"];
         return;
     }
-    [self importJSONData:data sourceName:url.lastPathComponent ?: @"文件"];
+    if (isNetwork) {
+        [self importNetworkData:data sourceName:url.lastPathComponent ?: @"文件"];
+    } else {
+        [self importJSONData:data sourceName:url.lastPathComponent ?: @"文件"];
+    }
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    self.networkImportPicker = NO;
     // 用户取消，无需提示。
+}
+
+#pragma mark - 网络规则 / 订阅导入导出
+
+- (void)networkImportFromPasteboardTapped {
+    NSString *text = UIPasteboard.generalPasteboard.string;
+    if (text.length == 0) {
+        [self showAlert:@"剪贴板为空"
+                 message:@"先复制 Quantumult X / Surge 规则、hosts 文本、网络规则 JSON 或订阅配置再试。"];
+        return;
+    }
+    [self importNetworkText:text sourceName:@"剪贴板"];
+}
+
+- (void)networkImportFromFileTapped {
+    self.networkImportPicker = YES;
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+        initWithDocumentTypes:@[@"public.json", @"public.text", @"public.data", @"public.plain-text"]
+                       inMode:UIDocumentPickerModeImport];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)importNetworkData:(NSData *)data sourceName:(NSString *)sourceName {
+    NSError *gunzipError = nil;
+    NSData *payload = FLEXingGunzipIfNeeded(data, &gunzipError);
+    if (!payload) {
+        [self showAlert:@"解压失败" message:gunzipError.localizedDescription ?: @"压缩文件损坏。"];
+        return;
+    }
+    NSString *text = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
+    if (!text) {
+        NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
+        text = [[NSString alloc] initWithData:payload encoding:gb];
+    }
+    if (text.length == 0) {
+        [self showAlert:@"读取失败" message:@"无法识别文件编码。"];
+        return;
+    }
+    [self importNetworkText:text sourceName:sourceName];
+}
+
+- (void)importNetworkText:(NSString *)text sourceName:(NSString *)sourceName {
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed hasPrefix:@"\uFEFF"]) trimmed = [trimmed substringFromIndex:1];
+    if (trimmed.length == 0) {
+        [self showAlert:@"内容为空" message:@"没有可导入的内容。"];
+        return;
+    }
+
+    id json = nil;
+    unichar first = [trimmed characterAtIndex:0];
+    if (first == '{' || first == '[') {
+        NSData *data = [trimmed dataUsingEncoding:NSUTF8StringEncoding];
+        if (data) json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    }
+
+    NSArray<FLEXingNetworkRule *> *rules = @[];
+    NSArray<FLEXingNetworkSubscription *> *subs = @[];
+    if (json) {
+        if ([json isKindOfClass:NSDictionary.class]) {
+            NSDictionary *dict = json;
+            BOOL isSingleSubscription = dict[@"url"] != nil && dict[@"pattern"] == nil &&
+                dict[@"type"] == nil && dict[@"subscriptions"] == nil;
+            if (isSingleSubscription) {
+                subs = [FLEXingNetworkRuleStore subscriptionsFromJSONObject:@[dict]];
+            } else {
+                if ([dict[@"subscriptions"] isKindOfClass:NSArray.class]) {
+                    subs = [FLEXingNetworkRuleStore subscriptionsFromJSONObject:dict];
+                }
+                if ([dict[@"networkRules"] isKindOfClass:NSArray.class] ||
+                    [dict[@"localRules"] isKindOfClass:NSArray.class] ||
+                    [dict[@"rules"] isKindOfClass:NSArray.class] ||
+                    dict[@"pattern"] != nil || dict[@"type"] != nil) {
+                    rules = FLEXingNetworkRulesFromJSONObject(dict);
+                }
+            }
+        } else if ([json isKindOfClass:NSArray.class]) {
+            NSMutableArray *ruleItems = [NSMutableArray array];
+            NSMutableArray *subItems = [NSMutableArray array];
+            for (id item in (NSArray *)json) {
+                if ([item isKindOfClass:NSDictionary.class]) {
+                    NSDictionary *d = item;
+                    BOOL looksLikeSubscription = d[@"url"] != nil && d[@"pattern"] == nil && d[@"type"] == nil;
+                    if (looksLikeSubscription) [subItems addObject:d];
+                    else [ruleItems addObject:d];
+                }
+            }
+            if (ruleItems.count > 0) rules = FLEXingNetworkRulesFromJSONObject(ruleItems);
+            if (subItems.count > 0) subs = [FLEXingNetworkRuleStore subscriptionsFromJSONObject:subItems];
+        }
+        if (rules.count == 0 && subs.count == 0) {
+            NSString *parseError = nil;
+            rules = FLEXingNetworkRulesFromText(trimmed, &parseError);
+        }
+    } else {
+        rules = FLEXingNetworkRulesFromText(trimmed, nil);
+    }
+
+    if (rules.count == 0 && subs.count == 0) {
+        [self showAlert:@"解析失败"
+                 message:@"未识别到网络规则或订阅配置。支持：Quantumult X / Surge 规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、hosts 文本、网络规则 JSON 与订阅导出 JSON。"];
+        return;
+    }
+
+    // 统计新增 / 去重合并数量，便于确认后再写入
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    [store reloadFromDisk];
+    NSMutableSet<NSString *> *existingKeys = [NSMutableSet set];
+    for (FLEXingNetworkRule *r in [store localRules]) [existingKeys addObject:[r dedupeKey]];
+    NSUInteger newRules = 0, dupRules = 0;
+    for (FLEXingNetworkRule *r in rules) {
+        if ([existingKeys containsObject:[r dedupeKey]]) dupRules++;
+        else { newRules++; [existingKeys addObject:[r dedupeKey]]; }
+    }
+    NSMutableSet<NSString *> *existingURLs = [NSMutableSet set];
+    for (FLEXingNetworkSubscription *s in [store subscriptions]) {
+        if (s.urlString.length > 0) [existingURLs addObject:s.urlString];
+    }
+    NSUInteger newSubs = 0, mergedSubs = 0;
+    for (FLEXingNetworkSubscription *s in subs) {
+        if ([existingURLs containsObject:s.urlString]) mergedSubs++;
+        else { newSubs++; [existingURLs addObject:s.urlString]; }
+    }
+
+    NSString *title = [NSString stringWithFormat:@"导入自 %@", sourceName];
+    NSString *message = [NSString stringWithFormat:@"网络规则 %lu 条（新增 %lu · 合并/去重 %lu）\n订阅源 %lu 个（新增 %lu · 按 URL 合并 %lu）\n\n导入后会按规则去重键合并，保留既有本地规则的 UUID 与启停状态；订阅按 URL 去重合并。",
+                         (unsigned long)rules.count, (unsigned long)newRules, (unsigned long)dupRules,
+                         (unsigned long)subs.count, (unsigned long)newSubs, (unsigned long)mergedSubs];
+    __weak typeof(self) weakSelf = self;
+    FLEXingShowConfirm(title, message, @"导入", @"取消", NO, ^{
+        FLEXingDataViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        FLEXingNetworkRuleStore *s = [FLEXingNetworkRuleStore sharedStore];
+        NSDictionary *ruleResult = [s mergeLocalRules:rules];
+        NSDictionary *subResult = [s mergeSubscriptions:subs];
+        [strongSelf reloadData];
+        FLEXingShowNotice(@"导入完成",
+            [NSString stringWithFormat:@"本地规则：新增 %@ 条，合并 %@ 条，跳过 %@ 条\n订阅源：新增 %@ 个，合并 %@ 个。",
+             ruleResult[@"added"] ?: @0, ruleResult[@"updated"] ?: @0, ruleResult[@"skipped"] ?: @0,
+             subResult[@"added"] ?: @0, subResult[@"updated"] ?: @0]);
+    });
+}
+
+- (void)exportNetworkRulesAsFile {
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    [store reloadFromDisk];
+    NSDictionary *bundle = [store exportBundleDictionary];
+    NSError *error = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:bundle options:0 error:&error];
+    if (!data) {
+        [self showAlert:@"导出失败" message:error.localizedDescription ?: @"序列化失败。"];
+        return;
+    }
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"yyyyMMdd-HHmm";
+    NSString *stamp = [formatter stringFromDate:[NSDate date]];
+    NSString *fileName = [NSString stringWithFormat:@"FLEXingNetworkRules-%@.json", stamp];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:fileName];
+    if (![data writeToFile:path atomically:YES]) {
+        [self showAlert:@"导出失败" message:@"无法写入临时文件。"];
+        return;
+    }
+    NSURL *fileURL = [NSURL fileURLWithPath:path];
+    FLEXingPresentShareMenu(self, self.view, @[fileURL], nil, @"导出网络规则与订阅", ^{
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+    });
+}
+
+- (void)copyNetworkJSONToPasteboard {
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    [store reloadFromDisk];
+    NSDictionary *bundle = [store exportBundleDictionary];
+    NSError *error = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:bundle options:0 error:&error];
+    if (!data) {
+        [self showAlert:@"导出失败" message:error.localizedDescription ?: @"序列化失败。"];
+        return;
+    }
+    UIPasteboard.generalPasteboard.string = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    NSUInteger localCount = [[store localRules] count];
+    NSUInteger subCount = [[store subscriptions] count];
+    [self showAlert:@"已复制到剪贴板"
+             message:[NSString stringWithFormat:@"已导出 %lu 条本地网络规则与 %lu 个订阅源，可粘贴保存或分享。",
+                      (unsigned long)localCount, (unsigned long)subCount]];
 }
 
 /// 「用 FLEXing 打开」：系统把文件送进本 App（通常是容器的 Documents/Inbox），
@@ -121,6 +320,15 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 }
 
 - (void)importJSONData:(NSData *)data sourceName:(NSString *)sourceName {
+    // 导出文件可能是 gzip（.json.gz）：按魔数自动识别并解压；不是 gzip 原样返回。
+    NSError *gunzipError = nil;
+    NSData *payload = FLEXingGunzipIfNeeded(data, &gunzipError);
+    if (!payload) {
+        [self showAlert:@"解压失败" message:gunzipError.localizedDescription ?: @"压缩文件损坏。"];
+        return;
+    }
+    data = payload;
+
     NSError *error = nil;
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
     if (!json) {
@@ -186,28 +394,9 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     [self.navigationController pushViewController:preview animated:YES];
 }
 
-/// 把给定规则序列化为 JSON（顶层数组，结构与导入端完全一致）；空数组返回 nil。
+/// 把给定规则序列化为导出用 JSON（顶层数组，紧凑字段 + 不缩进，与导入端完全一致）；空数组返回 nil。
 - (NSData *)exportJSONDataForRules:(NSArray<FLEXingRule *> *)rules error:(NSError **)outError {
-    if (rules.count == 0) {
-        if (outError) {
-            *outError = [NSError errorWithDomain:@"FLEXingRuleExport"
-                                           code:1
-                                       userInfo:@{NSLocalizedDescriptionKey: @"所选范围内没有可导出的本地规则。"}];
-        }
-        return nil;
-    }
-
-    NSMutableArray *dictionaries = [NSMutableArray arrayWithCapacity:rules.count];
-    for (FLEXingRule *rule in rules) {
-        [dictionaries addObject:[rule toDictionary]];
-    }
-
-    NSError *error = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:dictionaries
-                                                   options:NSJSONWritingPrettyPrinted
-                                                     error:&error];
-    if (!data && outError) *outError = error;
-    return data;
+    return FLEXingRuleExportJSONData(rules, outError);
 }
 
 /// 点击「导出本地规则」：先弹出范围选择页。
@@ -224,12 +413,16 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
         [[FLEXingRuleExportViewController alloc] initWithLocalRules:rules];
     __weak typeof(self) weakSelf = self;
     picker.onExport = ^(NSArray<NSString *> * _Nullable bundleIDs,
-                        NSString * _Nullable appName, NSInteger count) {
+                        NSString * _Nullable appName,
+                        NSInteger count,
+                        BOOL gzipCompressed) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         // 先收起选择页，再由本页调起分享面板，避免从正在 dismiss 的控制器上 present。
         [strongSelf dismissViewControllerAnimated:YES completion:^{
-            [strongSelf exportRulesWithBundleIDs:bundleIDs appName:appName];
+            [strongSelf exportRulesWithBundleIDs:bundleIDs
+                                          appName:appName
+                                   gzipCompressed:gzipCompressed];
         }];
     };
 
@@ -241,8 +434,10 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
 /// bundleIDs == nil 表示导出全部（空串是「未知应用」分组，仍属于指定范围）。
 /// 重新读磁盘取最新规则，按范围过滤后生成 JSON 文件并调起系统分享。
+/// gzipCompressed = YES 时输出 .json.gz（导入端按魔数自动解压）。
 - (void)exportRulesWithBundleIDs:(nullable NSArray<NSString *> *)bundleIDs
-                         appName:(nullable NSString *)appName {
+                         appName:(nullable NSString *)appName
+                  gzipCompressed:(BOOL)gzipCompressed {
     [[FLEXingRuleStore sharedStore] reloadFromDisk];
     NSArray<FLEXingRule *> *allRules = [[FLEXingRuleStore sharedStore] allLocalRules] ?: @[];
     NSArray<FLEXingRule *> *rules = allRules;
@@ -265,19 +460,29 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
         [self showAlert:@"导出失败" message:error.localizedDescription ?: @"序列化失败。"];
         return;
     }
+    NSString *fileExtension = @"json";
+    if (gzipCompressed) {
+        NSData *compressed = FLEXingGzipCompress(data);
+        if (!compressed) {
+            [self showAlert:@"导出失败" message:@"gzip 压缩失败，请关闭压缩后重试。"];
+            return;
+        }
+        data = compressed;
+        fileExtension = @"json.gz";
+    }
 
     NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
     formatter.dateFormat = @"yyyyMMdd-HHmm";
     NSString *stamp = [formatter stringFromDate:[NSDate date]];
     NSString *fileName;
     if (!bundleIDs) {
-        fileName = [NSString stringWithFormat:@"FLEXingRules-%@.json", stamp];
+        fileName = [NSString stringWithFormat:@"FLEXingRules-%@.%@", stamp, fileExtension];
     } else if (bundleIDs.count == 1) {
-        fileName = [NSString stringWithFormat:@"FLEXingRules-%@-%@.json",
-                    FLEXingExportFileSlug(appName, bundleIDs.firstObject), stamp];
+        fileName = [NSString stringWithFormat:@"FLEXingRules-%@-%@.%@",
+                    FLEXingExportFileSlug(appName, bundleIDs.firstObject), stamp, fileExtension];
     } else {
-        fileName = [NSString stringWithFormat:@"FLEXingRules-%lu个应用-%@.json",
-                    (unsigned long)bundleIDs.count, stamp];
+        fileName = [NSString stringWithFormat:@"FLEXingRules-%lu个应用-%@.%@",
+                    (unsigned long)bundleIDs.count, stamp, fileExtension];
     }
     NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:fileName];
 
@@ -315,18 +520,21 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
 #pragma mark - Table
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @"导入与导出";
+    return section == 0 ? @"网络规则与订阅" : @"方法规则（导入与导出）";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"导入会先进入预览页，可逐条勾选后再写入；同 UUID 或同目标规则自动合并去重，并保留本地的启停与置顶状态。导出默认包含全部本地规则，也可多选指定 App 只导出它们的规则；导出后可选「系统分享面板」或「存储到文件」，系统面板点「更多」若在本机闪退，请改用「存储到文件」。其它 App 分享进来的内容会先落在「分享收件箱」。";
+    if (section == 0) {
+        return @"网络规则与方法 Hook 规则完全独立。支持导入 Quantumult X / Surge 规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、hosts 文本、网络规则 JSON 与订阅配置；订阅按 URL 去重合并，规则按去重键合并并保留本地已有启停。导出为统一 JSON 包（本地规则 + 订阅源及规则），可再次导入。";
+    }
+    return @"导入会先进入预览页，可逐条勾选后再写入；同 UUID 或同目标规则自动合并去重，并保留本地的启停与置顶状态。导出默认包含全部本地规则，也可多选指定 App 只导出它们的规则；导出为紧凑 JSON（省掉默认字段，导入端自动补齐，与原规则读回一致），也可在导出页开启 gzip 压缩（.json.gz，体积约 1/10，导入时自动解压）。导出后可选「系统分享面板」或「存储到文件」，系统面板点「更多」若在本机闪退，请改用「存储到文件」。其它 App 分享进来的内容会先落在「分享收件箱」。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return 5;
+    return section == 0 ? 4 : 5;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -343,15 +551,32 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     cell.textLabel.numberOfLines = 1;
     cell.detailTextLabel.text = nil;
 
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            cell.textLabel.text = @"从剪贴板导入网络规则 / 订阅";
+            cell.detailTextLabel.text = @"QX / Surge 规则、hosts、规则 JSON 与订阅配置";
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"从文件导入网络规则 / 订阅";
+            cell.detailTextLabel.text = @"选择 .list / .txt / .json / .json.gz 文件";
+        } else if (indexPath.row == 2) {
+            cell.textLabel.text = @"导出网络规则与订阅（文件）";
+            cell.detailTextLabel.text = @"导出本地网络规则 + 订阅源及规则为统一 JSON";
+        } else {
+            cell.textLabel.text = @"复制网络规则 JSON 到剪贴板";
+            cell.detailTextLabel.text = @"复制统一导出包，适合直接粘贴保存或分享";
+        }
+        return cell;
+    }
+
     if (indexPath.row == 0) {
         cell.textLabel.text = @"从剪贴板导入规则";
         cell.detailTextLabel.text = @"支持规则 JSON，也支持 Flex3 patches.plist 文本";
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"从文件导入规则";
-        cell.detailTextLabel.text = @"选择 .json / .plist 规则文件";
+        cell.detailTextLabel.text = @"选择 .json / .json.gz / .plist 规则文件";
     } else if (indexPath.row == 2) {
         cell.textLabel.text = @"导出本地规则（文件）";
-        cell.detailTextLabel.text = @"默认导出全部，也可多选指定 App 的规则";
+        cell.detailTextLabel.text = @"默认导出全部，也可多选指定 App；可选 gzip 压缩";
     } else if (indexPath.row == 3) {
         cell.textLabel.text = @"复制规则 JSON 到剪贴板";
         cell.detailTextLabel.text = @"复制全部本地规则，适合直接粘贴到聊天或文本编辑";
@@ -369,6 +594,14 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) [self networkImportFromPasteboardTapped];
+        else if (indexPath.row == 1) [self networkImportFromFileTapped];
+        else if (indexPath.row == 2) [self exportNetworkRulesAsFile];
+        else [self copyNetworkJSONToPasteboard];
+        return;
+    }
 
     if (indexPath.row == 0) [self importFromPasteboardTapped];
     else if (indexPath.row == 1) [self importFromFileTapped];
@@ -431,11 +664,12 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 
     NSString *extension = path.pathExtension.lowercaseString;
     BOOL importable = [extension isEqualToString:@"json"]
+                   || [extension isEqualToString:@"gz"]
                    || [extension isEqualToString:@"plist"]
                    || [extension isEqualToString:@"txt"];
     if (!importable) {
         FLEXingShowNotice(@"文件已保存",
-                          [NSString stringWithFormat:@"这里只导入 .json / .plist 规则文件和 .txt 文本。\n\n文件位置：\n%@", path]);
+                          [NSString stringWithFormat:@"这里只导入 .json / .json.gz / .plist 规则文件和 .txt 文本。\n\n文件位置：\n%@", path]);
         return;
     }
 

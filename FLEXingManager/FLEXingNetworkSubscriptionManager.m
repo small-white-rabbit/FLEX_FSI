@@ -1,0 +1,266 @@
+//
+//  FLEXingNetworkSubscriptionManager.m
+//  FLEXingManager
+//
+
+#import "FLEXingNetworkSubscriptionManager.h"
+#import "../Shared/FLEXingNetworkRuleStore.h"
+#import "../Shared/FLEXingNetworkRuleModel.h"
+#import "../Shared/FLEXingConfig.h"
+#import <UIKit/UIKit.h>
+#import <CoreFoundation/CoreFoundation.h>
+
+static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
+
+@interface FLEXingManagerNetworkSubscriptionManager ()
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, strong) NSMutableSet<NSString *> *updatingIDs;
+@property (nonatomic, strong) NSLock *lock;
+@property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic, strong) NSTimer *timer;
+@property (nonatomic, assign) BOOL started;
+@end
+
+@implementation FLEXingManagerNetworkSubscriptionManager
+
++ (instancetype)sharedManager {
+    static FLEXingManagerNetworkSubscriptionManager *manager;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ manager = [FLEXingManagerNetworkSubscriptionManager new]; });
+    return manager;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _updatingIDs = [NSMutableSet set];
+        _lock = [NSLock new];
+        _queue = dispatch_queue_create("com.roothide.flexpatch.network-subscription", DISPATCH_QUEUE_SERIAL);
+    }
+    return self;
+}
+
+- (NSURLSession *)session {
+    if (!_session) {
+        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        config.timeoutIntervalForRequest = 20.0;
+        config.timeoutIntervalForResource = 40.0;
+        config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        _session = [NSURLSession sessionWithConfiguration:config];
+    }
+    return _session;
+}
+
+- (void)start {
+    if (self.started) return;
+    self.started = YES;
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(applicationDidBecomeActive:)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+    __weak typeof(self) weakSelf = self;
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:60.0 repeats:YES block:^(NSTimer *t) {
+        [weakSelf updateDueSubscriptionsIfNeeded];
+    }];
+    // 启动后稍等首帧，再检查到期订阅
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf updateDueSubscriptionsIfNeeded];
+    });
+    FLEXingTraceLaunch(@"netsub.manager.start", @"ok");
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    [self updateDueSubscriptionsIfNeeded];
+}
+
+- (BOOL)isUpdatingSubscriptionID:(NSString *)subscriptionID {
+    if (subscriptionID.length == 0) return NO;
+    [self.lock lock];
+    BOOL updating = [self.updatingIDs containsObject:subscriptionID];
+    [self.lock unlock];
+    return updating;
+}
+
+- (BOOL)_beginUpdateForID:(NSString *)sid {
+    [self.lock lock];
+    BOOL already = [self.updatingIDs containsObject:sid];
+    if (!already) [self.updatingIDs addObject:sid];
+    [self.lock unlock];
+    return !already;
+}
+
+- (void)_endUpdateForID:(NSString *)sid {
+    [self.lock lock];
+    [self.updatingIDs removeObject:sid];
+    [self.lock unlock];
+}
+
+- (void)refreshSubscriptionWithID:(NSString *)subscriptionID
+                       completion:(void (^)(BOOL, NSString *))completion {
+    if (subscriptionID.length == 0) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, @"订阅不存在"); });
+        return;
+    }
+    if (![self _beginUpdateForID:subscriptionID]) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, @"正在更新中"); });
+        return;
+    }
+
+    dispatch_async(self.queue, ^{
+        FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+        FLEXingNetworkSubscription *sub = [store subscriptionWithID:subscriptionID];
+        if (!sub) {
+            [self _endUpdateForID:subscriptionID];
+            if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, @"订阅不存在"); });
+            return;
+        }
+        NSString *urlString = [sub.urlString stringByTrimmingCharactersInSet:
+                               [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSURL *url = [NSURL URLWithString:urlString];
+        NSString *scheme = url.scheme.lowercaseString;
+        if (!url || (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])) {
+            NSString *message = @"订阅地址必须是 http/https URL";
+            [store finishUpdateForSubscriptionID:subscriptionID rules:nil errorMessage:message
+                                          atDate:[NSDate date] error:nil];
+            [self _endUpdateForID:subscriptionID];
+            if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, message); });
+            return;
+        }
+
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                               cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                           timeoutInterval:20.0];
+        request.HTTPMethod = @"GET";
+        [request setValue:@"FLEXing/2.4 SubscriptionUpdater" forHTTPHeaderField:@"User-Agent"];
+
+        dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+        __block NSData *responseData = nil;
+        __block NSURLResponse *response = nil;
+        __block NSError *requestError = nil;
+        NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request
+            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
+                responseData = data;
+                response = resp;
+                requestError = error;
+                dispatch_semaphore_signal(semaphore);
+            }];
+        [task resume];
+        dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45.0 * NSEC_PER_SEC)));
+
+        BOOL success = NO;
+        NSString *message = nil;
+        NSArray<FLEXingNetworkRule *> *parsedRules = nil;
+
+        if (requestError) {
+            message = requestError.localizedDescription ?: @"网络请求失败";
+        } else if (![response isKindOfClass:NSHTTPURLResponse.class]) {
+            message = @"服务器响应无效";
+        } else {
+            NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+            if (status != 200) {
+                message = [NSString stringWithFormat:@"HTTP %ld", (long)status];
+            } else if (responseData.length > kFLEXingSubscriptionMaxBytes) {
+                message = @"订阅内容超过 8MB 上限";
+            } else if (responseData.length == 0) {
+                message = @"订阅内容为空";
+            } else {
+                NSString *text = [[NSString alloc] initWithData:responseData encoding:NSUTF8StringEncoding];
+                if (!text) {
+                    NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
+                    text = [[NSString alloc] initWithData:responseData encoding:gb];
+                }
+                if (text.length == 0) {
+                    message = @"无法识别订阅文本编码";
+                } else {
+                    NSString *parseError = nil;
+                    parsedRules = FLEXingNetworkRulesFromText(text, &parseError);
+                    if (parsedRules.count == 0) {
+                        message = parseError ?: @"未解析到有效规则";
+                    } else {
+                        success = YES;
+                    }
+                }
+            }
+        }
+
+        if (success) {
+            [store finishUpdateForSubscriptionID:subscriptionID
+                                           rules:parsedRules
+                                    errorMessage:nil
+                                          atDate:[NSDate date]
+                                           error:nil];
+            message = [NSString stringWithFormat:@"已更新 %lu 条规则", (unsigned long)parsedRules.count];
+        } else {
+            // 失败保留旧规则，仅记录错误与下次重试时间
+            [store finishUpdateForSubscriptionID:subscriptionID
+                                           rules:nil
+                                    errorMessage:message ?: @"更新失败"
+                                          atDate:[NSDate date]
+                                           error:nil];
+        }
+        FLEXingTraceLaunch(@"netsub.refresh",
+            [NSString stringWithFormat:@"id=%@ ok=%@ msg=%@", subscriptionID,
+                success ? @"YES" : @"NO", message ?: @""]);
+        [self _endUpdateForID:subscriptionID];
+        if (completion) {
+            NSString *finalMessage = message;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(success, finalMessage);
+            });
+        }
+    });
+}
+
+- (void)refreshIDs:(NSArray<NSString *> *)ids
+        completion:(void (^)(NSUInteger, NSUInteger))completion {
+    if (ids.count == 0) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(0, 0); });
+        return;
+    }
+    __block NSUInteger successCount = 0, failureCount = 0;
+    __block void (^next)(NSUInteger);
+    next = ^(NSUInteger index) {
+        if (index >= ids.count) {
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(successCount, failureCount);
+                });
+            }
+            return;
+        }
+        [self refreshSubscriptionWithID:ids[index] completion:^(BOOL success, NSString *message) {
+            if (success) successCount++; else failureCount++;
+            next(index + 1);
+        }];
+    };
+    next(0);
+}
+
+- (void)refreshAllEnabledWithCompletion:(void (^)(NSUInteger, NSUInteger))completion {
+    [[FLEXingNetworkRuleStore sharedStore] reloadFromDisk];
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    for (FLEXingNetworkSubscription *sub in [[FLEXingNetworkRuleStore sharedStore] subscriptions]) {
+        if (sub.enabled) [ids addObject:sub.subscriptionID];
+    }
+    [self refreshIDs:[ids copy] completion:completion];
+}
+
+- (void)updateDueSubscriptionsIfNeeded {
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    [store reloadFromDisk];
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    for (FLEXingNetworkSubscription *sub in [store subscriptions]) {
+        if (!sub.enabled) continue;
+        if (sub.nextUpdateAt <= 0 || sub.nextUpdateAt <= now) {
+            [ids addObject:sub.subscriptionID];
+        }
+    }
+    if (ids.count == 0) return;
+    FLEXingTraceLaunch(@"netsub.due",
+        [NSString stringWithFormat:@"count=%lu", (unsigned long)ids.count]);
+    [self refreshIDs:[ids copy] completion:nil];
+}
+
+@end

@@ -1,0 +1,980 @@
+//
+//  FLEXingNetworkRuleModel.m
+//  FlexPatch — 网络规则模型 / 匹配引擎 / 文本解析
+//
+
+#import "FLEXingNetworkRuleModel.h"
+#import <arpa/inet.h>
+#import <sys/socket.h>
+
+#pragma mark - 基础工具
+
+static NSString *FLEXingNetTrim(NSString *s) {
+    if (![s isKindOfClass:NSString.class]) return @"";
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+NSString *FLEXingNetworkRuleTypeIdentifier(FLEXingNetworkRuleType type) {
+    switch (type) {
+        case FLEXingNetworkRuleTypeDomain: return @"domain";
+        case FLEXingNetworkRuleTypeDomainSuffix: return @"domainSuffix";
+        case FLEXingNetworkRuleTypeKeyword: return @"keyword";
+        case FLEXingNetworkRuleTypeIPCIDR: return @"ipCIDR";
+        case FLEXingNetworkRuleTypeURLRegex: return @"urlRegex";
+        case FLEXingNetworkRuleTypeHosts: return @"hosts";
+    }
+    return @"domain";
+}
+
+NSString *FLEXingNetworkRuleTypeDisplayName(FLEXingNetworkRuleType type) {
+    switch (type) {
+        case FLEXingNetworkRuleTypeDomain: return @"域名";
+        case FLEXingNetworkRuleTypeDomainSuffix: return @"域名后缀";
+        case FLEXingNetworkRuleTypeKeyword: return @"关键词";
+        case FLEXingNetworkRuleTypeIPCIDR: return @"IP/CIDR";
+        case FLEXingNetworkRuleTypeURLRegex: return @"URL 正则";
+        case FLEXingNetworkRuleTypeHosts: return @"Hosts";
+    }
+    return @"域名";
+}
+
+BOOL FLEXingNetworkRuleTypeFromIdentifier(NSString *identifier, FLEXingNetworkRuleType *outType) {
+    NSString *s = FLEXingNetTrim(identifier).lowercaseString;
+    if (s.length == 0) return NO;
+    FLEXingNetworkRuleType t;
+    if ([s isEqualToString:@"domain"] || [s isEqualToString:@"host"]) t = FLEXingNetworkRuleTypeDomain;
+    else if ([s isEqualToString:@"domainsuffix"] || [s isEqualToString:@"domain-suffix"] ||
+             [s isEqualToString:@"host-suffix"]) t = FLEXingNetworkRuleTypeDomainSuffix;
+    else if ([s isEqualToString:@"keyword"] || [s isEqualToString:@"domainkeyword"] ||
+             [s isEqualToString:@"domain-keyword"]) t = FLEXingNetworkRuleTypeKeyword;
+    else if ([s isEqualToString:@"ipcidr"] || [s isEqualToString:@"ip-cidr"] ||
+             [s isEqualToString:@"ip-cidr6"]) t = FLEXingNetworkRuleTypeIPCIDR;
+    else if ([s isEqualToString:@"urlregex"] || [s isEqualToString:@"url-regex"] ||
+             [s isEqualToString:@"regex"]) t = FLEXingNetworkRuleTypeURLRegex;
+    else if ([s isEqualToString:@"hosts"] || [s isEqualToString:@"hostsfile"]) t = FLEXingNetworkRuleTypeHosts;
+    else return NO;
+    if (outType) *outType = t;
+    return YES;
+}
+
+NSString *FLEXingNetworkRuleActionIdentifier(FLEXingNetworkRuleAction action) {
+    return action == FLEXingNetworkRuleActionAllow ? @"allow" : @"block";
+}
+
+NSString *FLEXingNetworkRuleActionDisplayName(FLEXingNetworkRuleAction action) {
+    return action == FLEXingNetworkRuleActionAllow ? @"允许" : @"拦截";
+}
+
+static BOOL FLEXingNetIsIPv4(NSString *s) {
+    struct in_addr a;
+    return s.length > 0 && inet_pton(AF_INET, s.UTF8String, &a) == 1;
+}
+
+static BOOL FLEXingNetIsIPv6(NSString *s) {
+    NSString *t = s;
+    if ([t hasPrefix:@"["] && [t hasSuffix:@"]"] && t.length > 2) {
+        t = [t substringWithRange:NSMakeRange(1, t.length - 2)];
+    }
+    struct in6_addr a;
+    return t.length > 0 && inet_pton(AF_INET6, t.UTF8String, &a) == 1;
+}
+
+static BOOL FLEXingNetIsIPAddress(NSString *s) {
+    return FLEXingNetIsIPv4(s) || FLEXingNetIsIPv6(s);
+}
+
+static BOOL FLEXingNetIsNullRouteIP(NSString *s) {
+    return [s isEqualToString:@"0.0.0.0"] || [s isEqualToString:@"127.0.0.1"] ||
+           [s isEqualToString:@"::"] || [s isEqualToString:@"::1"] ||
+           [s isEqualToString:@"0:0:0:0:0:0:0:0"] || [s isEqualToString:@"0:0:0:0:0:0:0:1"];
+}
+
+/// 比较 IP 与 CIDR（支持 IPv4 / IPv6），非法输入返回 NO。
+static BOOL FLEXingNetIPMatchesCIDR(NSString *ip, NSString *cidrPattern) {
+    if (ip.length == 0 || cidrPattern.length == 0) return NO;
+    NSArray<NSString *> *segments = [cidrPattern componentsSeparatedByString:@"/"];
+    NSString *base = FLEXingNetTrim(segments.firstObject);
+    NSInteger prefix = -1;
+    if (segments.count > 1) {
+        NSString *p = FLEXingNetTrim(segments[1]);
+        if (p.length == 0) return NO;
+        for (NSUInteger i = 0; i < p.length; i++) {
+            unichar c = [p characterAtIndex:i];
+            if (c < '0' || c > '9') return NO;
+        }
+        prefix = p.integerValue;
+    }
+
+    unsigned char ip4[4], base4[4], ip6[16], base6Bytes[16];
+    if (inet_pton(AF_INET, base.UTF8String, base4) == 1) {
+        if (inet_pton(AF_INET, ip.UTF8String, ip4) != 1) return NO;
+        if (segments.count == 1) prefix = 32;
+        if (prefix < 0 || prefix > 32) return NO;
+        NSInteger fullBytes = prefix / 8;
+        NSInteger remBits = prefix % 8;
+        for (NSInteger i = 0; i < fullBytes; i++) {
+            if (ip4[i] != base4[i]) return NO;
+        }
+        if (remBits > 0) {
+            unsigned char mask = (unsigned char)(0xFF << (8 - remBits));
+            if ((ip4[fullBytes] & mask) != (base4[fullBytes] & mask)) return NO;
+        }
+        return YES;
+    }
+    NSString *base6Text = base;
+    if ([base6Text hasPrefix:@"["] && [base6Text hasSuffix:@"]"] && base6Text.length > 2) {
+        base6Text = [base6Text substringWithRange:NSMakeRange(1, base6Text.length - 2)];
+    }
+    if (inet_pton(AF_INET6, base6Text.UTF8String, base6Bytes) == 1) {
+        if (inet_pton(AF_INET6, ip.UTF8String, ip6) != 1) return NO;
+        if (segments.count == 1) prefix = 128;
+        if (prefix < 0 || prefix > 128) return NO;
+        NSInteger fullBytes = prefix / 8;
+        NSInteger remBits = prefix % 8;
+        for (NSInteger i = 0; i < fullBytes; i++) {
+            if (ip6[i] != base6Bytes[i]) return NO;
+        }
+        if (remBits > 0) {
+            unsigned char mask = (unsigned char)(0xFF << (8 - remBits));
+            if ((ip6[fullBytes] & mask) != (base6Bytes[fullBytes] & mask)) return NO;
+        }
+        return YES;
+    }
+    return NO;
+}
+
+NSString * _Nullable FLEXingNetworkNormalizeHost(NSString * _Nullable raw) {
+    if (![raw isKindOfClass:NSString.class]) return nil;
+    NSString *s = FLEXingNetTrim(raw).lowercaseString;
+    if (s.length == 0) return nil;
+    NSRange scheme = [s rangeOfString:@"://"];
+    if (scheme.location != NSNotFound) {
+        s = [s substringFromIndex:scheme.location + scheme.length];
+    }
+    while ([s hasPrefix:@"/"]) s = [s substringFromIndex:1];
+    NSCharacterSet *stop = [NSCharacterSet characterSetWithCharactersInString:@"/?#"];
+    NSRange stopRange = [s rangeOfCharacterFromSet:stop];
+    if (stopRange.location != NSNotFound) s = [s substringToIndex:stopRange.location];
+    NSRange atRange = [s rangeOfString:@"@"];
+    if (atRange.location != NSNotFound) {
+        s = [s substringFromIndex:atRange.location + 1];
+    }
+    if ([s hasPrefix:@"["]) {
+        NSRange close = [s rangeOfString:@"]"];
+        if (close.location != NSNotFound) {
+            s = [s substringWithRange:NSMakeRange(1, close.location - 1)];
+        }
+    } else {
+        NSRange colon = [s rangeOfString:@":"];
+        if (colon.location != NSNotFound) {
+            // 仅一个冒号时按 host:port 处理；IPv6 字面量应带方括号
+            if ([s rangeOfString:@":" options:0 range:NSMakeRange(colon.location + 1, s.length - colon.location - 1)].location == NSNotFound) {
+                s = [s substringToIndex:colon.location];
+            }
+        }
+    }
+    while ([s hasSuffix:@"."]) s = [s substringToIndex:s.length - 1];
+    return s.length > 0 ? s : nil;
+}
+
+static BOOL FLEXingNetLooksLikeHostname(NSString *s) {
+    if (s.length == 0 || s.length > 253) return NO;
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@" \t\r\n/:?#@*,;\"'<>\\|"];
+    if ([s rangeOfCharacterFromSet:bad].location != NSNotFound) return NO;
+    if ([s isEqualToString:@"."]) return NO;
+    return YES;
+}
+
+static NSString *FLEXingNetNormalizePattern(NSString *pattern, FLEXingNetworkRuleType type) {
+    NSString *t = FLEXingNetTrim(pattern);
+    if (type == FLEXingNetworkRuleTypeURLRegex) return t;
+    if (type == FLEXingNetworkRuleTypeIPCIDR) {
+        return [[t stringByReplacingOccurrencesOfString:@" " withString:@""] lowercaseString];
+    }
+    NSString *lower = t.lowercaseString;
+    while ([lower hasSuffix:@"."]) lower = [lower substringToIndex:lower.length - 1];
+    if (type == FLEXingNetworkRuleTypeDomainSuffix) {
+        while ([lower hasPrefix:@"*."]) lower = [lower substringFromIndex:2];
+        while ([lower hasPrefix:@"."]) lower = [lower substringFromIndex:1];
+    }
+    return lower;
+}
+
+#pragma mark - FLEXingNetworkMatchResult
+
+@interface FLEXingNetworkMatchResult ()
+@property (nonatomic, assign, readwrite) BOOL matched;
+@property (nonatomic, assign, readwrite) FLEXingNetworkRuleAction action;
+@property (nonatomic, strong, readwrite, nullable) FLEXingNetworkRule *rule;
+@end
+
+@implementation FLEXingNetworkMatchResult
+@end
+
+#pragma mark - FLEXingNetworkRule
+
+@implementation FLEXingNetworkRule
+
++ (instancetype)ruleWithType:(FLEXingNetworkRuleType)type
+                      action:(FLEXingNetworkRuleAction)action
+                     pattern:(NSString *)pattern {
+    FLEXingNetworkRule *rule = [FLEXingNetworkRule new];
+    rule.ruleUUID = [NSUUID UUID].UUIDString;
+    rule.type = type;
+    rule.action = action;
+    rule.pattern = pattern ?: @"";
+    rule.priority = 100;
+    rule.appScope = @"";
+    rule.enabled = YES;
+    rule.source = @"local";
+    rule.updatedAt = [[NSDate date] timeIntervalSince1970];
+    return rule;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _ruleUUID = [NSUUID UUID].UUIDString;
+        _priority = 100;
+        _appScope = @"";
+        _enabled = YES;
+        _source = @"local";
+        _updatedAt = [[NSDate date] timeIntervalSince1970];
+    }
+    return self;
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    FLEXingNetworkRule *c = [[FLEXingNetworkRule alloc] init];
+    c.ruleUUID = self.ruleUUID;
+    c.type = self.type;
+    c.action = self.action;
+    c.pattern = self.pattern;
+    c.hostsIP = self.hostsIP;
+    c.priority = self.priority;
+    c.appScope = self.appScope;
+    c.enabled = self.enabled;
+    c.note = self.note;
+    c.source = self.source;
+    c.subscriptionID = self.subscriptionID;
+    c.subscriptionName = self.subscriptionName;
+    c.updatedAt = self.updatedAt;
+    return c;
+}
+
+- (NSString *)normalizedAppScope {
+    NSString *scope = FLEXingNetTrim(self.appScope ?: @"");
+    if ([scope isEqualToString:@"*"] || [scope isEqualToString:@"all"]) return @"";
+    return scope;
+}
+
+- (BOOL)appliesToBundle:(NSString *)bundleID {
+    NSString *scope = [self normalizedAppScope];
+    if (scope.length == 0) return YES;
+    if (bundleID.length == 0) return NO;
+    return [scope isEqualToString:bundleID];
+}
+
+- (NSString *)dedupeKey {
+    NSString *scope = [self normalizedAppScope].lowercaseString;
+    NSString *pattern = self.pattern ?: @"";
+    switch (self.type) {
+        case FLEXingNetworkRuleTypeURLRegex:
+            break;
+        default:
+            pattern = FLEXingNetNormalizePattern(pattern, self.type);
+            break;
+    }
+    NSString *hostsIP = FLEXingNetTrim(self.hostsIP ?: @"").lowercaseString;
+    return [NSString stringWithFormat:@"%@|%ld|%@|%@", scope ?: @"",
+            (long)self.type, pattern, hostsIP];
+}
+
+- (NSString *)normalizedPattern {
+    return FLEXingNetNormalizePattern(self.pattern ?: @"", self.type);
+}
+
+- (NSString *)validationError {
+    NSString *pattern = FLEXingNetTrim(self.pattern ?: @"");
+    if (pattern.length == 0) return @"匹配内容不能为空";
+    switch (self.type) {
+        case FLEXingNetworkRuleTypeDomain:
+        case FLEXingNetworkRuleTypeHosts:
+        case FLEXingNetworkRuleTypeDomainSuffix: {
+            NSString *p = FLEXingNetNormalizePattern(pattern, self.type);
+            if (!FLEXingNetLooksLikeHostname(p)) return @"域名格式不合法（不能包含协议、路径、空格或端口）";
+            return nil;
+        }
+        case FLEXingNetworkRuleTypeKeyword:
+            return nil;
+        case FLEXingNetworkRuleTypeIPCIDR: {
+            NSString *p = FLEXingNetNormalizePattern(pattern, self.type);
+            NSArray<NSString *> *seg = [p componentsSeparatedByString:@"/"];
+            NSString *base = FLEXingNetTrim(seg.firstObject);
+            if (!FLEXingNetIsIPAddress(base)) return @"IP 地址格式不合法";
+            if (seg.count > 2) return @"CIDR 格式应为 IP/前缀长度";
+            if (seg.count == 2) {
+                NSString *prefixText = FLEXingNetTrim(seg[1]);
+                if (prefixText.length == 0) return @"CIDR 前缀长度不能为空";
+                for (NSUInteger i = 0; i < prefixText.length; i++) {
+                    unichar c = [prefixText characterAtIndex:i];
+                    if (c < '0' || c > '9') return @"CIDR 前缀长度必须为数字";
+                }
+                NSInteger value = prefixText.integerValue;
+                if (FLEXingNetIsIPv4(base) && (value < 0 || value > 32)) return @"IPv4 前缀长度应为 0~32";
+                if (FLEXingNetIsIPv6(base) && (value < 0 || value > 128)) return @"IPv6 前缀长度应为 0~128";
+            }
+            return nil;
+        }
+        case FLEXingNetworkRuleTypeURLRegex: {
+            NSError *err = nil;
+            NSRegularExpression *regex = [NSRegularExpression
+                regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:&err];
+            if (!regex) return @"正则表达式无效";
+            return nil;
+        }
+    }
+    return nil;
+}
+
+- (NSDictionary *)toDictionary {
+    NSString *type = FLEXingNetworkRuleTypeIdentifier(self.type);
+    NSString *action = FLEXingNetworkRuleActionIdentifier(self.action);
+    return @{
+        @"uuid": self.ruleUUID ?: @"",
+        @"type": type ?: @"domain",
+        @"action": action ?: @"block",
+        @"pattern": self.pattern ?: @"",
+        @"hostsIP": self.hostsIP ?: @"",
+        @"priority": @(self.priority),
+        @"appScope": [self normalizedAppScope],
+        @"enabled": @(self.enabled),
+        @"note": self.note ?: @"",
+        @"source": self.source ?: @"local",
+        @"subscriptionID": self.subscriptionID ?: @"",
+        @"subscriptionName": self.subscriptionName ?: @"",
+        @"updatedAt": @(self.updatedAt),
+    };
+}
+
+- (NSDictionary *)compactDictionary {
+    return [self toDictionary];
+}
+
++ (instancetype)fromDictionary:(NSDictionary *)dict {
+    if (![dict isKindOfClass:NSDictionary.class]) return nil;
+    FLEXingNetworkRule *rule = [[FLEXingNetworkRule alloc] init];
+    NSString *pattern = @"";
+    id rawPattern = dict[@"pattern"];
+    if ([rawPattern isKindOfClass:NSString.class]) pattern = rawPattern;
+    else if ([rawPattern isKindOfClass:NSNumber.class]) pattern = [rawPattern description];
+
+    FLEXingNetworkRuleType type = FLEXingNetworkRuleTypeDomain;
+    id rawType = dict[@"type"];
+    if ([rawType isKindOfClass:NSNumber.class]) {
+        NSInteger v = [rawType integerValue];
+        if (v >= 0 && v <= FLEXingNetworkRuleTypeHosts) type = (FLEXingNetworkRuleType)v;
+    } else if ([rawType isKindOfClass:NSString.class]) {
+        if (!FLEXingNetworkRuleTypeFromIdentifier(rawType, &type)) {
+            NSString *lower = FLEXingNetTrim(rawType).lowercaseString;
+            if ([lower isEqualToString:@"domain-suffix"]) type = FLEXingNetworkRuleTypeDomainSuffix;
+            else if ([lower isEqualToString:@"domain-keyword"]) type = FLEXingNetworkRuleTypeKeyword;
+            else type = FLEXingNetworkRuleTypeDomain;
+        }
+    }
+    // 允许 "*." 前缀的域名自动归类为后缀规则
+    if (type == FLEXingNetworkRuleTypeDomain && [FLEXingNetTrim(pattern) hasPrefix:@"*."]) {
+        type = FLEXingNetworkRuleTypeDomainSuffix;
+    }
+    rule.type = type;
+    rule.pattern = FLEXingNetTrim(pattern);
+
+    FLEXingNetworkRuleAction action = FLEXingNetworkRuleActionBlock;
+    id rawAction = dict[@"action"];
+    if ([rawAction isKindOfClass:NSNumber.class]) {
+        action = [rawAction integerValue] == FLEXingNetworkRuleActionAllow
+            ? FLEXingNetworkRuleActionAllow : FLEXingNetworkRuleActionBlock;
+    } else if ([rawAction isKindOfClass:NSString.class]) {
+        NSString *a = FLEXingNetTrim(rawAction).lowercaseString;
+        if ([a isEqualToString:@"allow"] || [a isEqualToString:@"direct"] || [a isEqualToString:@"proxy"]) {
+            action = FLEXingNetworkRuleActionAllow;
+        }
+    }
+    rule.action = action;
+
+    id uuid = dict[@"uuid"] ?: dict[@"ruleUUID"];
+    if ([uuid isKindOfClass:NSString.class] && ((NSString *)uuid).length > 0) {
+        rule.ruleUUID = uuid;
+    }
+    id hostsIP = dict[@"hostsIP"] ?: dict[@"ip"];
+    if ([hostsIP isKindOfClass:NSString.class]) {
+        NSString *h = FLEXingNetTrim(hostsIP).lowercaseString;
+        rule.hostsIP = h.length > 0 ? h : nil;
+    }
+    id priority = dict[@"priority"];
+    rule.priority = [priority respondsToSelector:@selector(integerValue)] ? [priority integerValue] : 100;
+    id scope = dict[@"appScope"] ?: dict[@"scope"];
+    rule.appScope = [scope isKindOfClass:NSString.class] ? FLEXingNetTrim(scope) : @"";
+    if ([rule.appScope isEqualToString:@"*"]) rule.appScope = @"";
+    id enabled = dict[@"enabled"];
+    rule.enabled = [enabled respondsToSelector:@selector(boolValue)] ? [enabled boolValue] : YES;
+    id note = dict[@"note"];
+    rule.note = [note isKindOfClass:NSString.class] ? note : nil;
+    id sid = dict[@"subscriptionID"];
+    id sname = dict[@"subscriptionName"];
+    rule.subscriptionID = [sid isKindOfClass:NSString.class] && ((NSString *)sid).length ? sid : nil;
+    rule.subscriptionName = [sname isKindOfClass:NSString.class] && ((NSString *)sname).length ? sname : nil;
+    id source = dict[@"source"];
+    if ([source isKindOfClass:NSString.class] && ((NSString *)source).length > 0) {
+        rule.source = source;
+    } else {
+        rule.source = rule.subscriptionID.length > 0 ? @"subscription" : @"local";
+    }
+    id updatedAt = dict[@"updatedAt"];
+    rule.updatedAt = [updatedAt respondsToSelector:@selector(doubleValue)]
+        ? [updatedAt doubleValue] : [[NSDate date] timeIntervalSince1970];
+    return rule;
+}
+
+- (NSString *)detailSummary {
+    NSString *scope = [self normalizedAppScope];
+    return [NSString stringWithFormat:@"%@ · %@ · 优先级 %ld · 范围 %@",
+            FLEXingNetworkRuleTypeDisplayName(self.type),
+            FLEXingNetworkRuleActionDisplayName(self.action),
+            (long)self.priority,
+            scope.length > 0 ? scope : @"全部 App"];
+}
+
+@end
+
+#pragma mark - FLEXingNetworkMatcher
+
+@interface FLEXingNetworkCompiledRegex : NSObject
+@property (nonatomic, strong) FLEXingNetworkRule *rule;
+@property (nonatomic, strong) NSRegularExpression *regex;
+@end
+@implementation FLEXingNetworkCompiledRegex
+@end
+
+@interface FLEXingNetworkMatcher () {
+    NSArray<FLEXingNetworkRule *> *_sortedRules;
+    NSDictionary<NSString *, NSArray<FLEXingNetworkRule *> *> *_exactMap;
+    NSDictionary<NSString *, NSArray<FLEXingNetworkRule *> *> *_suffixMap;
+    NSArray<FLEXingNetworkRule *> *_keywordRules;
+    NSArray<FLEXingNetworkRule *> *_ipRules;
+    NSArray<FLEXingNetworkCompiledRegex *> *_regexRules;
+    NSMapTable<FLEXingNetworkRule *, NSNumber *> *_rankTable;
+    NSUInteger _ruleCount;
+    BOOL _hasBlockRules;
+}
+@end
+
+static NSInteger FLEXingNetworkTypeSpecificity(FLEXingNetworkRuleType type) {
+    switch (type) {
+        case FLEXingNetworkRuleTypeDomain: return 0;
+        case FLEXingNetworkRuleTypeHosts: return 1;
+        case FLEXingNetworkRuleTypeURLRegex: return 2;
+        case FLEXingNetworkRuleTypeDomainSuffix: return 3;
+        case FLEXingNetworkRuleTypeKeyword: return 4;
+        case FLEXingNetworkRuleTypeIPCIDR: return 5;
+    }
+    return 6;
+}
+
+@implementation FLEXingNetworkMatcher
+
+- (instancetype)initWithRules:(NSArray<FLEXingNetworkRule *> *)rules {
+    self = [super init];
+    if (!self) return nil;
+
+    NSMutableArray<FLEXingNetworkRule *> *valid = [NSMutableArray array];
+    for (FLEXingNetworkRule *rule in rules ?: @[]) {
+        if (![rule isKindOfClass:FLEXingNetworkRule.class]) continue;
+        if ([rule validationError] != nil) continue;
+        [valid addObject:rule];
+    }
+    // 稳定排序：优先级高者先；同优先级 Allow 先于 Block；同动作按类型精确度。
+    NSArray<FLEXingNetworkRule *> *original = [valid copy];
+    NSMapTable<FLEXingNetworkRule *, NSNumber *> *originalIndex =
+        [NSMapTable strongToStrongObjectsMapTable];
+    [original enumerateObjectsUsingBlock:^(FLEXingNetworkRule *rule, NSUInteger idx, BOOL *stop) {
+        [originalIndex setObject:@(idx) forKey:rule];
+    }];
+    _sortedRules = [original sortedArrayUsingComparator:^NSComparisonResult(FLEXingNetworkRule *a, FLEXingNetworkRule *b) {
+        if (a.priority != b.priority) return a.priority > b.priority ? NSOrderedAscending : NSOrderedDescending;
+        if (a.action != b.action) {
+            return a.action == FLEXingNetworkRuleActionAllow ? NSOrderedAscending : NSOrderedDescending;
+        }
+        NSInteger sa = FLEXingNetworkTypeSpecificity(a.type);
+        NSInteger sb = FLEXingNetworkTypeSpecificity(b.type);
+        if (sa != sb) return sa < sb ? NSOrderedAscending : NSOrderedDescending;
+        NSUInteger ia = [[originalIndex objectForKey:a] unsignedIntegerValue];
+        NSUInteger ib = [[originalIndex objectForKey:b] unsignedIntegerValue];
+        if (ia == ib) return NSOrderedSame;
+        return ia < ib ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    _ruleCount = _sortedRules.count;
+
+    _rankTable = [NSMapTable strongToStrongObjectsMapTable];
+    NSMutableDictionary<NSString *, NSMutableArray<FLEXingNetworkRule *> *> *exact =
+        [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableArray<FLEXingNetworkRule *> *> *suffix =
+        [NSMutableDictionary dictionary];
+    NSMutableArray<FLEXingNetworkRule *> *keywords = [NSMutableArray array];
+    NSMutableArray<FLEXingNetworkRule *> *ipRules = [NSMutableArray array];
+    NSMutableArray<FLEXingNetworkCompiledRegex *> *regexRules = [NSMutableArray array];
+    BOOL hasBlock = NO;
+
+    [_sortedRules enumerateObjectsUsingBlock:^(FLEXingNetworkRule *rule, NSUInteger idx, BOOL *stop) {
+        [_rankTable setObject:@(idx) forKey:rule];
+        if (!rule.enabled) return;
+        if (rule.action == FLEXingNetworkRuleActionBlock) hasBlock = YES;
+        NSString *pattern = [rule normalizedPattern];
+        switch (rule.type) {
+            case FLEXingNetworkRuleTypeDomain:
+            case FLEXingNetworkRuleTypeHosts: {
+                NSMutableArray *list = exact[pattern];
+                if (!list) { list = [NSMutableArray array]; exact[pattern] = list; }
+                [list addObject:rule];
+                break;
+            }
+            case FLEXingNetworkRuleTypeDomainSuffix: {
+                NSMutableArray *list = suffix[pattern];
+                if (!list) { list = [NSMutableArray array]; suffix[pattern] = list; }
+                [list addObject:rule];
+                break;
+            }
+            case FLEXingNetworkRuleTypeKeyword:
+                [keywords addObject:rule];
+                break;
+            case FLEXingNetworkRuleTypeIPCIDR:
+                [ipRules addObject:rule];
+                break;
+            case FLEXingNetworkRuleTypeURLRegex: {
+                NSError *err = nil;
+                NSRegularExpression *regex = [NSRegularExpression
+                    regularExpressionWithPattern:pattern
+                                         options:NSRegularExpressionCaseInsensitive
+                                           error:&err];
+                if (regex) {
+                    FLEXingNetworkCompiledRegex *c = [FLEXingNetworkCompiledRegex new];
+                    c.rule = rule;
+                    c.regex = regex;
+                    [regexRules addObject:c];
+                }
+                break;
+            }
+        }
+    }];
+
+    NSMutableDictionary *exactCopy = [NSMutableDictionary dictionaryWithCapacity:exact.count];
+    for (NSString *key in exact) exactCopy[key] = [exact[key] copy];
+    NSMutableDictionary *suffixCopy = [NSMutableDictionary dictionaryWithCapacity:suffix.count];
+    for (NSString *key in suffix) suffixCopy[key] = [suffix[key] copy];
+    _exactMap = [exactCopy copy];
+    _suffixMap = [suffixCopy copy];
+    _keywordRules = [keywords copy];
+    _ipRules = [ipRules copy];
+    _regexRules = [regexRules copy];
+    _hasBlockRules = hasBlock;
+    return self;
+}
+
+- (FLEXingNetworkMatchResult *)matchHost:(NSString *)host
+                               URLString:(NSString *)urlString
+                              resolvedIP:(NSString *)resolvedIP
+                        includeURLRules:(BOOL)includeURLRules
+                                bundleID:(NSString *)bundleID {
+    FLEXingNetworkMatchResult *result = [FLEXingNetworkMatchResult new];
+    NSString *normalizedHost = FLEXingNetworkNormalizeHost(host);
+    NSString *url = [urlString isKindOfClass:NSString.class] ? urlString.lowercaseString : @"";
+    if (normalizedHost.length == 0 && url.length == 0) return result;
+    if (normalizedHost.length == 0) {
+        // 从 URL 里退一步取主机名（调用方只传 URLString 的情况）
+        NSURL *parsed = urlString.length > 0 ? [NSURL URLWithString:urlString] : nil;
+        normalizedHost = FLEXingNetworkNormalizeHost(parsed.host);
+        if (normalizedHost.length == 0) {
+            normalizedHost = FLEXingNetworkNormalizeHost(urlString);
+        }
+    }
+
+    __block NSUInteger bestRank = NSNotFound;
+    __block FLEXingNetworkRule *bestRule = nil;
+
+    void (^consider)(FLEXingNetworkRule *) = ^(FLEXingNetworkRule *rule) {
+        if (!rule || !rule.enabled) return;
+        if (![rule appliesToBundle:bundleID]) return;
+        NSNumber *rankNumber = [self->_rankTable objectForKey:rule];
+        NSUInteger rank = rankNumber ? rankNumber.unsignedIntegerValue : NSNotFound;
+        if (rank < bestRank) {
+            bestRank = rank;
+            bestRule = rule;
+        }
+    };
+
+    // 1. 精确域名 / Hosts
+    if (normalizedHost.length > 0) {
+        for (FLEXingNetworkRule *rule in self->_exactMap[normalizedHost] ?: @[]) consider(rule);
+        // 2. 域名后缀：逐级去掉最左标签查表
+        NSString *cursor = normalizedHost;
+        while (cursor.length > 0) {
+            for (FLEXingNetworkRule *rule in self->_suffixMap[cursor] ?: @[]) consider(rule);
+            NSRange dot = [cursor rangeOfString:@"."];
+            if (dot.location == NSNotFound) break;
+            cursor = [cursor substringFromIndex:dot.location + 1];
+        }
+        // 3. 关键词
+        for (FLEXingNetworkRule *rule in self->_keywordRules) {
+            NSString *kw = [rule normalizedPattern];
+            if (kw.length == 0) continue;
+            if ([normalizedHost containsString:kw] || (includeURLRules && url.length > 0 && [url containsString:kw])) {
+                consider(rule);
+            }
+        }
+    } else if (includeURLRules && url.length > 0) {
+        for (FLEXingNetworkRule *rule in self->_keywordRules) {
+            NSString *kw = [rule normalizedPattern];
+            if (kw.length > 0 && [url containsString:kw]) consider(rule);
+        }
+    }
+
+    // 4. IP / CIDR
+    if (self->_ipRules.count > 0) {
+        NSString *ipCandidate = nil;
+        NSString *resolved = FLEXingNetTrim(resolvedIP ?: @"");
+        if (resolved.length > 0 && FLEXingNetIsIPAddress(resolved)) ipCandidate = resolved;
+        else if (normalizedHost.length > 0 && FLEXingNetIsIPAddress(normalizedHost)) ipCandidate = normalizedHost;
+        if (ipCandidate.length > 0) {
+            for (FLEXingNetworkRule *rule in self->_ipRules) {
+                if (FLEXingNetIPMatchesCIDR(ipCandidate, [rule normalizedPattern])) consider(rule);
+            }
+        }
+    }
+
+    // 5. URL 正则（仅 URL 加载层 / WebView）
+    if (includeURLRules && urlString.length > 0 && self->_regexRules.count > 0) {
+        NSRange full = NSMakeRange(0, urlString.length);
+        for (FLEXingNetworkCompiledRegex *c in self->_regexRules) {
+            if ([c.regex firstMatchInString:urlString options:0 range:full] != nil) consider(c.rule);
+        }
+    }
+
+    if (bestRule) {
+        result.matched = YES;
+        result.action = bestRule.action;
+        result.rule = bestRule;
+    }
+    return result;
+}
+
+@end
+
+#pragma mark - 文本解析
+
+static BOOL FLEXingNetPolicyKnown(NSString *policy, FLEXingNetworkRuleAction *outAction) {
+    NSString *p = FLEXingNetTrim(policy).lowercaseString;
+    if (p.length == 0) return NO;
+    if ([p isEqualToString:@"allow"] || [p isEqualToString:@"direct"] || [p isEqualToString:@"proxy"] ||
+        [p isEqualToString:@"allow-200"] || [p isEqualToString:@"bypass"]) {
+        if (outAction) *outAction = FLEXingNetworkRuleActionAllow;
+        return YES;
+    }
+    if ([p isEqualToString:@"reject"] || [p isEqualToString:@"block"] || [p isEqualToString:@"reject-img"] ||
+        [p isEqualToString:@"reject-200"] || [p isEqualToString:@"reject-dict"] || [p isEqualToString:@"reject-array"] ||
+        [p isEqualToString:@"reject-drop"] || [p isEqualToString:@"reject-no-drop"] || [p isEqualToString:@"reject-tinygif"] ||
+        [p hasPrefix:@"reject-"] || [p hasPrefix:@"block"]) {
+        if (outAction) *outAction = FLEXingNetworkRuleActionBlock;
+        return YES;
+    }
+    return NO;
+}
+
+static NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromQXLine(NSString *line) {
+    NSMutableArray<FLEXingNetworkRule *> *out = [NSMutableArray array];
+    NSString *trimmed = FLEXingNetTrim(line);
+    if (trimmed.length == 0) return out;
+    if ([trimmed hasPrefix:@"#"] || [trimmed hasPrefix:@"//"] || [trimmed hasPrefix:@";"] ||
+        [trimmed hasPrefix:@"["]) return out;
+
+    // ① hosts 格式：0.0.0.0 a.com b.com
+    NSArray<NSString *> *tokens = [trimmed componentsSeparatedByCharactersInSet:
+        [NSCharacterSet whitespaceCharacterSet]];
+    NSMutableArray<NSString *> *cleanTokens = [NSMutableArray array];
+    for (NSString *t in tokens) {
+        if (t.length > 0) [cleanTokens addObject:t];
+    }
+    if (cleanTokens.count >= 2 && FLEXingNetIsIPAddress(cleanTokens[0])) {
+        NSString *ip = cleanTokens[0];
+        FLEXingNetworkRuleAction action = FLEXingNetIsNullRouteIP(ip)
+            ? FLEXingNetworkRuleActionBlock : FLEXingNetworkRuleActionAllow;
+        for (NSUInteger i = 1; i < cleanTokens.count; i++) {
+            NSString *host = cleanTokens[i];
+            if ([host hasPrefix:@"#"]) break;
+            if ([host isEqualToString:@"localhost"] || [host isEqualToString:@"localhost.localdomain"] ||
+                [host isEqualToString:@"broadcasthost"] || [host isEqualToString:@"ip6-localhost"] ||
+                [host isEqualToString:@"ip6-loopback"]) continue;
+            NSString *normalized = FLEXingNetworkNormalizeHost(host);
+            if (normalized.length == 0) continue;
+            FLEXingNetworkRule *rule = [FLEXingNetworkRule ruleWithType:FLEXingNetworkRuleTypeHosts
+                                                                 action:action pattern:normalized];
+            rule.hostsIP = ip.lowercaseString;
+            rule.source = @"local";
+            [out addObject:rule];
+        }
+        return out;
+    }
+
+    // ② Quantumult X / Surge 规则：TYPE,value,policy[,options]
+    if ([trimmed rangeOfString:@","].location == NSNotFound) return out;
+
+    // 从末尾识别策略（URL-REGEX 的正则里可能含逗号，不能直接 componentsSeparatedByString）
+    NSString *body = trimmed;
+    FLEXingNetworkRuleAction action = FLEXingNetworkRuleActionBlock;
+    BOOL policyFound = NO;
+    NSRange lastComma = [trimmed rangeOfString:@"," options:NSBackwardsSearch];
+    if (lastComma.location != NSNotFound) {
+        NSString *tail = FLEXingNetTrim([trimmed substringFromIndex:lastComma.location + 1]);
+        FLEXingNetworkRuleAction parsed;
+        if (FLEXingNetPolicyKnown(tail, &parsed)) {
+            action = parsed;
+            policyFound = YES;
+            body = FLEXingNetTrim([trimmed substringToIndex:lastComma.location]);
+        }
+    }
+
+    NSRange firstComma = [body rangeOfString:@","];
+    if (firstComma.location == NSNotFound) return out;
+    NSString *typeToken = FLEXingNetTrim([body substringToIndex:firstComma.location]).uppercaseString;
+    NSString *rest = FLEXingNetTrim([body substringFromIndex:firstComma.location + 1]);
+    if (rest.length == 0) return out;
+
+    FLEXingNetworkRuleType type;
+    NSString *pattern = rest;
+    NSString *hostsIP = nil;
+
+    if ([typeToken isEqualToString:@"DOMAIN"]) {
+        type = FLEXingNetworkRuleTypeDomain;
+    } else if ([typeToken isEqualToString:@"DOMAIN-SUFFIX"] || [typeToken isEqualToString:@"HOST-SUFFIX"]) {
+        type = FLEXingNetworkRuleTypeDomainSuffix;
+    } else if ([typeToken isEqualToString:@"DOMAIN-KEYWORD"]) {
+        type = FLEXingNetworkRuleTypeKeyword;
+    } else if ([typeToken isEqualToString:@"IP-CIDR"] || [typeToken isEqualToString:@"IP-CIDR6"] ||
+               [typeToken isEqualToString:@"IP6-CIDR"]) {
+        type = FLEXingNetworkRuleTypeIPCIDR;
+    } else if ([typeToken isEqualToString:@"URL-REGEX"]) {
+        type = FLEXingNetworkRuleTypeURLRegex;
+    } else if ([typeToken isEqualToString:@"HOST"] || [typeToken isEqualToString:@"HOSTS"]) {
+        NSArray<NSString *> *hostParts = [rest componentsSeparatedByString:@","];
+        NSString *first = FLEXingNetTrim(hostParts.firstObject);
+        NSString *second = hostParts.count > 1 ? FLEXingNetTrim(hostParts[1]) : @"";
+        if (second.length > 0 && FLEXingNetIsIPAddress(second)) {
+            type = FLEXingNetworkRuleTypeHosts;
+            pattern = first;
+            hostsIP = second.lowercaseString;
+            action = FLEXingNetIsNullRouteIP(second)
+                ? FLEXingNetworkRuleActionBlock : FLEXingNetworkRuleActionAllow;
+            policyFound = YES;
+        } else {
+            type = FLEXingNetworkRuleTypeDomain;
+            pattern = first;
+        }
+    } else {
+        return out;
+    }
+
+    if (type != FLEXingNetworkRuleTypeURLRegex && type != FLEXingNetworkRuleTypeIPCIDR) {
+        // 非正则类型若 rest 里还有逗号（策略 / 选项），取第一段为 pattern
+        NSArray<NSString *> *parts = [rest componentsSeparatedByString:@","];
+        if (type != FLEXingNetworkRuleTypeHosts) pattern = FLEXingNetTrim(parts.firstObject);
+        if (!policyFound && parts.count > 1) {
+            FLEXingNetworkRuleAction parsed;
+            NSString *candidate = FLEXingNetTrim(parts[1]);
+            if (FLEXingNetPolicyKnown(candidate, &parsed)) {
+                action = parsed;
+                policyFound = YES;
+            }
+        }
+        // 第三段可能是 no-resolve 等选项；忽略
+    } else if (type == FLEXingNetworkRuleTypeURLRegex) {
+        // URL-REGEX 的 rest 已经去掉尾部策略；去首尾空白即可
+        pattern = rest;
+    } else {
+        // IP-CIDR：去掉 no-resolve 等选项
+        NSArray<NSString *> *parts = [rest componentsSeparatedByString:@","];
+        pattern = FLEXingNetTrim(parts.firstObject);
+        if (!policyFound && parts.count > 1) {
+            FLEXingNetworkRuleAction parsed;
+            if (FLEXingNetPolicyKnown(FLEXingNetTrim(parts[1]), &parsed)) {
+                action = parsed;
+                policyFound = YES;
+            }
+        }
+    }
+    if (!policyFound) action = FLEXingNetworkRuleActionBlock;
+
+    NSString *normalized = type == FLEXingNetworkRuleTypeURLRegex
+        ? pattern : FLEXingNetNormalizePattern(pattern, type);
+    if (normalized.length == 0) return out;
+
+    FLEXingNetworkRule *rule = [FLEXingNetworkRule ruleWithType:type action:action pattern:normalized];
+    rule.hostsIP = hostsIP;
+    rule.source = @"local";
+    if ([rule validationError] == nil) [out addObject:rule];
+    return out;
+}
+
+NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromJSONObject(id json) {
+    NSMutableArray<FLEXingNetworkRule *> *rules = [NSMutableArray array];
+    NSArray *rawRules = nil;
+    if ([json isKindOfClass:NSArray.class]) {
+        rawRules = json;
+    } else if ([json isKindOfClass:NSDictionary.class]) {
+        NSDictionary *dict = json;
+        if ([dict[@"networkRules"] isKindOfClass:NSArray.class]) rawRules = dict[@"networkRules"];
+        else if ([dict[@"localRules"] isKindOfClass:NSArray.class]) rawRules = dict[@"localRules"];
+        else if ([dict[@"rules"] isKindOfClass:NSArray.class]) rawRules = dict[@"rules"];
+        else if (dict[@"pattern"] != nil) rawRules = @[dict];
+    }
+    for (id item in rawRules ?: @[]) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *d = item;
+        // 订阅对象里的 rules 不在这里展开（由 Store 解析）
+        if (d[@"pattern"] == nil && d[@"type"] == nil) continue;
+        FLEXingNetworkRule *rule = [FLEXingNetworkRule fromDictionary:d];
+        if (rule && rule.pattern.length > 0) [rules addObject:rule];
+    }
+    return [rules copy];
+}
+
+NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromText(NSString *text, NSString **outError) {
+    NSString *error = nil;
+    NSMutableArray<FLEXingNetworkRule *> *result = [NSMutableArray array];
+    if (![text isKindOfClass:NSString.class] || text.length == 0) {
+        if (outError) *outError = @"内容为空";
+        return @[];
+    }
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:
+                         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed hasPrefix:@"\uFEFF"]) trimmed = [trimmed substringFromIndex:1];
+    if (trimmed.length == 0) {
+        if (outError) *outError = @"内容为空";
+        return @[];
+    }
+
+    unichar first = [trimmed characterAtIndex:0];
+    if (first == '{' || first == '[') {
+        NSData *data = [trimmed dataUsingEncoding:NSUTF8StringEncoding];
+        NSError *jsonError = nil;
+        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError] : nil;
+        if (json) {
+            [result addObjectsFromArray:FLEXingNetworkRulesFromJSONObject(json)];
+            // JSON 里也可能同时带订阅源，把订阅内的规则也计入（用于导入预览）
+            if ([json isKindOfClass:NSDictionary.class] &&
+                [json[@"subscriptions"] isKindOfClass:NSArray.class]) {
+                for (id sub in json[@"subscriptions"]) {
+                    if (![sub isKindOfClass:NSDictionary.class]) continue;
+                    NSArray *subRules = sub[@"rules"];
+                    if ([subRules isKindOfClass:NSArray.class]) {
+                        [result addObjectsFromArray:FLEXingNetworkRulesFromJSONObject(subRules)];
+                    }
+                }
+            }
+            if (result.count == 0 && outError) *outError = @"JSON 中没有可识别的网络规则";
+            return [result copy];
+        }
+        // JSON 解析失败：继续按文本规则解析（可能只是以 [ 开头的无效行）
+    }
+
+    for (NSString *line in [trimmed componentsSeparatedByCharactersInSet:
+                            [NSCharacterSet newlineCharacterSet]]) {
+        [result addObjectsFromArray:FLEXingNetworkRulesFromQXLine(line)];
+    }
+    if (result.count == 0) {
+        error = @"没有识别到有效规则（支持 Quantumult X / Surge 文本、hosts 与 JSON）";
+        if (outError) *outError = error;
+    }
+    return [result copy];
+}
+
+#pragma mark - WKContentRuleList JSON
+
+static NSString *FLEXingNetRegexEscape(NSString *s) {
+    if (s.length == 0) return @"";
+    NSMutableString *out = [NSMutableString stringWithCapacity:s.length + 8];
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (c == '.' || c == '\\' || c == '+' || c == '*' || c == '?' || c == '^' ||
+            c == '$' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' ||
+            c == '}' || c == '|' || c == '/') {
+            [out appendString:@"\\"];
+        }
+        [out appendFormat:@"%C", c];
+    }
+    return out;
+}
+
+NSString * _Nullable FLEXingNetworkContentBlockerJSON(NSArray<FLEXingNetworkRule *> *rules) {
+    NSArray<FLEXingNetworkRule *> *sorted = [rules sortedArrayUsingComparator:^NSComparisonResult(FLEXingNetworkRule *a, FLEXingNetworkRule *b) {
+        if (a.priority != b.priority) return a.priority > b.priority ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    NSMutableArray<NSDictionary *> *blockEntries = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *allowEntries = [NSMutableArray array];
+    const NSUInteger maxBlock = 2000, maxAllow = 500;
+
+    for (FLEXingNetworkRule *rule in sorted) {
+        if (!rule.enabled) continue;
+        if ([rule validationError] != nil) continue;
+        BOOL isBlock = rule.action == FLEXingNetworkRuleActionBlock;
+        NSMutableArray<NSDictionary *> *target = isBlock ? blockEntries : allowEntries;
+        if (target.count >= (isBlock ? maxBlock : maxAllow)) continue;
+
+        NSString *filter = nil;
+        NSString *pattern = [rule normalizedPattern];
+        switch (rule.type) {
+            case FLEXingNetworkRuleTypeDomain:
+            case FLEXingNetworkRuleTypeHosts:
+            case FLEXingNetworkRuleTypeDomainSuffix: {
+                if (pattern.length == 0) continue;
+                NSString *escaped = FLEXingNetRegexEscape(pattern);
+                if (rule.type == FLEXingNetworkRuleTypeDomainSuffix) {
+                    filter = [NSString stringWithFormat:@"^https?://([^/]+\\.)?%@(:[0-9]+)?([/?#]|$)", escaped];
+                } else {
+                    filter = [NSString stringWithFormat:@"^https?://%@(:[0-9]+)?([/?#]|$)", escaped];
+                }
+                break;
+            }
+            case FLEXingNetworkRuleTypeKeyword: {
+                if (pattern.length == 0) continue;
+                filter = FLEXingNetRegexEscape(pattern);
+                break;
+            }
+            case FLEXingNetworkRuleTypeURLRegex: {
+                if (rule.pattern.length == 0) continue;
+                filter = rule.pattern;
+                break;
+            }
+            case FLEXingNetworkRuleTypeIPCIDR:
+                continue;
+        }
+        if (filter.length == 0) continue;
+        NSDictionary *entry = @{
+            @"trigger": @{
+                @"url-filter": filter,
+                @"url-filter-is-case-sensitive": @NO,
+            },
+            @"action": @{
+                @"type": isBlock ? @"block" : @"ignore-previous-rules",
+            },
+        };
+        [target addObject:entry];
+    }
+    NSMutableArray *all = [NSMutableArray arrayWithArray:blockEntries];
+    // 允许规则放在拦截规则之后：ignore-previous-rules 覆盖前面命中的拦截规则
+    NSUInteger reserve = MIN(allowEntries.count, (NSUInteger)500);
+    for (NSUInteger i = 0; i < reserve; i++) [all addObject:allowEntries[i]];
+    if (all.count == 0) return nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:all options:0 error:nil];
+    if (!data) return nil;
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}

@@ -1,0 +1,106 @@
+//
+//  FLEXingNetworkRuleStore.h
+//  FlexPatch — 网络规则 / 订阅源持久化
+//
+//  独立文件：com.roothide.flexpatch.networkrules.json（与方法规则完全分离）
+//  结构：{ version, updatedAt, networkRules: [本地规则], subscriptions: [{..., rules:[...]}] }
+//
+
+#import <Foundation/Foundation.h>
+#import "FLEXingNetworkRuleModel.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// 网络规则 / 订阅发生变化时的 Darwin 通知名（跨进程：管理 App → 注入进程）
+FOUNDATION_EXPORT NSString * const FLEXingNetworkRulesChangedNotification;
+/// 本进程内存储已变更（NSNotificationCenter，管理 App 各页面刷新用）
+FOUNDATION_EXPORT NSString * const FLEXingNetworkRuleStoreDidChangeNotification;
+
+/// 默认订阅刷新间隔：24 小时
+FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
+
+@interface FLEXingNetworkSubscription : NSObject <NSCopying>
+
+@property (nonatomic, copy) NSString *subscriptionID;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, copy) NSString *urlString;
+@property (nonatomic, assign) BOOL enabled;
+/// 秒；默认 24h，允许 6h / 12h / 24h / 72h
+@property (nonatomic, assign) NSTimeInterval updateInterval;
+@property (nonatomic, assign) NSTimeInterval lastUpdatedAt;
+@property (nonatomic, assign) NSTimeInterval nextUpdateAt;
+@property (nonatomic, assign) NSTimeInterval lastAttemptAt;
+/// "idle" / "ok" / "error"
+@property (nonatomic, copy) NSString *lastStatus;
+@property (nonatomic, copy, nullable) NSString *lastError;
+@property (nonatomic, copy) NSArray<FLEXingNetworkRule *> *rules;
+
++ (instancetype)subscriptionWithName:(NSString *)name
+                           urlString:(NSString *)urlString
+                      updateInterval:(NSTimeInterval)updateInterval;
+- (NSUInteger)ruleCount;
+- (NSUInteger)enabledRuleCount;
+- (NSString *)statusDisplayText;
+- (NSDictionary *)toDictionary;
++ (nullable instancetype)fromDictionary:(NSDictionary *)dict;
+
+@end
+
+@interface FLEXingNetworkRuleStore : NSObject
+
++ (instancetype)sharedStore;
++ (NSString *)storePath;
++ (NSArray<NSString *> *)storePathCandidates;
+
+/// 从磁盘重新加载（只更新内存，不发通知）
+- (void)reloadFromDisk;
+
+// ─── 读取 ─────────────────────────────────────────────────────────────────────
+- (NSArray<FLEXingNetworkRule *> *)localRules;
+- (NSArray<FLEXingNetworkSubscription *> *)subscriptions;
+- (nullable FLEXingNetworkSubscription *)subscriptionWithID:(NSString *)subscriptionID;
+/// 本地规则 + 所有订阅的规则（用于展示，带 source / subscriptionName）
+- (NSArray<FLEXingNetworkRule *> *)allDisplayRules;
+- (NSArray<FLEXingNetworkRule *> *)rulesForSubscriptionID:(NSString *)subscriptionID;
+/// 实际生效规则：本地规则 + 已启用订阅的规则。本地同去重键永远覆盖订阅（即使本地已停用）。
+- (NSArray<FLEXingNetworkRule *> *)effectiveRulesForBundle:(nullable NSString *)bundleID;
+- (NSUInteger)enabledLocalRuleCount;
+- (NSUInteger)totalRuleCount;
+
+// ─── 本地规则 CRUD ────────────────────────────────────────────────────────────
+- (BOOL)saveLocalRule:(FLEXingNetworkRule *)rule error:(NSError *__autoreleasing _Nullable *)error;
+- (BOOL)deleteLocalRuleWithUUID:(NSString *)uuid error:(NSError *__autoreleasing _Nullable *)error;
+/// subscriptionID 为 nil 表示本地规则；否则在对应订阅内查找
+- (BOOL)setRuleEnabled:(BOOL)enabled
+                  uuid:(NSString *)uuid
+        subscriptionID:(nullable NSString *)subscriptionID
+                 error:(NSError *__autoreleasing _Nullable *)error;
+/// 合并导入本地规则（按 dedupeKey 去重；已有规则保留 UUID 与启停状态）
+- (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules;
+
+// ─── 订阅 CRUD ────────────────────────────────────────────────────────────────
+- (BOOL)saveSubscription:(FLEXingNetworkSubscription *)subscription
+                   error:(NSError *__autoreleasing _Nullable *)error;
+- (BOOL)deleteSubscriptionWithID:(NSString *)subscriptionID
+                           error:(NSError *__autoreleasing _Nullable *)error;
+- (BOOL)setSubscriptionEnabled:(BOOL)enabled
+                subscriptionID:(NSString *)subscriptionID
+                         error:(NSError *__autoreleasing _Nullable *)error;
+/// 更新完成（成功时按订阅源整体替换规则并保留逐条启停；失败保留旧规则并记录错误/重试时间）
+- (BOOL)finishUpdateForSubscriptionID:(NSString *)subscriptionID
+                                rules:(nullable NSArray<FLEXingNetworkRule *> *)newRules
+                         errorMessage:(nullable NSString *)errorMessage
+                               atDate:(NSDate *)date
+                                error:(NSError *__autoreleasing _Nullable *)error;
+/// 合并导入订阅（按 URL 去重，保留已有订阅的 ID / 启停状态并合并规则）
+- (NSDictionary<NSString *, NSNumber *> *)mergeSubscriptions:(NSArray<FLEXingNetworkSubscription *> *)subscriptions;
+
+// ─── 导入导出 ─────────────────────────────────────────────────────────────────
+/// 统一导出包：{version, updatedAt, networkRules, subscriptions}
+- (NSDictionary<NSString *, id> *)exportBundleDictionary;
+/// 从 JSON 对象里提取订阅源（数组 / {"subscriptions":[...]} / 统一导出包）
++ (NSArray<FLEXingNetworkSubscription *> *)subscriptionsFromJSONObject:(id _Nullable)json;
+
+@end
+
+NS_ASSUME_NONNULL_END

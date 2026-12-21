@@ -10,6 +10,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class UIColor;
+
 NS_ASSUME_NONNULL_BEGIN
 
 // ─── 枚举 ──────────────────────────────────────────────────────────────────
@@ -153,6 +155,8 @@ NSString *FLEXingRuleLayerShortName(FLEXingRuleLayer layer);
 FLEXingRuleValueType FLEXingRuleValueTypeForTypeEncoding(NSString * _Nullable encoding);
 /// 值类型英文短名（列表前缀用）：void / id / BOOL / int / double / NSString / nil。
 NSString *FLEXingRuleValueTypeShortName(FLEXingRuleValueType type);
+/// 值类型对应的色点颜色，与「从 Explorer 选取方法」方法行的返回类型色点配色一致。
+UIColor *FLEXingRuleValueTypeDotColor(FLEXingRuleValueType type);
 /// 该类型的默认字面量：BOOL → YES，整数/小数 → 0，对象 → nil，字符串 → 空串。
 NSString *FLEXingRuleDefaultValueForValueType(FLEXingRuleValueType type);
 /// 可枚举取值（BOOL → YES/NO，Null → nil）；其他类型返回空数组，表示需要文本输入。
@@ -254,11 +258,8 @@ FOUNDATION_EXPORT BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *>
                                                  id _Nullable autoFallbackObject,
                                                  id _Nullable (^ _Nullable argumentAt)(NSUInteger index));
 
-/// 条件模块自检（纯模型层：旧口径等价、比较方式、序列化往返与降级、校验文案）。返回逐项 ✅ / ❌ 文本。
-FOUNDATION_EXPORT NSString *FLEXingRuleConditionSelfTestReport(void);
-
 /// 旧口径求值（P3a 之前唯一的条件实现）。自动主体（Auto）逐字走这里，
-/// 自检也用它做 12 组输入的对照，保证「合成条件」与旧行为一字不差。勿改语义。
+/// 保证「合成条件」与旧行为一字不差。勿改语义。
 /// keyPath 为空 → YES；self 取不到再试第 1 个对象参数；取不到即不命中。
 FOUNDATION_EXPORT BOOL FLEXingEvaluateLegacyCondition(NSString * _Nullable keyPath,
                                                       NSString * _Nullable expected,

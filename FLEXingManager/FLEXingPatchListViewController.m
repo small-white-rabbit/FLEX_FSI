@@ -4,9 +4,12 @@
 //
 
 #import "FLEXingPatchListViewController.h"
+#import "FLEXingDesignSystem.h"
 #import "FLEXingAppsViewController.h"
 #import "FLEXingAppWheelView.h"
 #import "FLEXingAppIconLoader.h"
+#import "FLEXingRuleExporter.h"
+#import "FLEXingNetworkRuleListViewController.h"
 #import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingPathSearch.h"
 #import "../Shared/FLEXingUIStyle.h"
@@ -18,13 +21,21 @@
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Patches/FLEXingRuleEditorController.h"
 #import "../Patches/FLEXingHitStats.h"
-#import "StartupExplorer/FLEXingStartupExplorerController.h"
+#import "../Patches/FLEXingRuleAudit.h"
 
 static NSString * const FLEXingBundleIDKey = @"bundleID";
 static NSString * const FLEXingAppNameKey = @"appName";
 static NSString * const FLEXingRulesKey = @"rules";
 static NSString * const FLEXingCollapsedSectionsKey = @"FLEXingCollapsedRuleSections";
-static NSString * const FLEXingTestBenchQuickControlHiddenKey = @"FLEXingTestBenchQuickControlHidden";
+
+/// 规则是否为 BOOL 值类型：优先用已存的 valueType，旧规则退回按 typeEncoding 推断。
+static BOOL FLEXingRuleIsBooleanValueRule(FLEXingRule *rule) {
+    FLEXingRuleValueType type = rule.valueType;
+    if (type == FLEXingRuleValueTypeVoid && rule.typeEncoding.length > 0) {
+        type = FLEXingRuleValueTypeForTypeEncoding(rule.typeEncoding);
+    }
+    return type == FLEXingRuleValueTypeBoolean;
+}
 
 /// 规则内容指纹：判断「某个 App 的规则有没有变动过」。
 /// 只挑会影响用户判断的字段（是否存在、启停、动作、目标、名称、置顶、精确匹配），
@@ -64,13 +75,21 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 @interface FLEXingRuleSectionHeaderView : UITableViewHeaderFooterView
 @property (nonatomic, strong) UILabel *flexTitleLabel;
 @property (nonatomic, strong) UILabel *flexDetailLabel;
+@property (nonatomic, strong) UISegmentedControl *flexStateControl;
 @property (nonatomic, strong) UIImageView *flexChevronView;
 @property (nonatomic, strong) UIButton *flexMenuButton;
+@property (nonatomic, strong) NSLayoutConstraint *titleToDetailConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *controlToDetailConstraint;
 @property (nonatomic, copy) NSString *bundleID;
+@property (nonatomic, assign) NSInteger flexStateIndex;
+@property (nonatomic, assign) BOOL flexCollapsed;
+/// 三段式 FLEX 状态变化回调：返回是否保存成功，失败时控件回退到原状态。
+@property (nonatomic, copy) BOOL (^onFlexStateChange)(NSString *bundleID, NSInteger state);
 - (void)configureWithTitle:(NSString *)title
                     detail:(NSString *)detail
                  collapsed:(BOOL)collapsed
-              showsChevron:(BOOL)showsChevron;
+              showsChevron:(BOOL)showsChevron
+            flexStateIndex:(NSInteger)flexStateIndex;
 @end
 
 @implementation FLEXingRuleSectionHeaderView
@@ -78,20 +97,33 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 - (instancetype)initWithReuseIdentifier:(NSString *)reuseIdentifier {
     self = [super initWithReuseIdentifier:reuseIdentifier];
     if (self) {
-        self.contentView.backgroundColor = UIColor.systemGroupedBackgroundColor;
+        self.contentView.backgroundColor = FLEXingDSColorBackground();
 
         _flexTitleLabel = [[UILabel alloc] init];
         _flexTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _flexTitleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        _flexTitleLabel.font = FLEXingDSFontSectionTitle();
         _flexTitleLabel.textColor = UIColor.secondaryLabelColor;
         _flexTitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
 
+        _flexStateControl = [[UISegmentedControl alloc] initWithItems:@[@"关闭", @"开启", @"自动打开"]];
+        _flexStateControl.translatesAutoresizingMaskIntoConstraints = NO;
+        _flexStateControl.hidden = YES;
+        _flexStateControl.accessibilityLabel = @"FLEX 状态";
+        _flexStateControl.apportionsSegmentWidthsByContent = YES;
+        UIFont *segmentFont = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        [_flexStateControl setTitleTextAttributes:@{NSFontAttributeName: segmentFont}
+                                         forState:UIControlStateNormal];
+        [_flexStateControl addTarget:self
+                              action:@selector(flexStateControlChanged:)
+                    forControlEvents:UIControlEventValueChanged];
+
         _flexDetailLabel = [[UILabel alloc] init];
         _flexDetailLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _flexDetailLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+        _flexDetailLabel.font = FLEXingDSFontFootnote();
         _flexDetailLabel.textColor = UIColor.tertiaryLabelColor;
         _flexDetailLabel.textAlignment = NSTextAlignmentRight;
-        [_flexDetailLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+        // 小屏下允许详情略收缩，避免和左侧三段控件互相顶开。
+        [_flexDetailLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh
                                                          forAxis:UILayoutConstraintAxisHorizontal];
 
         _flexChevronView = [[UIImageView alloc] init];
@@ -101,21 +133,35 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 
         _flexMenuButton = [UIButton buttonWithType:UIButtonTypeSystem];
         _flexMenuButton.translatesAutoresizingMaskIntoConstraints = NO;
-        _flexMenuButton.showsMenuAsPrimaryAction = YES;
         _flexMenuButton.tintColor = UIColor.tertiaryLabelColor;
-        [_flexMenuButton setImage:[UIImage systemImageNamed:@"ellipsis"] forState:UIControlStateNormal];
+        _flexMenuButton.showsMenuAsPrimaryAction = YES;
+        UIImageSymbolConfiguration *menuIconConfig =
+            [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold];
+        [_flexMenuButton setImage:[UIImage systemImageNamed:@"ellipsis" withConfiguration:menuIconConfig]
+                         forState:UIControlStateNormal];
         _flexMenuButton.accessibilityLabel = @"应用操作";
 
         [self.contentView addSubview:_flexTitleLabel];
+        [self.contentView addSubview:_flexStateControl];
         [self.contentView addSubview:_flexDetailLabel];
         [self.contentView addSubview:_flexChevronView];
         [self.contentView addSubview:_flexMenuButton];
+
+        _titleToDetailConstraint =
+            [_flexDetailLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_flexTitleLabel.trailingAnchor constant:8];
+        _controlToDetailConstraint =
+            [_flexDetailLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_flexStateControl.trailingAnchor constant:6];
 
         [NSLayoutConstraint activateConstraints:@[
             [_flexTitleLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
             [_flexTitleLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
 
-            [_flexDetailLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_flexTitleLabel.trailingAnchor constant:8],
+            [_flexStateControl.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
+            [_flexStateControl.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+            [_flexStateControl.widthAnchor constraintEqualToConstant:152],
+            [_flexStateControl.heightAnchor constraintEqualToConstant:28],
+
+            _titleToDetailConstraint,
             [_flexDetailLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
 
             [_flexChevronView.leadingAnchor constraintEqualToAnchor:_flexDetailLabel.trailingAnchor constant:6],
@@ -136,13 +182,15 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 - (void)prepareForReuse {
     [super prepareForReuse];
     self.bundleID = nil;
+    self.onFlexStateChange = nil;
     self.flexMenuButton.menu = nil;
 }
 
 - (void)configureWithTitle:(NSString *)title
                     detail:(NSString *)detail
                  collapsed:(BOOL)collapsed
-              showsChevron:(BOOL)showsChevron {
+              showsChevron:(BOOL)showsChevron
+            flexStateIndex:(NSInteger)flexStateIndex {
     self.flexTitleLabel.text = title;
     self.flexDetailLabel.text = detail;
     self.flexChevronView.hidden = !showsChevron;
@@ -150,6 +198,48 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
     self.flexChevronView.image = [UIImage systemImageNamed:(collapsed ? @"chevron.right" : @"chevron.down")];
     // 收起后整行变淡，方便快速扫视哪些应用已收纳
     self.flexTitleLabel.textColor = collapsed ? UIColor.tertiaryLabelColor : UIColor.secondaryLabelColor;
+
+    // 有应用分组时用三段式 FLEX 状态替换左侧应用名；空态/跨 App 提示仍显示标题文字。
+    BOOL showsFlexState = showsChevron && flexStateIndex >= 0;
+    self.flexTitleLabel.hidden = showsFlexState;
+    self.flexStateControl.hidden = !showsFlexState;
+    self.titleToDetailConstraint.active = !showsFlexState;
+    self.controlToDetailConstraint.active = showsFlexState;
+    if (showsFlexState) {
+        self.flexStateIndex = MIN(flexStateIndex, 2);
+        self.flexCollapsed = collapsed;
+        self.flexStateControl.selectedSegmentIndex = self.flexStateIndex;
+        [self applyFlexStateAppearance:self.flexStateIndex collapsed:collapsed];
+    }
+}
+
+/// 与 App 详情页三段式开关一致的配色：关闭=中性白，开启=绿，自动打开=蓝。
+- (void)applyFlexStateAppearance:(NSInteger)index collapsed:(BOOL)collapsed {
+    UIColor *accent = index == 2 ? UIColor.systemBlueColor
+                    : (index == 1 ? UIColor.systemGreenColor : UIColor.secondaryLabelColor);
+    self.flexStateControl.selectedSegmentTintColor =
+        index == 0 ? UIColor.systemBackgroundColor : accent;
+    [self.flexStateControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: index == 0 ? UIColor.secondaryLabelColor : UIColor.whiteColor,
+        NSFontAttributeName: [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium],
+    } forState:UIControlStateSelected];
+    [self.flexStateControl setTitleTextAttributes:@{
+        NSForegroundColorAttributeName: collapsed ? UIColor.tertiaryLabelColor : UIColor.secondaryLabelColor,
+        NSFontAttributeName: [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium],
+    } forState:UIControlStateNormal];
+    self.flexStateControl.alpha = collapsed ? 0.65 : 1.0;
+}
+
+- (void)flexStateControlChanged:(UISegmentedControl *)sender {
+    NSInteger previous = self.flexStateIndex;
+    NSInteger state = sender.selectedSegmentIndex;
+    BOOL ok = YES;
+    if (self.onFlexStateChange && self.bundleID.length > 0) {
+        ok = self.onFlexStateChange(self.bundleID, state);
+    }
+    self.flexStateIndex = ok ? state : previous;
+    self.flexStateControl.selectedSegmentIndex = self.flexStateIndex;
+    [self applyFlexStateAppearance:self.flexStateIndex collapsed:self.flexCollapsed];
 }
 @end
 
@@ -157,8 +247,6 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
     UITableViewDragDelegate, UITableViewDropDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic, strong) UISearchController *searchController;
-/// 测试台左上角「FSL」入口：把当前选中的 App 作为启动广告探索默认目标。
-@property (nonatomic, strong) UIBarButtonItem *fslBarButton;
 @property (nonatomic, copy) NSString *query;
 @property (nonatomic, copy) NSArray<FLEXingRule *> *allRules;
 @property (nonatomic, copy) NSArray<NSDictionary *> *sections;
@@ -166,6 +254,8 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 /// 存在的意义：本页搜索严格限定当前选中 App，导入 AI 规则后若停在别的 App，
 /// 用户会以为「规则没导入成功」。这里把其它 App 的命中亮出来并可一键切换。
 @property (nonatomic, copy) NSArray<NSDictionary *> *crossAppHits;
+/// 搜索关键词命中的应用（来自滚轮里有规则的 App），以独立分组显示在规则列表上方，点选可切换。
+@property (nonatomic, copy) NSArray<NSDictionary *> *appSearchHits;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *appNames;
 /// bundleID → 已安装应用信息（图标路径、真实名称）。
 @property (nonatomic, copy) NSDictionary<NSString *, FLEXingAppInfo *> *appInfoByBundle;
@@ -196,15 +286,6 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 /// 合并通知触发的重算：一次导入 / 批量启停会连发多条 Darwin 通知，
 /// 每条都全量扫描一遍 App 容器很浪费，这里压成一次。
 @property (nonatomic, assign) BOOL reloadPending;
-/// 滚轮下方的 FLEX 快速控制条（可收起）。
-@property (nonatomic, strong) UIView *flexQuickBar;
-@property (nonatomic, strong) NSLayoutConstraint *flexQuickBarHeightConstraint;
-@property (nonatomic, strong) UIImageView *flexQuickIconView;
-@property (nonatomic, strong) UILabel *flexQuickStatusLabel;
-@property (nonatomic, strong) UISwitch *flexQuickSwitch;
-@property (nonatomic, strong) UIButton *flexDiscloseButton;
-@property (nonatomic, strong) UIButton *flexCompactButton;
-@property (nonatomic, assign) BOOL flexQuickControlHidden;
 /// 规则显示倒序：YES 时非置顶规则按添加倒序排列（最新加的排最前）。
 /// 入口在分组头「…」菜单的「倒序」项（带勾选态），选择自动记忆，下次沿用。
 @property (nonatomic, assign) BOOL sortDescending;
@@ -247,13 +328,17 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 @property (nonatomic, assign) NSTimeInterval lastHitStatsLoadTime;
 @property (nonatomic, assign) BOOL importingContainerRules;
 @property (nonatomic, assign) NSTimeInterval lastContainerImportTime;
+// 测试台模式切换：方法规则 / 网络规则（独立网络规则列表覆盖显示，不改动原数据源）
+@property (nonatomic, strong) UISegmentedControl *ruleModeControl;
+@property (nonatomic, strong) FLEXingNetworkRuleListViewController *networkListController;
+@property (nonatomic, strong) UIView *networkOverlayView;
+@property (nonatomic, copy) NSArray<UIBarButtonItem *> *methodRightBarItems;
+@property (nonatomic, assign) BOOL networkRuleMode;
 
 - (void)setupHeaderView;
 - (void)toggleSortDescending;
-- (void)setupFlexQuickControlInHeader:(UIView *)container;
-- (void)updateFlexQuickControl;
-- (void)flexQuickSwitchChanged:(UISwitch *)sender;
-- (void)toggleFlexQuickControlHidden;
+- (NSInteger)flexStateIndexForBundleID:(NSString *)bundleID;
+- (BOOL)saveFlexState:(NSInteger)state forBundleID:(NSString *)bundleID;
 - (void)rebuildWheel;
 - (void)wheelDidSelectIndex:(NSInteger)index;
 - (void)reloadRulesFromStorePreservingScroll:(BOOL)preserveScroll;
@@ -280,20 +365,38 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 /// 列表里属于 uuids 的规则是否都已处于目标状态（用于校验兜底）。
 - (BOOL)_allTargetRowsMatchEnabled:(BOOL)enabled uuids:(NSArray<NSString *> *)uuids;
 - (void)beginRuleBisectionForBundleID:(NSString *)bundleID;
+- (void)startFreshRuleBisectionForBundleID:(NSString *)bundleID;
+- (void)resumeSavedRuleBisectionForBundleID:(NSString *)bundleID;
 - (void)showNextRuleBisectionRound;
+- (void)presentRuleBisectionStartPrompt;
+- (void)presentRuleBisectionRoundPrompt;
 - (void)ruleBisectionAnswerEffectRemains:(BOOL)effectRemains;
 - (void)finishRuleBisection;
 - (void)cancelRuleBisection;
 - (void)switchRuleBisectionToManual;
 - (void)presentRuleBisectionAlertAfterPersist:(UIAlertController *)alert;
 - (void)clearRuleBisectionState;
+- (void)_resetRuleBisectionMemory;
 - (BOOL)ruleBisectionCandidatesAreValid;
+- (NSString *)_ruleBisectionMenuTitleForBundleID:(NSString *)bundleID;
+- (NSString *)_ruleBisectSessionKeyForBundleID:(NSString *)bundleID;
+- (NSDictionary *)_savedRuleBisectionForBundleID:(NSString *)bundleID;
+- (NSDictionary *)_ruleBisectionStateDictionaryWithPhase:(NSString *)phase;
+- (void)_persistRuleBisectionStateWithPhase:(NSString *)phase;
+- (void)_removeSavedRuleBisectionForBundleID:(NSString *)bundleID;
+- (NSUInteger)_enabledNonPinnedRuleCountForBundleID:(NSString *)bundleID;
+- (void)presentResumePromptForBundleID:(NSString *)bundleID saved:(NSDictionary *)saved;
 - (void)_configureRuleCell:(FLEXingRuleDisplayCell *)cell
                      rule:(FLEXingRule *)rule
                   editing:(BOOL)editing;
 - (void)restoreScrollOffset:(CGPoint)offset;
 /// 切到指定 App 但保留当前关键词：用于「搜索命中在其它 App」时的跳转。
 - (void)switchToBundleKeepingQuery:(NSString *)bundleID;
+- (void)switchToBundleFromAppSearch:(NSString *)bundleID;
+- (NSArray<NSDictionary *> *)_appSearchHitsForQuery:(NSString *)query;
+- (BOOL)_hasAppSearchSection;
+- (NSInteger)_ruleSectionIndexForTableSection:(NSInteger)tableSection;
+- (NSDictionary *)_ruleGroupForTableSection:(NSInteger)tableSection;
 - (UIImage *)wheelIconForBundle:(NSString *)bundleID displayName:(NSString *)name;
 - (BOOL)hasActiveFilter;
 
@@ -301,6 +404,10 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 
 // 规则显示倒序偏好（测试台分组头「…」菜单）
 static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListSortDescending";
+// 半自动定位进度记忆：按 bundleID 存入 Manager 自己的 NSUserDefaults，跨重启/转手动后仍可继续。
+static NSString * const kFLEXingRuleBisectSessionKeyPrefix = @"FLEXingRuleBisectSession_";
+static NSString * const kFLEXingBisectPhaseRunning = @"running";
+static NSString * const kFLEXingBisectPhaseManual = @"manual";
 
 @implementation FLEXingPatchListViewController
 
@@ -308,7 +415,7 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
     [super viewDidLoad];
 
     self.title = @"测试台";
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.view.backgroundColor = FLEXingDSColorBackground();
     self.iconCache = [NSMutableDictionary dictionary];
     self.placeholderIconCache = [NSMutableDictionary dictionary];
     self.loadingIconBundleIDs = [NSMutableSet set];
@@ -384,12 +491,22 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
         self.selectBarButton,
     ];
 
-    // 左上角 FSL：进入启动广告探索，默认目标就是当前滚轮选中的 App。
-    self.fslBarButton = [[UIBarButtonItem alloc]
-        initWithTitle:@"FSL" style:UIBarButtonItemStylePlain
-               target:self action:@selector(openStartupExplorerTapped)];
-    self.fslBarButton.accessibilityLabel = @"启动广告探索";
-    self.navigationItem.leftBarButtonItem = self.fslBarButton;
+    // 方法规则 / 网络规则切换（网络规则为独立存储与独立规则列表）
+    self.ruleModeControl = [[UISegmentedControl alloc] initWithItems:@[@"方法规则", @"网络规则"]];
+    self.ruleModeControl.selectedSegmentIndex = 0;
+    [self.ruleModeControl sizeToFit];
+    [self.ruleModeControl addTarget:self action:@selector(ruleModeChanged:)
+                  forControlEvents:UIControlEventValueChanged];
+    self.navigationItem.titleView = self.ruleModeControl;
+
+    self.networkListController = [[FLEXingNetworkRuleListViewController alloc] initWithSubscriptionFilterID:nil];
+    [self addChildViewController:self.networkListController];
+    self.networkOverlayView = self.networkListController.view;
+    self.networkOverlayView.frame = self.view.bounds;
+    self.networkOverlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.networkOverlayView.hidden = YES;
+    [self.view addSubview:self.networkOverlayView];
+    [self.networkListController didMoveToParentViewController:self];
 
     self.refreshControl = [[UIRefreshControl alloc] init];
     [self.refreshControl addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
@@ -420,6 +537,56 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
     [self requestReload];
 }
 
+- (void)ruleModeChanged:(UISegmentedControl *)sender {
+    [self setNetworkRuleMode:(sender.selectedSegmentIndex == 1)];
+}
+
+/// 首页「网络规则测试」入口调用。
+- (void)selectNetworkRuleMode {
+    [self loadViewIfNeeded];
+    if (self.ruleModeControl.selectedSegmentIndex != 1) self.ruleModeControl.selectedSegmentIndex = 1;
+    [self setNetworkRuleMode:YES];
+}
+
+- (void)setNetworkRuleMode:(BOOL)network {
+    if (self.networkRuleMode == network) return;
+    if (self.ruleModeControl.selectedSegmentIndex != (network ? 1 : 0)) {
+        self.ruleModeControl.selectedSegmentIndex = network ? 1 : 0;
+    }
+    self.networkRuleMode = network;
+    if (network) {
+        if (self.tableView.isEditing) [self exitSelectMode];
+        self.methodRightBarItems = self.navigationItem.rightBarButtonItems ?: @[];
+        self.navigationItem.searchController = nil;
+        if (self.searchController.active) self.searchController.active = NO;
+        self.searchController.searchBar.text = @"";
+        self.query = @"";
+        [self.view endEditing:YES];
+        self.sectionReorderGesture.enabled = NO;
+        self.networkOverlayView.frame = self.view.bounds;
+        self.networkOverlayView.hidden = NO;
+        [self.view bringSubviewToFront:self.networkOverlayView];
+        [self.networkListController reloadFromStore];
+        UIBarButtonItem *testItem = [[UIBarButtonItem alloc]
+            initWithTitle:@"测试" style:UIBarButtonItemStylePlain
+                   target:self.networkListController action:@selector(presentMatchTest)];
+        UIBarButtonItem *addItem = [[UIBarButtonItem alloc]
+            initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                 target:self.networkListController action:@selector(presentAddRule)];
+        self.navigationItem.rightBarButtonItems = @[addItem, testItem];
+    } else {
+        self.networkOverlayView.hidden = YES;
+        self.sectionReorderGesture.enabled = YES;
+        self.navigationItem.searchController = self.searchController;
+        self.navigationItem.rightBarButtonItems = self.methodRightBarItems ?: @[
+            [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                                          target:self action:@selector(addTapped)],
+            self.selectBarButton,
+        ];
+        [self reloadRulesFromStorePreservingScroll:YES];
+    }
+}
+
 /// 通知驱动的重算入口：多次通知在 0.15 秒内合并成一次，避免批量启停规则时
 /// 反复全量导入容器规则（每次都要枚举已安装 App 并读取各自沙盒）。
 - (void)requestReload {
@@ -431,6 +598,10 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf.reloadPending = NO;
+        if (strongSelf.networkRuleMode) {
+            [strongSelf.networkListController reloadFromStore];
+            return;
+        }
         [strongSelf reloadRules];
     });
 }
@@ -481,7 +652,7 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
                                                       target:self action:@selector(addTapped)],
         self.selectBarButton,
     ];
-    self.navigationItem.leftBarButtonItem = self.fslBarButton;
+    self.navigationItem.leftBarButtonItem = nil;
     [self.navigationController setToolbarHidden:YES animated:YES];
 }
 
@@ -533,9 +704,10 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
 
     NSMutableArray<FLEXingRule *> *toDelete = [NSMutableArray array];
     for (NSIndexPath *ip in selected) {
-        if (ip.section >= (NSInteger)self.sections.count) continue;
-        NSArray<FLEXingRule *> *rules = self.sections[(NSUInteger)ip.section][FLEXingRulesKey];
-        if (ip.row < (NSInteger)rules.count) {
+        NSDictionary *group = [self _ruleGroupForTableSection:ip.section];
+        if (!group) continue;
+        NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
+        if (ip.row >= 0 && ip.row < (NSInteger)rules.count) {
             FLEXingRule *rule = rules[(NSUInteger)ip.row];
             if (rule) [toDelete addObject:rule];
         }
@@ -563,9 +735,10 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
     // 收集选中规则
     NSMutableArray<FLEXingRule *> *targets = [NSMutableArray array];
     for (NSIndexPath *ip in selected) {
-        if (ip.section >= (NSInteger)self.sections.count) continue;
-        NSArray<FLEXingRule *> *rules = self.sections[(NSUInteger)ip.section][FLEXingRulesKey];
-        if (ip.row < (NSInteger)rules.count) {
+        NSDictionary *group = [self _ruleGroupForTableSection:ip.section];
+        if (!group) continue;
+        NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
+        if (ip.row >= 0 && ip.row < (NSInteger)rules.count) {
             FLEXingRule *rule = rules[(NSUInteger)ip.row];
             if (rule) [targets addObject:rule];
         }
@@ -575,7 +748,7 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
     // 与单条编辑保持一致的选项列表（同 FLEXingRuleDetailController._pickAction）
     // 每项：@[ action_number, display_title, required_layer ]
     // required_layer: 0=L1, 1=L2, 2=L3
-    NSArray<NSArray *> *options = @[
+    NSMutableArray<NSArray *> *options = [NSMutableArray arrayWithArray:@[
         @[@(FLEXingRuleActionHidden),              @"隐藏元素（保留占位）",        @(FLEXingRuleLayerL2)],
         @[@(FLEXingRuleActionAlphaZero),           @"透明并禁用交互",              @(FLEXingRuleLayerL2)],
         @[@(FLEXingRuleActionDisableInteraction),  @"禁用元素交互",               @(FLEXingRuleLayerL2)],
@@ -584,11 +757,35 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
         @[@(FLEXingRuleActionReturnValue),         @"覆盖返回值（L1）",           @(FLEXingRuleLayerL1)],
         @[@(FLEXingRuleActionSetArgument),         @"修改参数（L1）",             @(FLEXingRuleLayerL1)],
         @[@(FLEXingRuleActionCallOrigThenOverride),@"调用后覆盖（L1）",           @(FLEXingRuleLayerL1)],
-    ];
+    ]];
+
+    // 选中的规则里有 BOOL 值类型时，提供批量改成 NO / YES 的快捷动作。
+    NSUInteger boolEligible = 0;
+    for (FLEXingRule *rule in targets) {
+        if (rule.layer == FLEXingRuleLayerL1 && FLEXingRuleIsBooleanValueRule(rule)) {
+            boolEligible++;
+        }
+    }
+    if (boolEligible > 0) {
+        NSUInteger insertIndex = options.count;
+        for (NSUInteger i = 0; i < options.count; i++) {
+            if ([options[i][0] integerValue] == FLEXingRuleActionReturnValue) {
+                insertIndex = i + 1;
+                break;
+            }
+        }
+        NSArray<NSArray *> *boolOptions = @[
+            @[@(FLEXingRuleActionReturnValue), @"覆盖返回值为 NO（BOOL）",  @(FLEXingRuleLayerL1), @"NO"],
+            @[@(FLEXingRuleActionReturnValue), @"覆盖返回值为 YES（BOOL）", @(FLEXingRuleLayerL1), @"YES"],
+        ];
+        [options insertObjects:boolOptions
+                     atIndexes:[NSIndexSet indexSetWithIndexesInRange:
+                                NSMakeRange(insertIndex, boolOptions.count)]];
+    }
 
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:[NSString stringWithFormat:@"批量设置动作（%lu 条）", (unsigned long)targets.count]
-                         message:@"不兼容当前规则 layer 的动作将自动跳过"
+                         message:@"不兼容当前规则 layer / 值类型的动作将自动跳过"
                   preferredStyle:UIAlertControllerStyleActionSheet];
 
     __weak typeof(self) weakSelf = self;
@@ -596,11 +793,14 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
         FLEXingRuleAction newAction = (FLEXingRuleAction)[option[0] integerValue];
         NSString *title = option[1];
         FLEXingRuleLayer requiredLayer = (FLEXingRuleLayer)[option[2] integerValue];
+        NSString *boolLiteral = option.count > 3 ? option[3] : nil;
 
         // 预计算本动作能覆盖几条规则，把数字加到标题里供参考
         NSUInteger eligible = 0;
         for (FLEXingRule *rule in targets) {
-            if (rule.layer == requiredLayer) eligible++;
+            if (rule.layer != requiredLayer) continue;
+            if (boolLiteral.length > 0 && !FLEXingRuleIsBooleanValueRule(rule)) continue;
+            eligible++;
         }
         NSString *fullTitle = eligible == targets.count
             ? title
@@ -610,7 +810,13 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
                                                  style:UIAlertActionStyleDefault
                                                handler:^(UIAlertAction *a) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
-            [strongSelf applyAction:newAction requiredLayer:requiredLayer toRules:targets];
+            if (boolLiteral.length > 0) {
+                [strongSelf applyBoolReturnValue:boolLiteral
+                                   requiredLayer:requiredLayer
+                                         toRules:targets];
+            } else {
+                [strongSelf applyAction:newAction requiredLayer:requiredLayer toRules:targets];
+            }
         }]];
     }
 
@@ -661,6 +867,51 @@ static NSString * const kFLEXingPatchListSortDescendingKey = @"FLEXingPatchListS
     [self presentViewController:result animated:YES completion:nil];
 }
 
+/// 批量把 BOOL 规则改成「覆盖返回值 = NO / YES」。
+- (void)applyBoolReturnValue:(NSString *)literal
+               requiredLayer:(FLEXingRuleLayer)requiredLayer
+                     toRules:(NSArray<FLEXingRule *> *)rules {
+    NSUInteger applied = 0, skipped = 0;
+    FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
+    NSMutableArray<FLEXingRule *> *changed = [NSMutableArray array];
+    for (FLEXingRule *rule in rules) {
+        FLEXingRule *current = [store localRuleWithUUID:rule.ruleUUID];
+        if (!current) continue;
+        if (current.layer != requiredLayer || !FLEXingRuleIsBooleanValueRule(current)) {
+            skipped++;
+            continue;
+        }
+        current.action = FLEXingRuleActionReturnValue;
+        current.valueType = FLEXingRuleValueTypeBoolean;
+        current.value = literal;
+        [changed addObject:current];
+        applied++;
+    }
+
+    NSError *error = nil;
+    if (changed.count > 0) {
+        [store saveLocalRulesMerged:changed error:&error];
+    }
+    [self exitSelectMode];
+    [self reloadRules];
+
+    NSMutableString *msg = [NSMutableString stringWithFormat:
+        @"已将 %lu 条 BOOL 规则设为「覆盖返回值 = %@」。", (unsigned long)applied, literal];
+    if (skipped > 0) {
+        [msg appendFormat:@"\n\n跳过 %lu 条（非 L1 方法规则或不是 BOOL 值类型）。", (unsigned long)skipped];
+    }
+    if (error) {
+        [msg appendFormat:@"\n\n保存失败：%@", error.localizedDescription];
+    }
+
+    UIAlertController *result = [UIAlertController
+        alertControllerWithTitle:@"批量修改完成"
+                         message:msg
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [result addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:result animated:YES completion:nil];
+}
+
 // 与 FLEX 入口一致：两指拖选自动进入多选；多选中也支持沿左侧勾选框单指滑选。
 // 单指在其余区域只负责滚动，不再与自定义手势同时识别。
 - (BOOL)tableView:(UITableView *)tableView
@@ -682,7 +933,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 
-/// 顶部固定为「概况 + App 图标滚轮 + 可收起的 FLEX 快速控制条」。
+/// 顶部固定为「概况 + App 图标滚轮」；FLEX 三段式状态放在下方应用分组头里。
 /// 滚轮只列出有规则的 App，下方列表跟随当前选中的 App。
 - (void)setupHeaderView {
     UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 220)];
@@ -719,9 +970,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [self.appWheel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
         [self.appWheel.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
         [self.appWheel.heightAnchor constraintEqualToConstant:100],
+        [self.appWheel.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-8],
     ]];
 
-    [self setupFlexQuickControlInHeader:container];
     self.tableView.tableHeaderView = container;
 }
 
@@ -734,147 +985,25 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // rebuildSections 会重载分组头，菜单下次打开自然带上新的勾选态。
 }
 
-/// 当前 App 的 FLEX 开关：展开态显示状态文字 + UISwitch，收起态只留一个紧凑入口。
-/// 与 App 详情页共用 FLEXingEnabled / AutoShow 配置，保存后详情页下次出现会重读。
-- (void)setupFlexQuickControlInHeader:(UIView *)container {
-    self.flexQuickBar = [[UIView alloc] init];
-    self.flexQuickBar.translatesAutoresizingMaskIntoConstraints = NO;
-    self.flexQuickBar.backgroundColor = UIColor.clearColor;
-    [container addSubview:self.flexQuickBar];
-
-    self.flexQuickBarHeightConstraint = [self.flexQuickBar.heightAnchor constraintEqualToConstant:44.0];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.flexQuickBar.topAnchor constraintEqualToAnchor:self.appWheel.bottomAnchor constant:4],
-        [self.flexQuickBar.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-        [self.flexQuickBar.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-        [self.flexQuickBar.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-8],
-        self.flexQuickBarHeightConstraint,
-    ]];
-
-    self.flexQuickIconView = [[UIImageView alloc] init];
-    self.flexQuickIconView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.flexQuickIconView.image = [UIImage systemImageNamed:@"hammer"];
-    self.flexQuickIconView.tintColor = UIColor.secondaryLabelColor;
-    self.flexQuickIconView.contentMode = UIViewContentModeScaleAspectFit;
-    [self.flexQuickBar addSubview:self.flexQuickIconView];
-
-    self.flexQuickStatusLabel = [[UILabel alloc] init];
-    self.flexQuickStatusLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.flexQuickStatusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    self.flexQuickStatusLabel.textColor = UIColor.secondaryLabelColor;
-    [self.flexQuickBar addSubview:self.flexQuickStatusLabel];
-
-    self.flexQuickSwitch = [[UISwitch alloc] init];
-    self.flexQuickSwitch.translatesAutoresizingMaskIntoConstraints = NO;
-    self.flexQuickSwitch.accessibilityLabel = @"FLEX 启用状态";
-    [self.flexQuickSwitch addTarget:self action:@selector(flexQuickSwitchChanged:)
-                   forControlEvents:UIControlEventValueChanged];
-    [self.flexQuickBar addSubview:self.flexQuickSwitch];
-
-    self.flexDiscloseButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.flexDiscloseButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.flexDiscloseButton.tintColor = UIColor.tertiaryLabelColor;
-    [self.flexDiscloseButton setImage:[UIImage systemImageNamed:@"chevron.up"] forState:UIControlStateNormal];
-    [self.flexDiscloseButton addTarget:self action:@selector(toggleFlexQuickControlHidden)
-                      forControlEvents:UIControlEventTouchUpInside];
-    self.flexDiscloseButton.accessibilityLabel = @"收起 FLEX 快速开关";
-    [self.flexQuickBar addSubview:self.flexDiscloseButton];
-
-    self.flexCompactButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.flexCompactButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.flexCompactButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    self.flexCompactButton.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    self.flexCompactButton.tintColor = UIColor.secondaryLabelColor;
-    [self.flexCompactButton addTarget:self action:@selector(toggleFlexQuickControlHidden)
-                     forControlEvents:UIControlEventTouchUpInside];
-    [self.flexQuickBar addSubview:self.flexCompactButton];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [self.flexQuickIconView.leadingAnchor constraintEqualToAnchor:self.flexQuickBar.leadingAnchor constant:16],
-        [self.flexQuickIconView.centerYAnchor constraintEqualToAnchor:self.flexQuickBar.centerYAnchor],
-        [self.flexQuickIconView.widthAnchor constraintEqualToConstant:22],
-        [self.flexQuickIconView.heightAnchor constraintEqualToConstant:22],
-
-        [self.flexQuickStatusLabel.leadingAnchor constraintEqualToAnchor:self.flexQuickIconView.trailingAnchor constant:8],
-        [self.flexQuickStatusLabel.centerYAnchor constraintEqualToAnchor:self.flexQuickBar.centerYAnchor],
-        [self.flexQuickStatusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.flexQuickSwitch.leadingAnchor constant:-8],
-
-        [self.flexQuickSwitch.trailingAnchor constraintEqualToAnchor:self.flexDiscloseButton.leadingAnchor constant:-4],
-        [self.flexQuickSwitch.centerYAnchor constraintEqualToAnchor:self.flexQuickBar.centerYAnchor],
-
-        [self.flexDiscloseButton.trailingAnchor constraintEqualToAnchor:self.flexQuickBar.trailingAnchor constant:-12],
-        [self.flexDiscloseButton.centerYAnchor constraintEqualToAnchor:self.flexQuickBar.centerYAnchor],
-        [self.flexDiscloseButton.widthAnchor constraintEqualToConstant:28],
-        [self.flexDiscloseButton.heightAnchor constraintEqualToConstant:28],
-
-        [self.flexCompactButton.leadingAnchor constraintEqualToAnchor:self.flexQuickBar.leadingAnchor constant:16],
-        [self.flexCompactButton.trailingAnchor constraintEqualToAnchor:self.flexQuickBar.trailingAnchor constant:-12],
-        [self.flexCompactButton.topAnchor constraintEqualToAnchor:self.flexQuickBar.topAnchor],
-        [self.flexCompactButton.bottomAnchor constraintEqualToAnchor:self.flexQuickBar.bottomAnchor],
-    ]];
+/// 当前 App 的三段式 FLEX 状态：0=关闭，1=开启，2=开启并自动打开。
+- (NSInteger)flexStateIndexForBundleID:(NSString *)bundleID {
+    if (bundleID.length == 0 || !FLEXingIsBundleEnabled(bundleID)) return 0;
+    return FLEXingShouldAutoShowBundle(bundleID) ? 2 : 1;
 }
 
-- (void)updateFlexQuickControl {
-    NSString *bundleID = self.selectedBundleID ?: @"";
-    BOOL enabled = bundleID.length > 0 && FLEXingIsBundleEnabled(bundleID);
-    BOOL autoShow = enabled && FLEXingShouldAutoShowBundle(bundleID);
-    NSString *status = !enabled ? @"FLEX 已关闭" : (autoShow ? @"FLEX · 自动打开" : @"FLEX 已开启");
-    UIColor *color = !enabled ? UIColor.secondaryLabelColor : (autoShow ? UIColor.systemBlueColor : UIColor.systemGreenColor);
-
-    self.flexQuickStatusLabel.text = status;
-    self.flexQuickStatusLabel.textColor = color;
-    self.flexQuickIconView.tintColor = color;
-    self.flexQuickSwitch.on = enabled;
-    [self.flexCompactButton setTitle:[NSString stringWithFormat:@"%@  ›", status]
-                            forState:UIControlStateNormal];
-    self.flexCompactButton.tintColor = color;
-
-    self.flexQuickControlHidden = [[NSUserDefaults standardUserDefaults]
-        boolForKey:FLEXingTestBenchQuickControlHiddenKey];
-    self.flexQuickIconView.hidden = self.flexQuickControlHidden;
-    self.flexQuickStatusLabel.hidden = self.flexQuickControlHidden;
-    self.flexQuickSwitch.hidden = self.flexQuickControlHidden;
-    self.flexDiscloseButton.hidden = self.flexQuickControlHidden;
-    self.flexCompactButton.hidden = !self.flexQuickControlHidden;
-    self.flexQuickBarHeightConstraint.constant = self.flexQuickControlHidden ? 32.0 : 44.0;
-}
-
-- (void)flexQuickSwitchChanged:(UISwitch *)sender {
-    NSString *bundleID = self.selectedBundleID ?: @"";
-    if (bundleID.length == 0) return;
-
-    // 只切换 Enabled，保留 AutoShow 与备注：关闭后再次开启会恢复原来的自动打开偏好。
-    BOOL autoShow = FLEXingShouldAutoShowBundle(bundleID);
+/// 与首页 App 详情页共用同一份 FLEXingEnabled / AutoShow 配置：保存后详情页下次出现会重读。
+- (BOOL)saveFlexState:(NSInteger)state forBundleID:(NSString *)bundleID {
+    if (bundleID.length == 0) return NO;
+    BOOL enabled = state >= 1;
+    BOOL autoShow = state >= 2;
     NSString *adjustments = FLEXingAdjustmentsForBundle(bundleID);
-    BOOL saved = FLEXingSaveSettingsForBundle(bundleID, sender.isOn, autoShow, adjustments);
+    BOOL saved = FLEXingSaveSettingsForBundle(bundleID, enabled, autoShow, adjustments);
     if (!saved) {
-        sender.on = !sender.isOn;
-        [self showAlertWithTitle:@"保存失败" message:@"无法写入 FLEX 配置，请稍后重试。"];
-        return;
+        [self showAlert:@"保存失败" message:@"无法写入 FLEX 配置，请稍后重试。"];
+        return NO;
     }
-    [self updateFlexQuickControl];
-}
-
-- (void)toggleFlexQuickControlHidden {
-    self.flexQuickControlHidden = !self.flexQuickControlHidden;
-    [[NSUserDefaults standardUserDefaults] setBool:self.flexQuickControlHidden
-                                            forKey:FLEXingTestBenchQuickControlHiddenKey];
-    [self updateFlexQuickControl];
-    // tableHeaderView 的高度需要重新拟合，viewDidLayoutSubviews 会接管。
-    [self.view setNeedsLayout];
-    [self.view layoutIfNeeded];
-}
-
-/// 左上角 FSL：进入启动广告探索，默认 Bundle ID 取当前滚轮选中的 App。
-- (void)openStartupExplorerTapped {
-    NSString *bundleID = self.selectedBundleID;
-    if (bundleID.length == 0) {
-        [self showAlert:@"无法探索" message:@"当前没有选中任何 App。"];
-        return;
-    }
-    FLEXingStartupExplorerController *explorer = [FLEXingStartupExplorerController new];
-    explorer.initialBundleID = bundleID;
-    [self.navigationController pushViewController:explorer animated:YES];
+    [self _refreshVisibleRuleSectionHeaders];
+    return YES;
 }
 
 /// 点击当前已选中图标：直接打开目标 App，不改动它的 FLEX / 规则开关状态。
@@ -925,7 +1054,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
                                                   forKey:FLEXingCollapsedSectionsKey];
     }
     [self rebuildSections];
-    [self updateFlexQuickControl];
 }
 
 /// 切到指定 App 但**不清空关键词**：用于「当前 App 无命中、其它 App 有命中」时
@@ -950,7 +1078,92 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
     [self.appWheel selectItemAtIndex:index animated:YES];
     [self rebuildSections];
-    [self updateFlexQuickControl];
+}
+
+/// 搜索栏点选命中的应用：切到该 App 的规则页并清空关键词，回到该 App 的完整规则列表。
+- (void)switchToBundleFromAppSearch:(NSString *)bundleID {
+    if (bundleID.length == 0) return;
+    NSInteger index = NSNotFound;
+    for (NSUInteger i = 0; i < self.wheelItems.count; i++) {
+        if ([self.wheelItems[i].bundleIdentifier isEqualToString:bundleID]) {
+            index = (NSInteger)i;
+            break;
+        }
+    }
+    if (index == NSNotFound) return;
+
+    BOOL sameBundle = [self.selectedBundleID isEqualToString:bundleID];
+    self.selectedBundleID = bundleID;
+    if ([self.collapsedBundleIDs containsObject:bundleID]) {
+        [self.collapsedBundleIDs removeObject:bundleID];
+        [[NSUserDefaults standardUserDefaults] setObject:self.collapsedBundleIDs.allObjects
+                                                  forKey:FLEXingCollapsedSectionsKey];
+    }
+    self.query = @"";
+    self.searchController.searchBar.text = @"";
+    if (self.searchController.active) self.searchController.active = NO;
+    if (!sameBundle) [self.appWheel selectItemAtIndex:index animated:YES];
+    [self rebuildSections];
+
+    // 清空搜索后应用命中分组消失，回到顶部直接展示该 App 的规则列表。
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        CGFloat top = -strongSelf.tableView.adjustedContentInset.top;
+        [strongSelf.tableView setContentOffset:CGPointMake(0, top) animated:YES];
+    });
+}
+
+- (NSArray<NSDictionary *> *)_appSearchHitsForQuery:(NSString *)query {
+    NSString *trimmed = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) return @[];
+    NSArray<NSString *> *parts = [trimmed componentsSeparatedByCharactersInSet:
+                                  [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSMutableArray<NSString *> *needles = [NSMutableArray array];
+    for (NSString *part in parts) {
+        if (part.length > 0) [needles addObject:part];
+    }
+    if (needles.count == 0) return @[];
+
+    NSMutableArray<NSDictionary *> *hits = [NSMutableArray array];
+    for (FLEXingAppWheelItem *item in self.wheelItems) {
+        NSString *bundleID = item.bundleIdentifier ?: @"";
+        if (bundleID.length == 0) continue;
+        NSString *name = item.displayName.length > 0 ? item.displayName : [self displayNameForBundle:bundleID];
+        NSString *haystack = [NSString stringWithFormat:@"%@ %@", name, bundleID];
+        BOOL matches = YES;
+        for (NSString *needle in needles) {
+            if ([haystack rangeOfString:needle
+                                options:(NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch)].location == NSNotFound) {
+                matches = NO;
+                break;
+            }
+        }
+        if (!matches) continue;
+        NSUInteger ruleCount = [[FLEXingRuleStore sharedStore] displayRulesForBundle:bundleID].count;
+        [hits addObject:@{
+            FLEXingBundleIDKey: bundleID,
+            FLEXingAppNameKey: name,
+            @"ruleCount": @(ruleCount),
+        }];
+    }
+    return [hits copy];
+}
+
+- (BOOL)_hasAppSearchSection {
+    return self.appSearchHits.count > 0;
+}
+
+- (NSInteger)_ruleSectionIndexForTableSection:(NSInteger)tableSection {
+    if (![self _hasAppSearchSection]) return tableSection;
+    return tableSection == 0 ? NSNotFound : tableSection - 1;
+}
+
+- (NSDictionary *)_ruleGroupForTableSection:(NSInteger)tableSection {
+    NSInteger ruleSection = [self _ruleSectionIndexForTableSection:tableSection];
+    if (ruleSection == NSNotFound || ruleSection < 0 || ruleSection >= (NSInteger)self.sections.count) return nil;
+    return self.sections[(NSUInteger)ruleSection];
 }
 
 /// 滚轮只包含「有规则的 App」，顺序按规则首次出现的顺序；
@@ -1021,7 +1234,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
     [self.appWheel setItems:items];
     [self.appWheel selectItemAtIndex:index animated:NO];
-    [self updateFlexQuickControl];
 }
 
 /// 滚轮用的圆角图标：先立即返回占位图，真实图标后台加载，完成后只刷新可见 cell。
@@ -1064,6 +1276,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    if (self.networkRuleMode) {
+        [self.networkListController reloadFromStore];
+        return;
+    }
     // 从规则详情返回：尽量只刷新可见行；确实要重建时也保持滚动位置。
     [self reloadRulesFromStorePreservingScroll:YES];
     [self scheduleContainerImportIfNeeded];
@@ -1071,6 +1287,12 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    if (self.networkOverlayView && !CGRectEqualToRect(self.networkOverlayView.frame, self.view.bounds)) {
+        self.networkOverlayView.frame = self.view.bounds;
+    }
+    if (self.networkRuleMode && !self.networkOverlayView.hidden) {
+        [self.view bringSubviewToFront:self.networkOverlayView];
+    }
     // tableHeaderView 不跟随 Auto Layout 自动更新高度，需要手动 reassign。
     // 这样无论字号/动态字体怎么变，header 都不会被裁切。
     UIView *header = self.tableView.tableHeaderView;
@@ -1132,6 +1354,12 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (void)reloadRulesFromStorePreservingScroll:(BOOL)preserveScroll {
+    // 网络规则模式下隐藏的方法规则表不需要重载，避免表格重排把覆盖层压到旧 cell 下面。
+    if (self.networkRuleMode) {
+        [self.networkListController reloadFromStore];
+        [self.view bringSubviewToFront:self.networkOverlayView];
+        return;
+    }
     FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
     NSArray<FLEXingRule *> *newRules = [store allLocalRules] ?: @[];
 
@@ -1156,8 +1384,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [self applyInstallStatusesFromStats];
 
     if (canSkipReload) {
-        // 只刷新可见行的命中 / 状态文本，滚动位置完全不动。
+        // 只刷新可见行的命中 / 状态文本与分组头 FLEX 状态，滚动位置完全不动。
         [self reloadVisibleRuleRows];
+        [self _refreshVisibleRuleSectionHeaders];
     } else {
         CGPoint savedOffset = self.tableView.contentOffset;
         // 必须在 rebuildWheel 之前判定：自动切换要改 selectedBundleID，
@@ -1192,9 +1421,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 从头再来，并可能闪一下底色。
     for (UITableViewCell *cell in self.tableView.visibleCells) {
         NSIndexPath *ip = [self.tableView indexPathForCell:cell];
-        if (ip.section < 0 || ip.section >= (NSInteger)self.sections.count) continue;
         if (![cell isKindOfClass:FLEXingRuleDisplayCell.class]) continue;
-        NSArray<FLEXingRule *> *rules = self.sections[(NSUInteger)ip.section][FLEXingRulesKey];
+        NSDictionary *group = [self _ruleGroupForTableSection:ip.section];
+        if (!group) continue;
+        NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
         if (ip.row < 0 || ip.row >= (NSInteger)rules.count) continue;
         [self _configureRuleCell:(FLEXingRuleDisplayCell *)cell
                             rule:rules[(NSUInteger)ip.row]
@@ -1239,9 +1469,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 /// 就地刷新分组头的「N 条 · 生效 M」：只改标签，不 reloadSections（避免整表重建）。
 - (void)_refreshVisibleRuleSectionHeaders {
+    NSInteger sectionOffset = [self _hasAppSearchSection] ? 1 : 0;
     for (NSUInteger s = 0; s < self.sections.count; s++) {
         FLEXingRuleSectionHeaderView *header = (FLEXingRuleSectionHeaderView *)
-            [self.tableView headerViewForSection:(NSInteger)s];
+            [self.tableView headerViewForSection:(NSInteger)s + sectionOffset];
         if (![header isKindOfClass:FLEXingRuleSectionHeaderView.class]) continue;
         NSDictionary *group = self.sections[s];
         NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
@@ -1249,16 +1480,21 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (bundleID.length == 0) continue;
         BOOL collapsed = [self.collapsedBundleIDs containsObject:bundleID];
         header.bundleID = bundleID;
+        __weak typeof(self) weakSelf = self;
+        header.onFlexStateChange = ^BOOL(NSString *targetBundleID, NSInteger state) {
+            return [weakSelf saveFlexState:state forBundleID:targetBundleID];
+        };
         [header configureWithTitle:group[FLEXingAppNameKey]
                             detail:[NSString stringWithFormat:@"%lu 条 · 生效 %lu",
                                     (unsigned long)rules.count,
                                     (unsigned long)[self enabledCountInRules:rules]]
                          collapsed:collapsed
-                      showsChevron:YES];
+                      showsChevron:YES
+                    flexStateIndex:[self flexStateIndexForBundleID:bundleID]];
         [self configureMenuForHeader:header
                             bundleID:bundleID
                              appName:group[FLEXingAppNameKey]
-                           ruleCount:rules.count
+                               rules:rules
                            collapsed:collapsed];
     }
 }
@@ -1314,6 +1550,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             strongSelf.hitStatsByBundle = stats;
             [strongSelf applyInstallStatusesFromStats];
             [strongSelf reloadVisibleRuleRows];
+            // 统计到位后重算分组头菜单：检测到重复 / 装不上时补出「清理未成功规则」。
+            [strongSelf _refreshVisibleRuleSectionHeaders];
         });
     });
 }
@@ -1401,6 +1639,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 空格（或 ">"）分隔的词按顺序命中不同层级，例如 "feed table" = 上层含 feed、其后层含 table。
     NSArray<NSString *> *tokens = [FLEXingPathSearch tokensForQuery:self.query];
     NSString *selectedBundle = self.selectedBundleID;
+    // 顶部搜索栏同时支持按 App 名 / bundleID 找应用，命中项显示在规则列表上方供点选切换。
+    self.appSearchHits = [self _appSearchHitsForQuery:self.query];
 
     NSMutableArray<FLEXingRule *> *matching = [NSMutableArray array];
     if (selectedBundle) {
@@ -1521,11 +1761,18 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     NSArray *visibleRules = self.sections.firstObject[FLEXingRulesKey] ?: @[];
     NSString *secondLine = @"  左右滑动切换 App · 在目标 App 下次启动时生效";
     if ([self hasActiveFilter]) {
-        // 明确告诉用户：搜索只在本 App 已添加的规则里进行，并显示命中条数。
-        secondLine = [NSString stringWithFormat:
-                      @"  仅当前 App 的规则 · 空格按层级递进 · 命中 %lu 条",
-                      (unsigned long)visibleRules.count];
-        if (visibleRules.count == 0 && self.crossAppHits.count > 0) {
+        if (self.appSearchHits.count > 0) {
+            secondLine = [NSString stringWithFormat:
+                          @"  匹配到 %lu 个应用，点上方切换 · 当前 App 规则命中 %lu 条",
+                          (unsigned long)self.appSearchHits.count,
+                          (unsigned long)visibleRules.count];
+        } else {
+            // 明确告诉用户：搜索只在本 App 已添加的规则里进行，并显示命中条数。
+            secondLine = [NSString stringWithFormat:
+                          @"  仅当前 App 的规则 · 空格按层级递进 · 命中 %lu 条",
+                          (unsigned long)visibleRules.count];
+        }
+        if (self.appSearchHits.count == 0 && visibleRules.count == 0 && self.crossAppHits.count > 0) {
             // 无命中但其它 App 有：直接给出条数与去处，避免误判「规则丢了」。
             NSUInteger otherTotal = 0;
             for (NSDictionary *hit in self.crossAppHits) {
@@ -1708,15 +1955,20 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 #pragma mark - Table view
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return self.sections.count > 0 ? (NSInteger)self.sections.count : 1;
+    NSInteger base = self.sections.count > 0 ? (NSInteger)self.sections.count : 1;
+    return base + ([self _hasAppSearchSection] ? 1 : 0);
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if ([self _hasAppSearchSection] && section == 0) {
+        return (NSInteger)self.appSearchHits.count;
+    }
     if (self.sections.count == 0) {
         // 搜索无命中但有其它 App 命中时，一格一个 App，直接可点切换。
         return MAX(1, (NSInteger)self.crossAppHits.count);
     }
-    NSDictionary *group = self.sections[(NSUInteger)section];
+    NSDictionary *group = [self _ruleGroupForTableSection:section];
+    if (!group) return 0;
     // 抽屉收起后该分组不占行，便于快速查看其它应用
     if ([self.collapsedBundleIDs containsObject:group[FLEXingBundleIDKey]]) return 0;
     NSArray *rules = group[FLEXingRulesKey];
@@ -1737,6 +1989,17 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [header removeGestureRecognizer:recognizer];
     }
 
+    if ([self _hasAppSearchSection] && section == 0) {
+        header.bundleID = nil;
+        [header configureWithTitle:@"匹配的应用"
+                            detail:[NSString stringWithFormat:@"%lu 个 · 点选切换",
+                                    (unsigned long)self.appSearchHits.count]
+                         collapsed:NO
+                      showsChevron:NO
+                    flexStateIndex:-1];
+        return header;
+    }
+
     if (self.sections.count == 0) {
         header.bundleID = nil;
         NSString *title = [self hasActiveFilter] ? @"当前 App 内没有匹配的规则" : @"当前规则";
@@ -1748,18 +2011,23 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             detail = @"0 条规则";
         }
         if ([self hasActiveFilter] && self.crossAppHits.count > 0) {
-            title = @"当前 App 内没有匹配，其它 App 有命中";
-            detail = [NSString stringWithFormat:@"%lu 个应用 · 点行切换",
+            title = @"当前 App 内没有匹配的规则";
+            detail = [NSString stringWithFormat:@"其它 %lu 个 App 有命中 · 点行切换",
                       (unsigned long)self.crossAppHits.count];
         }
         [header configureWithTitle:title
                             detail:detail
                          collapsed:NO
-                      showsChevron:NO];
+                      showsChevron:NO
+                    flexStateIndex:-1];
         return header;
     }
 
-    NSDictionary *group = self.sections[(NSUInteger)section];
+    NSDictionary *group = [self _ruleGroupForTableSection:section];
+    if (!group) {
+        header.bundleID = nil;
+        return header;
+    }
     NSArray *rules = group[FLEXingRulesKey];
     NSString *bundleID = group[FLEXingBundleIDKey];
     NSUInteger enabled = 0;
@@ -1769,17 +2037,22 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     BOOL collapsed = [self.collapsedBundleIDs containsObject:bundleID];
 
     header.bundleID = bundleID;
+    __weak typeof(self) weakSelf = self;
+    header.onFlexStateChange = ^BOOL(NSString *targetBundleID, NSInteger state) {
+        return [weakSelf saveFlexState:state forBundleID:targetBundleID];
+    };
     [header configureWithTitle:group[FLEXingAppNameKey]
                         detail:[NSString stringWithFormat:@"%lu 条 · 生效 %lu",
                                 (unsigned long)rules.count,
                                 (unsigned long)enabled]
                      collapsed:collapsed
-                  showsChevron:YES];
+                  showsChevron:YES
+                flexStateIndex:[self flexStateIndexForBundleID:bundleID]];
     [self configureMenuForHeader:header
                         bundleID:bundleID
                        appName:group[FLEXingAppNameKey]
-                     ruleCount:rules.count
-                       collapsed:collapsed];
+                         rules:rules
+                     collapsed:collapsed];
 
     // 整行可点，右侧箭头只作视觉提示；比单独点小箭头更容易命中
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
@@ -1792,10 +2065,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 - (void)configureMenuForHeader:(FLEXingRuleSectionHeaderView *)header
                       bundleID:(NSString *)bundleID
                        appName:(NSString *)appName
-                     ruleCount:(NSUInteger)ruleCount
+                         rules:(NSArray<FLEXingRule *> *)rules
                      collapsed:(BOOL)collapsed {
     __weak typeof(self) weakSelf = self;
 
+    // 恢复系统原生 UIMenu：字体 / 行高 / 图标大小由系统统一渲染，与其它系统菜单观感一致。
     UIAction *toggle = [UIAction actionWithTitle:(collapsed ? @"展开该应用" : @"收起该应用")
                                           image:[UIImage systemImageNamed:(collapsed ? @"chevron.down" : @"chevron.up")]
                                      identifier:nil
@@ -1831,7 +2105,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }];
 
     UIAction *bisectRules = [UIAction
-        actionWithTitle:@"半自动定位"
+        actionWithTitle:[self _ruleBisectionMenuTitleForBundleID:bundleID]
                   image:[UIImage systemImageNamed:@"scope"]
              identifier:nil
                 handler:^(UIAction *action) {
@@ -1855,8 +2129,93 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }];
     deleteAll.attributes = UIMenuElementAttributesDestructive;
 
-    header.flexMenuButton.menu = [UIMenu menuWithTitle:appName
-                                              children:@[toggle, reverseOrder, enableAll, disableAll, bisectRules, exportRules, deleteAll]];
+    // 「停用无效规则」仅在后台检测到重复 / 装不上时出现，点它直接把这两类规则停用。
+    NSMutableArray<UIMenuElement *> *children = [NSMutableArray arrayWithObjects:
+        toggle, reverseOrder, enableAll, disableAll, bisectRules, nil];
+    NSUInteger invalidDuplicate = 0, invalidFailed = 0;
+    NSArray<NSString *> *invalidUUIDs =
+        [self invalidRuleUUIDsForRules:rules
+                              bundleID:bundleID
+                        duplicateCount:&invalidDuplicate
+                           failedCount:&invalidFailed];
+    if (invalidUUIDs.count > 0) {
+        UIAction *disableInvalid = [UIAction
+            actionWithTitle:[NSString stringWithFormat:@"停用无效规则（%lu）", (unsigned long)invalidUUIDs.count]
+                      image:[UIImage systemImageNamed:@"xmark.seal"]
+                 identifier:nil
+                    handler:^(UIAction *action) {
+            [weakSelf confirmDisableInvalidRulesForBundleID:bundleID appName:appName];
+        }];
+        [children addObject:disableInvalid];
+    }
+    [children addObject:exportRules];
+    [children addObject:deleteAll];
+    header.flexMenuButton.menu = [UIMenu menuWithTitle:appName children:children];
+}
+
+/// 无效规则 = 重复规则（同方法多余副本，永不生效）+ 装不上（明确失败上报：Hook 失败 /
+/// 方法不存在 / 签名不符等）。只读已缓存的内存状态（命中统计由后台扫描加载），不碰磁盘。
+/// duplicateCount / failedCount 可为 NULL；返回待停用的 ruleUUID 列表。
+- (NSArray<NSString *> *)invalidRuleUUIDsForRules:(NSArray<FLEXingRule *> *)rules
+                                         bundleID:(NSString *)bundleID
+                                   duplicateCount:(NSUInteger *)duplicateCount
+                                      failedCount:(NSUInteger *)failedCount {
+    if (duplicateCount) *duplicateCount = 0;
+    if (failedCount) *failedCount = 0;
+    if (rules.count == 0 || bundleID.length == 0) return @[];
+
+    NSDictionary<NSString *, NSDictionary<NSString *, id> *> *stats = self.hitStatsByBundle[bundleID];
+    NSSet<NSString *> *duplicateExtras = FLEXingRuleDuplicateExtraUUIDs(rules);
+    NSMutableArray<NSString *> *uuids = [NSMutableArray array];
+    NSUInteger dup = 0, fail = 0;
+    for (FLEXingRule *rule in rules) {
+        if (!rule.enabled || rule.ruleUUID.length == 0) continue;
+        if ([duplicateExtras containsObject:rule.ruleUUID]) {
+            [uuids addObject:rule.ruleUUID];
+            dup++;
+            continue;
+        }
+        NSDictionary *entry = stats[rule.ruleUUID];
+        NSString *status = [entry isKindOfClass:NSDictionary.class] ? entry[@"status"] : nil;
+        if (FLEXingRuleAuditInstallOutcomeForStatus(status) == FLEXingRuleInstallOutcomeFailed) {
+            [uuids addObject:rule.ruleUUID];
+            fail++;
+        }
+    }
+    if (duplicateCount) *duplicateCount = dup;
+    if (failedCount) *failedCount = fail;
+    return [uuids copy];
+}
+
+/// 点「停用无效规则」：二次确认后直接批量停用重复 + 装不上两类规则（可随时再启用）。
+- (void)confirmDisableInvalidRulesForBundleID:(NSString *)bundleID appName:(NSString *)appName {
+    if (bundleID.length == 0) return;
+    NSArray<FLEXingRule *> *storeRules =
+        [[FLEXingRuleStore sharedStore] localRulesForBundle:bundleID] ?: @[];
+    NSUInteger duplicateCount = 0, failedCount = 0;
+    NSArray<NSString *> *uuids = [self invalidRuleUUIDsForRules:storeRules
+                                                       bundleID:bundleID
+                                                 duplicateCount:&duplicateCount
+                                                    failedCount:&failedCount];
+    if (uuids.count == 0) {
+        [self showAlert:@"没有可停用的无效规则"
+                 message:@"规则状态已变化，当前没有重复或装不上的规则。"];
+        return;
+    }
+    NSString *displayName = appName.length ? appName : bundleID;
+    NSString *message = [NSString stringWithFormat:
+        @"%@：重复规则 %lu 条 · 装不上 %lu 条。\n\n停用后规则仍保留在列表里，可随时再启用；重启目标 App 后不再注入这些规则。",
+        displayName, (unsigned long)duplicateCount, (unsigned long)failedCount];
+    __weak typeof(self) weakSelf = self;
+    FLEXingShowConfirm([NSString stringWithFormat:@"停用 %lu 条无效规则？", (unsigned long)uuids.count],
+                       message, @"停用", @"取消", NO, ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf _applyBulkEnabled:NO toRuleUUIDs:uuids];
+        FLEXingShowNotice(@"已停用无效规则",
+            [NSString stringWithFormat:@"已停用 %lu 条（重复 %lu · 装不上 %lu），重启目标 App 后生效。",
+             (unsigned long)uuids.count, (unsigned long)duplicateCount, (unsigned long)failedCount]);
+    });
 }
 
 - (void)beginRuleBisectionForBundleID:(NSString *)bundleID {
@@ -1865,7 +2224,16 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [self showAlert:@"定位正在进行" message:@"请先完成当前轮，或选择「取消并恢复」。"];
         return;
     }
+    NSDictionary *saved = [self _savedRuleBisectionForBundleID:bundleID];
+    if (saved != nil) {
+        [self presentResumePromptForBundleID:bundleID saved:saved];
+        return;
+    }
+    [self startFreshRuleBisectionForBundleID:bundleID];
+}
 
+- (void)startFreshRuleBisectionForBundleID:(NSString *)bundleID {
+    if (bundleID.length == 0) return;
     NSMutableArray<NSString *> *uuids = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSNumber *> *originalEnabled = [NSMutableDictionary dictionary];
     for (FLEXingRule *rule in [[FLEXingRuleStore sharedStore] localRulesForBundle:bundleID]) {
@@ -1881,13 +2249,18 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     self.ruleBisectBundleID = bundleID;
     self.ruleBisectAllIDs = [uuids copy];
     self.ruleBisectCandidateIDs = [uuids copy];
+    self.ruleBisectActiveIDs = [uuids copy];
     self.ruleBisectOriginalEnabled = [originalEnabled copy];
     self.ruleBisectRound = 0;
     [self _applyBulkEnabledRuleIDs:uuids disabledRuleIDs:@[]];
+    [self _persistRuleBisectionStateWithPhase:kFLEXingBisectPhaseRunning];
+    [self presentRuleBisectionStartPrompt];
+}
 
+- (void)presentRuleBisectionStartPrompt {
     NSString *message = [NSString stringWithFormat:
         @"已启用全部 %lu 条非置顶规则，置顶规则保持原状。\n\n请切到目标 App，等页面响应稳定后确认目标效果确实存在，再回来开始。",
-        (unsigned long)uuids.count];
+        (unsigned long)self.ruleBisectAllIDs.count];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"半自动定位"
                                                                     message:message
                                                              preferredStyle:UIAlertControllerStyleAlert];
@@ -1911,6 +2284,244 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [weakSelf cancelRuleBisection];
     }]];
     [self presentRuleBisectionAlertAfterPersist:alert];
+}
+
+#pragma mark - 半自动定位进度记忆
+
+- (NSString *)_ruleBisectSessionKeyForBundleID:(NSString *)bundleID {
+    if (bundleID.length == 0) return nil;
+    return [kFLEXingRuleBisectSessionKeyPrefix stringByAppendingString:bundleID];
+}
+
+- (NSDictionary *)_savedRuleBisectionForBundleID:(NSString *)bundleID {
+    NSString *key = [self _ruleBisectSessionKeyForBundleID:bundleID];
+    if (key.length == 0) return nil;
+    id value = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    return [value isKindOfClass:NSDictionary.class] ? value : nil;
+}
+
+- (NSDictionary *)_ruleBisectionStateDictionaryWithPhase:(NSString *)phase {
+    return @{
+        @"phase": phase ?: kFLEXingBisectPhaseRunning,
+        @"all": self.ruleBisectAllIDs ?: @[],
+        @"candidates": self.ruleBisectCandidateIDs ?: @[],
+        @"active": self.ruleBisectActiveIDs ?: @[],
+        @"original": self.ruleBisectOriginalEnabled ?: @{},
+        @"round": @(self.ruleBisectRound),
+        @"updatedAt": @([[NSDate date] timeIntervalSince1970]),
+    };
+}
+
+- (void)_persistRuleBisectionStateWithPhase:(NSString *)phase {
+    if (self.ruleBisectBundleID.length == 0) return;
+    NSString *key = [self _ruleBisectSessionKeyForBundleID:self.ruleBisectBundleID];
+    if (key.length == 0) return;
+    NSDictionary *state = [self _ruleBisectionStateDictionaryWithPhase:phase];
+    [[NSUserDefaults standardUserDefaults] setObject:state forKey:key];
+}
+
+- (void)_removeSavedRuleBisectionForBundleID:(NSString *)bundleID {
+    NSString *key = [self _ruleBisectSessionKeyForBundleID:bundleID];
+    if (key.length > 0) [[NSUserDefaults standardUserDefaults] removeObjectForKey:key];
+}
+
+- (NSUInteger)_enabledNonPinnedRuleCountForBundleID:(NSString *)bundleID {
+    NSUInteger count = 0;
+    for (FLEXingRule *rule in [[FLEXingRuleStore sharedStore] localRulesForBundle:bundleID]) {
+        if (!rule.pinned && rule.ruleUUID.length > 0 && rule.enabled) count++;
+    }
+    return count;
+}
+
+- (NSString *)_ruleBisectionMenuTitleForBundleID:(NSString *)bundleID {
+    if (self.ruleBisectBundleID.length > 0 && [self.ruleBisectBundleID isEqualToString:bundleID]) {
+        return [NSString stringWithFormat:@"半自动定位（进行中 · 剩余 %lu 条）",
+                (unsigned long)self.ruleBisectCandidateIDs.count];
+    }
+    NSDictionary *saved = [self _savedRuleBisectionForBundleID:bundleID];
+    if (saved == nil) return @"半自动定位";
+    if ([saved[@"phase"] isEqualToString:kFLEXingBisectPhaseManual]) {
+        NSUInteger enabled = [self _enabledNonPinnedRuleCountForBundleID:bundleID];
+        return [NSString stringWithFormat:@"继续半自动定位（剩余 %lu 条）", (unsigned long)enabled];
+    }
+    NSArray *candidates = [saved[@"candidates"] isKindOfClass:NSArray.class] ? saved[@"candidates"] : @[];
+    return [NSString stringWithFormat:@"继续半自动定位（剩余 %lu 条）", (unsigned long)candidates.count];
+}
+
+- (void)presentResumePromptForBundleID:(NSString *)bundleID saved:(NSDictionary *)saved {
+    NSString *phase = [saved[@"phase"] isKindOfClass:NSString.class] ? saved[@"phase"] : kFLEXingBisectPhaseRunning;
+    NSUInteger round = [saved[@"round"] integerValue];
+    NSArray *savedCandidates = [saved[@"candidates"] isKindOfClass:NSArray.class] ? saved[@"candidates"] : @[];
+    NSString *detail = nil;
+    if ([phase isEqualToString:kFLEXingBisectPhaseManual]) {
+        NSUInteger enabled = [self _enabledNonPinnedRuleCountForBundleID:bundleID];
+        detail = [NSString stringWithFormat:
+            @"上次已转手动测试，当前有 %lu 条非置顶规则处于开启状态。\n\n继续后只针对这些仍开启的规则重新开始二分；期间手动关闭或开启的几条不会清除记忆。",
+            (unsigned long)enabled];
+    } else if (round == 0) {
+        detail = @"上次停在开始前的「启用全部」确认阶段，尚未开始二分。\n\n继续会保持全部非置顶规则开启并重新进入确认。";
+    } else {
+        detail = [NSString stringWithFormat:
+            @"上次进行到第 %lu 轮，剩余候选 %lu 条。\n\n继续会还原上次那一轮的启用/停用分组，直接接着往下二分。",
+            (unsigned long)round, (unsigned long)savedCandidates.count];
+    }
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"继续上次半自动定位？"
+                                                                    message:detail
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"继续定位"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf resumeSavedRuleBisectionForBundleID:bundleID];
+        });
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"重新开始"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf _removeSavedRuleBisectionForBundleID:bundleID];
+            [weakSelf startFreshRuleBisectionForBundleID:bundleID];
+        });
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)resumeSavedRuleBisectionForBundleID:(NSString *)bundleID {
+    NSDictionary *saved = [self _savedRuleBisectionForBundleID:bundleID];
+    if (saved == nil) {
+        [self startFreshRuleBisectionForBundleID:bundleID];
+        return;
+    }
+
+    NSArray<FLEXingRule *> *storeRules = [[FLEXingRuleStore sharedStore] localRulesForBundle:bundleID] ?: @[];
+    NSMutableDictionary<NSString *, FLEXingRule *> *ruleByUUID = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *allCurrent = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSNumber *> *currentEnabled = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *enabledIDs = [NSMutableArray array];
+    for (FLEXingRule *rule in storeRules) {
+        if (rule.pinned || rule.ruleUUID.length == 0) continue;
+        ruleByUUID[rule.ruleUUID] = rule;
+        [allCurrent addObject:rule.ruleUUID];
+        currentEnabled[rule.ruleUUID] = @(rule.enabled);
+        if (rule.enabled) [enabledIDs addObject:rule.ruleUUID];
+    }
+
+    NSString *phase = [saved[@"phase"] isKindOfClass:NSString.class] ? saved[@"phase"] : kFLEXingBisectPhaseRunning;
+    if ([phase isEqualToString:kFLEXingBisectPhaseManual]) {
+        // 手动测试阶段：只处理当前仍开启的非置顶规则，手动开关过的以现状为准。
+        if (enabledIDs.count < 2) {
+            NSString *message = [NSString stringWithFormat:
+                @"上次已转手动测试，当前开启的非置顶规则只有 %lu 条（至少需要 2 条）。\n\n可重新开始一次完整定位，或取消后先手动调整规则开关。",
+                (unsigned long)enabledIDs.count];
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法继续上次定位"
+                                                                            message:message
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+            __weak typeof(self) weakSelf = self;
+            [alert addAction:[UIAlertAction actionWithTitle:@"重新开始"
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *action) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [weakSelf _removeSavedRuleBisectionForBundleID:bundleID];
+                    [weakSelf startFreshRuleBisectionForBundleID:bundleID];
+                });
+            }]];
+            [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        self.ruleBisectBundleID = bundleID;
+        self.ruleBisectAllIDs = [allCurrent copy];
+        self.ruleBisectCandidateIDs = [enabledIDs copy];
+        self.ruleBisectActiveIDs = @[];
+        self.ruleBisectOriginalEnabled = [currentEnabled copy];
+        self.ruleBisectRound = [saved[@"round"] integerValue];
+        [self showNextRuleBisectionRound];
+        return;
+    }
+
+    // 运行中中断：过滤已删除 / 已置顶 / 已移走的规则，还原上次那一轮分组。
+    NSArray *savedAll = [saved[@"all"] isKindOfClass:NSArray.class] ? saved[@"all"] : @[];
+    NSArray *savedCandidates = [saved[@"candidates"] isKindOfClass:NSArray.class] ? saved[@"candidates"] : @[];
+    NSArray *savedActive = [saved[@"active"] isKindOfClass:NSArray.class] ? saved[@"active"] : @[];
+    NSDictionary *savedOriginal = [saved[@"original"] isKindOfClass:NSDictionary.class] ? saved[@"original"] : @{};
+
+    NSMutableArray<NSString *> *allIDs = [NSMutableArray array];
+    for (id obj in savedAll) {
+        if (![obj isKindOfClass:NSString.class]) continue;
+        if (ruleByUUID[obj] && ![allIDs containsObject:obj]) [allIDs addObject:obj];
+    }
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    for (id obj in savedCandidates) {
+        if (![obj isKindOfClass:NSString.class]) continue;
+        if (ruleByUUID[obj] && ![candidates containsObject:obj]) {
+            [candidates addObject:obj];
+            if (![allIDs containsObject:obj]) [allIDs addObject:obj];
+        }
+    }
+    if (candidates.count < 2) {
+        [self _removeSavedRuleBisectionForBundleID:bundleID];
+        NSString *message = @"上次定位的候选规则大部分已被删除、置顶或移到其它 App，记录已失效。\n\n可以重新开始一次完整定位。";
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法继续上次定位"
+                                                                        message:message
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:@"重新开始"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [weakSelf startFreshRuleBisectionForBundleID:bundleID];
+            });
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+
+    NSMutableDictionary<NSString *, NSNumber *> *original = [NSMutableDictionary dictionary];
+    for (NSString *uuid in allIDs) {
+        id value = savedOriginal[uuid];
+        original[uuid] = [value isKindOfClass:NSNumber.class] ? value : (currentEnabled[uuid] ?: @YES);
+    }
+    NSUInteger savedRound = [saved[@"round"] integerValue];
+    NSMutableArray<NSString *> *active = [NSMutableArray array];
+    for (id obj in savedActive) {
+        if ([obj isKindOfClass:NSString.class] && [candidates containsObject:obj] &&
+            ![active containsObject:obj]) {
+            [active addObject:obj];
+        }
+    }
+
+    self.ruleBisectBundleID = bundleID;
+    self.ruleBisectAllIDs = [allIDs copy];
+    self.ruleBisectCandidateIDs = [candidates copy];
+    self.ruleBisectOriginalEnabled = [original copy];
+    self.ruleBisectRound = savedRound;
+
+    if (savedRound == 0 || active.count == 0) {
+        // 上次停在初始「启用全部」确认阶段：重新呈现起始提示。
+        self.ruleBisectActiveIDs = [candidates copy];
+        [self _applyBulkEnabledRuleIDs:self.ruleBisectAllIDs disabledRuleIDs:@[]];
+        [self _persistRuleBisectionStateWithPhase:kFLEXingBisectPhaseRunning];
+        [self presentRuleBisectionStartPrompt];
+        return;
+    }
+
+    self.ruleBisectActiveIDs = [active copy];
+    NSSet<NSString *> *activeSet = [NSSet setWithArray:active];
+    NSMutableArray<NSString *> *disabled = [NSMutableArray array];
+    for (NSString *uuid in allIDs) {
+        if (![activeSet containsObject:uuid]) [disabled addObject:uuid];
+    }
+    [self _persistRuleBisectionStateWithPhase:kFLEXingBisectPhaseRunning];
+    [self _applyBulkEnabledRuleIDs:active disabledRuleIDs:disabled];
+    [self presentRuleBisectionRoundPrompt];
 }
 
 - (BOOL)ruleBisectionCandidatesAreValid {
@@ -1946,14 +2557,20 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     self.ruleBisectActiveIDs = active;
     self.ruleBisectRound += 1;
     [self _applyBulkEnabledRuleIDs:active disabledRuleIDs:disabled];
+    [self _persistRuleBisectionStateWithPhase:kFLEXingBisectPhaseRunning];
+    [self presentRuleBisectionRoundPrompt];
+}
 
+- (void)presentRuleBisectionRoundPrompt {
     NSString *title = [NSString stringWithFormat:@"半自动定位 · 第 %lu 轮",
                        (unsigned long)self.ruleBisectRound];
+    NSUInteger disabledCount = self.ruleBisectAllIDs.count > self.ruleBisectActiveIDs.count
+        ? self.ruleBisectAllIDs.count - self.ruleBisectActiveIDs.count : 0;
     NSString *message = [NSString stringWithFormat:
         @"当前候选 %lu 条：本轮启用 %lu 条，其余 %lu 条停用。\n\n请切到目标 App，等页面响应稳定后再检查：目标效果还在吗？",
         (unsigned long)self.ruleBisectCandidateIDs.count,
-        (unsigned long)active.count,
-        (unsigned long)disabled.count];
+        (unsigned long)self.ruleBisectActiveIDs.count,
+        (unsigned long)disabledCount];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                     message:message
                                                              preferredStyle:UIAlertControllerStyleAlert];
@@ -2021,6 +2638,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (![uuid isEqualToString:keyUUID]) [disabled addObject:uuid];
     }
     [self _applyBulkEnabledRuleIDs:@[keyUUID] disabledRuleIDs:disabled];
+    // 定位已完成：移除进度记忆，避免下次再次提示继续。
+    [self _removeSavedRuleBisectionForBundleID:self.ruleBisectBundleID];
 
     NSString *target = keyRule.selector.length > 0
         ? [NSString stringWithFormat:@"%@.%@", keyRule.className ?: @"?", keyRule.selector]
@@ -2061,8 +2680,12 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (void)switchRuleBisectionToManual {
-    // 当前批次已经落盘；只销毁自动会话，保留 store 与列表里的启停状态供手动继续。
-    [self clearRuleBisectionState];
+    // 当前批次已经落盘；先写入「手动进行中」记忆，再只销毁自动会话，
+    // 保留 store 与列表里的启停状态供手动继续，下次可接着剩余开启的规则继续定位。
+    if (self.ruleBisectBundleID.length > 0) {
+        [self _persistRuleBisectionStateWithPhase:kFLEXingBisectPhaseManual];
+    }
+    [self _resetRuleBisectionMemory];
 }
 
 - (void)presentRuleBisectionAlertAfterPersist:(UIAlertController *)alert {
@@ -2099,6 +2722,12 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (void)clearRuleBisectionState {
+    NSString *bundleID = self.ruleBisectBundleID;
+    [self _resetRuleBisectionMemory];
+    [self _removeSavedRuleBisectionForBundleID:bundleID];
+}
+
+- (void)_resetRuleBisectionMemory {
     self.ruleBisectBundleID = nil;
     self.ruleBisectAllIDs = nil;
     self.ruleBisectCandidateIDs = nil;
@@ -2253,14 +2882,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         return;
     }
 
-    NSMutableArray *dictionaries = [NSMutableArray arrayWithCapacity:rules.count];
-    for (FLEXingRule *rule in rules) {
-        [dictionaries addObject:[rule toDictionary]];
-    }
     NSError *error = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:dictionaries
-                                                   options:NSJSONWritingPrettyPrinted
-                                                     error:&error];
+    // 与「导入导出」页共用同一份紧凑导出（省略默认字段 + 不缩进），体积约为原来的一半。
+    NSData *data = FLEXingRuleExportJSONData(rules, &error);
     if (!data) {
         [self showAlert:@"导出失败" message:error.localizedDescription ?: @"规则序列化失败。"];
         return;
@@ -2321,21 +2945,20 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         }
     }
     if (index != NSNotFound) {
-        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:index]
+        NSInteger tableSection = (NSInteger)index + ([self _hasAppSearchSection] ? 1 : 0);
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:(NSUInteger)tableSection]
                       withRowAnimation:UITableViewRowAnimationAutomatic];
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (self.sections.count == 0 || section == (NSInteger)self.sections.count - 1) {
-        if (self.sections.count == 0) {
-            return [self hasActiveFilter]
-                ? @"搜索仅在当前 App 的规则内进行；空格分隔多层词（祖先 类 方法），或切换顶部 App。"
-                : @"还没有规则。点右上角 + 选择应用，再在目标 App 内选取元素。";
-        }
-        return @"浅橙底是置顶规则。左滑规则可删除、置顶或建副本，长按可复制规则 JSON、改动作。重启目标 App 后生效。";
+    if (section != [self numberOfSectionsInTableView:tableView] - 1) return nil;
+    if (self.sections.count == 0) {
+        return [self hasActiveFilter]
+            ? @"可点选上方匹配的应用切换；规则搜索仅当前 App 内进行，空格分隔多层词（祖先 类 方法）。"
+            : @"还没有规则。点右上角 + 选择应用，再在目标 App 内选取元素。";
     }
-    return nil;
+    return @"浅橙底是置顶规则。左滑规则可删除、置顶或建副本，长按可复制规则 JSON、改动作。重启目标 App 后生效。";
 }
 
 - (NSString *)_installStatusTextForRule:(FLEXingRule *)rule {
@@ -2345,12 +2968,39 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 应用搜索命中行保持紧凑，不额外撑高整页。
+    if ([self _hasAppSearchSection] && indexPath.section == 0) return 56.0;
     // 规则行固定三行高度；空态 / 跨 App 命中行继续自适应。
     if (self.sections.count > 0) return [FLEXingRuleDisplayCell rowHeight];
     return UITableViewAutomaticDimension;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if ([self _hasAppSearchSection] && indexPath.section == 0) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"AppSearchHitCell"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                          reuseIdentifier:@"AppSearchHitCell"];
+        }
+        NSDictionary *hit = (indexPath.row >= 0 && indexPath.row < (NSInteger)self.appSearchHits.count)
+            ? self.appSearchHits[(NSUInteger)indexPath.row] : nil;
+        NSString *bundleID = hit[FLEXingBundleIDKey];
+        BOOL isCurrent = bundleID.length > 0 && [bundleID isEqualToString:self.selectedBundleID ?: @""];
+        NSUInteger ruleCount = [hit[@"ruleCount"] unsignedIntegerValue];
+        cell.textLabel.text = hit[FLEXingAppNameKey] ?: (bundleID ?: @"未知应用");
+        cell.textLabel.textColor = FLEXingUIPrimaryTextColor();
+        cell.textLabel.font = FLEXingUIBodyFont();
+        cell.detailTextLabel.text = isCurrent
+            ? [NSString stringWithFormat:@"%lu 条规则 · 当前 App，点此查看", (unsigned long)ruleCount]
+            : [NSString stringWithFormat:@"%lu 条规则 · 点此切换", (unsigned long)ruleCount];
+        cell.detailTextLabel.textColor = FLEXingUISecondaryTextColor();
+        cell.detailTextLabel.font = FLEXingUICaptionFont();
+        cell.detailTextLabel.numberOfLines = 1;
+        cell.accessoryView = nil;
+        cell.accessoryType = isCurrent ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
     if (self.sections.count == 0) {
         if (self.crossAppHits.count > 0 && indexPath.row < (NSInteger)self.crossAppHits.count) {
             NSDictionary *hit = self.crossAppHits[(NSUInteger)indexPath.row];
@@ -2392,8 +3042,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
                                              reuseIdentifier:@"RuleCell"];
     }
 
-    NSDictionary *group = self.sections[(NSUInteger)indexPath.section];
-    NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
+    NSDictionary *group = [self _ruleGroupForTableSection:indexPath.section];
+    NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey] ?: @[];
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)rules.count) return cell;
     FLEXingRule *rule = rules[(NSUInteger)indexPath.row];
     [self _configureRuleCell:cell rule:rule editing:tableView.isEditing];
     return cell;
@@ -2419,13 +3070,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
     // 底色：最近批量启用=浅绿；最近批量停用=浅红；置顶=浅橙；其余默认分组底色。
     if ([self.recentBatchEnabledRuleIDs containsObject:rule.ruleUUID]) {
-        cell.backgroundColor = [UIColor.systemGreenColor colorWithAlphaComponent:0.15];
+        cell.backgroundColor = FLEXingDSColorSuccessTint();
     } else if ([self.recentBatchDisabledRuleIDs containsObject:rule.ruleUUID]) {
-        cell.backgroundColor = [UIColor.systemRedColor colorWithAlphaComponent:0.12];
+        cell.backgroundColor = FLEXingDSColorDangerTint();
     } else if (rule.pinned) {
-        cell.backgroundColor = [UIColor.systemOrangeColor colorWithAlphaComponent:0.12];
+        cell.backgroundColor = FLEXingDSColorWarningTint();
     } else {
-        cell.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+        cell.backgroundColor = FLEXingDSColorSurface();
     }
 
     NSString *failure = rule.installStatus ?: @"";
@@ -2468,7 +3119,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [thirdParts addObject:FLEXingRuleLayerShortName(rule.layer)];
     if (statusText.length > 0) [thirdParts addObject:statusText];
 
-    [cell setTargetText:secondLine];
+    [cell setTargetText:secondLine dotColor:FLEXingRuleValueTypeDotColor(displayType)];
     cell.actionLabel.text = [thirdParts componentsJoinedByString:@" · "];
     cell.actionLabel.textColor = failed ? UIColor.systemRedColor
         : (waiting ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor);
@@ -2501,6 +3152,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         return;
     }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if ([self _hasAppSearchSection] && indexPath.section == 0) {
+        if (indexPath.row >= 0 && indexPath.row < (NSInteger)self.appSearchHits.count) {
+            NSString *bundleID = self.appSearchHits[(NSUInteger)indexPath.row][FLEXingBundleIDKey];
+            [self switchToBundleFromAppSearch:bundleID];
+        }
+        return;
+    }
     if (self.sections.count == 0) {
         if ([self hasActiveFilter]) {
             // 其它 App 命中：点一格就切过去，关键词保留，切完立刻能看到搜索结果。
@@ -2514,9 +3172,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         return;
     }
 
-    NSDictionary *group = self.sections[(NSUInteger)indexPath.section];
+    NSDictionary *group = [self _ruleGroupForTableSection:indexPath.section];
+    if (!group) return;
     NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
-    if (indexPath.row >= (NSInteger)rules.count) return;
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)rules.count) return;
 
     FLEXingRule *rule = rules[(NSUInteger)indexPath.row];
     FLEXingRuleDetailController *detail = [[FLEXingRuleDetailController alloc]
@@ -2544,8 +3203,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 - (FLEXingRule *)ruleAtIndexPath:(NSIndexPath *)indexPath {
     if (self.sections.count == 0) return nil;
-    if (indexPath.section < 0 || indexPath.section >= (NSInteger)self.sections.count) return nil;
-    NSArray<FLEXingRule *> *rules = self.sections[(NSUInteger)indexPath.section][FLEXingRulesKey];
+    NSDictionary *group = [self _ruleGroupForTableSection:indexPath.section];
+    if (!group) return nil;
+    NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
     if (indexPath.row < 0 || indexPath.row >= (NSInteger)rules.count) return nil;
     return rules[(NSUInteger)indexPath.row];
 }
@@ -2797,9 +3457,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 编辑（多选）模式下禁用 swipe，避免与 checkmark 混用
     if (tableView.isEditing) return [UISwipeActionsConfiguration configurationWithActions:@[]];
     if (self.sections.count == 0) return nil;
-    NSDictionary *group = self.sections[(NSUInteger)indexPath.section];
+    NSDictionary *group = [self _ruleGroupForTableSection:indexPath.section];
+    if (!group) return nil;
     NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
-    if (indexPath.row >= (NSInteger)rules.count) return nil;
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)rules.count) return nil;
     FLEXingRule *rule = rules[(NSUInteger)indexPath.row];
     __weak typeof(self) weakSelf = self;
 
@@ -2844,9 +3505,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
                                         point:(CGPoint)point {
     if (self.sections.count == 0) return nil;
-    NSDictionary *group = self.sections[(NSUInteger)indexPath.section];
+    NSDictionary *group = [self _ruleGroupForTableSection:indexPath.section];
+    if (!group) return nil;
     NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
-    if (indexPath.row >= (NSInteger)rules.count) return nil;
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)rules.count) return nil;
     FLEXingRule *rule = rules[(NSUInteger)indexPath.row];
 
     __weak typeof(self) weakSelf = self;

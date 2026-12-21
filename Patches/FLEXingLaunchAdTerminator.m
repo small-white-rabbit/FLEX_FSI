@@ -23,10 +23,14 @@ static NSInteger gLATDismissBlocks = 0;
 static NSInteger gLATTimersCaptured = 0;
 static NSInteger gLATTimerFires = 0;
 static NSInteger gLATEndCalls = 0;
+static BOOL gLATRuleHandledLaunch = NO;
 static NSMutableArray<NSString *> *gLATLog;
 static NSString *gLATDowngradeNote;
 static BOOL gLATS0Disabled = NO;
 static BOOL gLATStrongDisabled = NO;
+// 2.3.78：固定表重试与运行时入口发现重试共用；发现调度的定义在原 503 行之前，
+// 这个状态必须在文件头部定义，否则 CI 报 use of undeclared identifier（2.3.76 同类坑）。
+static BOOL gLATRetryCancelled = NO;
 static NSMapTable<NSTimer *, id> *gLATTimerTargets;   // weak timer → weak target
 static NSMapTable<NSTimer *, NSString *> *gLATTimerActions;   // weak timer → action selector
 static NSLock *gLATTimerLock;
@@ -325,6 +329,24 @@ static NSArray<NSDictionary *> *FLEXingLATBuiltinSplashEntries(void) {
     for (NSString *c in @[@"MSSplashAd", @"MSAdSplash", @"JADSplashView", @"SigmobSplashAd",
                           @"MTGSplashAD", @"MiAdSplashAd", @"PPSSplashAdLoader", @"BeiZiSplash"]) add(c, @"loadAd", 3);
     add(@"CSJSplashView", @"isAdValid", 1);
+    // 七猫小说（com.yueyou.cyreader）自研 QMAd / QXMAdSDK 开屏加载入口（按名字精确探测，
+    // 类或方法不存在时 FLEXingLATInstallEntry 直接跳过，零副作用）。此前 S0 只有第三方
+    // SDK 条目，这类自研 SDK 的开屏只能等 watcher 点击链兜底。
+    for (NSString *c in @[@"QMAdSDK.QMSplashAd", @"QMAd.YYQMSplashAd", @"QXMAdSDK.QMSplashAd",
+                          @"QMAd.YYSplashAdLoader", @"QMAd.YYSplashVirtuallyAdLoader",
+                          @"QXMAdSDK.QXMAdLoader", @"QMAppAd.YYAdLaunchBridge"]) {
+        for (NSString *s in @[@"loadAd", @"loadAdData", @"loadSplashAd"]) add(c, s, 3);
+    }
+    // 优量汇（GDT）：七猫这类聚合 App 会预加载开屏（GDTSplashAdPreloadManager），
+    // 冷启动只调展示入口。旧表只有 loadAd / loadAdAndShowInWindow: 等加载方法，
+    // 展示方法不在表里 → 广告照常出现，只能退到备用跳过的点击链；而优量汇跳过视图
+    // 是自绘 + 点击反作弊，逻辑点击经常无效，表现就是「只有优量汇的广告跳不过去」。
+    // 这些条目按名字精确探测，类/方法不在场直接跳过，零副作用。
+    for (NSString *c in @[@"GDTSplashAd", @"GDTSplashAdImp", @"GDTSplashMediator",
+                          @"GDTSplashAdPreloadManager", @"GDTSplashViewController"]) {
+        for (NSString *s in @[@"showAd", @"showAdInWindow:", @"showSplashAd",
+                              @"showView", @"loadSplash", @"show", @"showInWindow:"]) add(c, s, 3);
+    }
     return out;
 }
 
@@ -417,6 +439,95 @@ static BOOL FLEXingLATInstallEntry(NSDictionary *entry, NSString *tier) {
     return YES;
 }
 
+#pragma mark - 第三方 SDK 开屏入口运行时发现
+
+static void FLEXingLATScheduleDiscoveryRetry(NSInteger attempt);
+
+/// 固定方法名表对优量汇新版 SDK 连续两轮全部落空：类名确定（GDTSplashAd /
+/// GDTSplashAdImp / GDTSplashMediator / GDTSplashAdPreloadManager /
+/// GDTSplashViewController），但真实加载 / 展示方法名随 SDK 版本与聚合适配层变化，
+/// 且 GDT 类不进分析包的 detailedClasses，无从静态列出。
+/// 这里按「GDT 前缀 + splash / preload 语义」窄范围枚举类，只用 objc_getClassList +
+/// class_copyMethodList（绝不 class_getInstanceMethod，避免消息转发 / +initialize
+/// 抢跑），找加载 / 展示 / 请求语义的实例方法，交给现有 FLEXingLATInstallEntry
+/// 装 kind=3（返回 0 + 异步通知失败 = 广告不展示或立即结束）。
+/// 规模硬上限：40 个类 / 每类 3 个方法 / 总 24 个 hook；已装条目由 InstalledKeys 去重。
+static NSInteger FLEXingLATInstallDiscoveredEntries(NSString *tier) {
+    unsigned int n = objc_getClassList(NULL, 0);
+    if (n == 0) return 0;
+    Class *list = (Class *)malloc(sizeof(Class) * n);
+    if (!list) return 0;
+    n = objc_getClassList(list, n);
+    NSInteger scannedClasses = 0, installed = 0;
+    for (unsigned int i = 0; i < n && scannedClasses < 40 && installed < 24; i++) {
+        const char *cn = class_getName(list[i]);
+        if (!cn || strncmp(cn, "GDT", 3) != 0) continue;
+        NSString *name = @(cn);
+        NSString *low = name.lowercaseString;
+        if (![low containsString:@"splash"] && ![low containsString:@"preload"]) continue;
+        scannedClasses++;
+        unsigned int mc = 0;
+        Method *ms = class_copyMethodList(list[i], &mc);
+        NSInteger perClass = 0;
+        for (unsigned int j = 0; j < mc && perClass < 3 && installed < 24; j++) {
+            Method m = ms[j];
+            NSString *sel = NSStringFromSelector(method_getName(m)) ?: @"";
+            NSString *sl = sel.lowercaseString;
+            if (sel.length == 0 || [sl hasPrefix:@"set"] || [sl hasPrefix:@"_"] ||
+                [sl hasPrefix:@"init"] || [sl containsString:@"dealloc"]) continue;
+            BOOL entryLike = [sl containsString:@"load"] || [sl containsString:@"show"] ||
+                             [sl containsString:@"display"] || [sl containsString:@"present"] ||
+                             [sl containsString:@"request"] || [sl containsString:@"preload"] ||
+                             [sl containsString:@"start"];
+            if (!entryLike) continue;
+            BOOL bad = NO;
+            for (NSString *t in @[@"delegate", @"layout", @"observer", @"did", @"will",
+                                  @"should", @"animate", @"notif", @"description", @"hash"]) {
+                if ([sl containsString:t]) { bad = YES; break; }
+            }
+            if (bad) continue;
+            unsigned int argc = method_getNumberOfArguments(m);
+            if (argc > 8) continue;   // kind=3 IMP 最多接 6 个 id 参数
+            char rt[16] = {0};
+            method_getReturnType(m, rt, sizeof(rt));
+            if (rt[0] == '{' || rt[0] == '(' || rt[0] == '[' || rt[0] == 'f' || rt[0] == 'd') continue;
+            for (unsigned int a = 2; a < argc; a++) {
+                char at[16] = {0};
+                method_getArgumentType(m, a, at, sizeof(at));
+                if (at[0] == '{' || at[0] == '(' || at[0] == '[' || at[0] == 'f' || at[0] == 'd') {
+                    bad = YES; break;
+                }
+            }
+            if (bad) continue;
+            perClass++;
+            if (FLEXingLATInstallEntry(@{@"class": name, @"selector": sel, @"kind": @(3)}, tier)) {
+                installed++;
+                FLEXingLATNote(@"launchterm.discover",
+                    [NSString stringWithFormat:@"%@ -%@ argc=%u", name, sel, argc]);
+            }
+        }
+        free(ms);
+    }
+    free(list);
+    FLEXingLATNote(@"launchterm.discover.summary",
+        [NSString stringWithFormat:@"%@ classes=%ld installed=%ld", tier,
+         (long)scannedClasses, (long)installed]);
+    return installed;
+}
+
+/// 动态 framework 按需加载时，首装时刻 GDT 类可能还没注册：与固定表重试同节奏，
+/// 每个时点重新枚举一次，覆盖晚加载的开屏入口。
+static void FLEXingLATScheduleDiscoveryRetry(NSInteger attempt) {
+    if (gLATRetryCancelled || gLATS0Disabled || attempt >= 4) return;
+    const NSTimeInterval delays[4] = {0.4, 1.2, 2.5, 4.0};
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[attempt] * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gLATRetryCancelled || gLATS0Disabled) return;
+        FLEXingLATInstallDiscoveredEntries(@"S0.discover.retry");
+        FLEXingLATScheduleDiscoveryRetry(attempt + 1);
+    });
+}
+
 #pragma mark - 自动降级（崩溃即退档）
 
 static NSString *FLEXingLATStatePath(void) {
@@ -477,6 +588,30 @@ static void FLEXingLATMarkPending(NSArray<NSString *> *tiers) {
 
 #pragma mark - 安装 / 卸载
 
+// 第三方广告 SDK 可能是按需加载的动态 framework：S0 首次安装时类还没注册，
+// 需要在启动早期几个时间点重试未装上的条目。只走 objc_getClass +
+// class_copyMethodList（不触发消息转发 / +initialize 抢跑），且已装条目由
+// FLEXingLATInstalledKeys 去重；teardown 后不再装钩。
+// gLATRetryCancelled 已提前到文件头部统计变量区统一定义。
+static void FLEXingLATScheduleEntryRetry(NSArray<NSDictionary *> *pending, NSInteger attempt) {
+    if (gLATRetryCancelled || gLATS0Disabled || attempt >= 4 || pending.count == 0) return;
+    const NSTimeInterval delays[4] = {0.4, 1.2, 2.5, 4.0};
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[attempt] * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gLATRetryCancelled || gLATS0Disabled) return;
+        NSMutableArray<NSDictionary *> *left = [NSMutableArray array];
+        for (NSDictionary *e in pending) {
+            if (!FLEXingLATInstallEntry(e, @"S0.retry")) [left addObject:e];
+        }
+        if (left.count) {
+            FLEXingLATNote(@"launchterm.s0.retry",
+                [NSString stringWithFormat:@"第 %ld 次重试，仍缺 %lu 条", (long)(attempt + 1),
+                 (unsigned long)left.count]);
+            FLEXingLATScheduleEntryRetry(left, attempt + 1);
+        }
+    });
+}
+
 void FLEXingLaunchAdTerminatorInstallForBundle(NSString *bundleID) {
     if (bundleID.length == 0) return;
     if (!NSThread.isMainThread) {
@@ -485,15 +620,27 @@ void FLEXingLaunchAdTerminatorInstallForBundle(NSString *bundleID) {
     }
     static BOOL downgradeChecked = NO;
     if (!downgradeChecked) { downgradeChecked = YES; FLEXingLATApplyDowngrade(); }
+    gLATRetryCancelled = NO;
 
     NSMutableArray<NSString *> *armed = [NSMutableArray array];
     if (!gLATS0Disabled) {
         NSMutableArray *entries = [NSMutableArray arrayWithArray:FLEXingLATBuiltinSplashEntries()];
         [entries addObjectsFromArray:FLEXingExternalLexiconSplashEntriesForBundle(bundleID)];
         NSInteger n = 0;
-        for (NSDictionary *e in entries) if (FLEXingLATInstallEntry(e, @"S0")) n++;
+        NSMutableArray<NSDictionary *> *pending = [NSMutableArray array];
+        for (NSDictionary *e in entries) {
+            if (FLEXingLATInstallEntry(e, @"S0")) n++;
+            else [pending addObject:e];
+        }
         gLATS0Installed += n;
         if (gLATS0Installed > 0) [armed addObject:@"s0"];
+        if (pending.count) FLEXingLATScheduleEntryRetry(pending, 0);
+        // 2.3.78：固定表对优量汇新版 SDK 的展示 / 加载入口连续两轮全落空，
+        // 改为运行时按类名前缀发现，并在每个重试时点重新枚举（动态 framework）。
+        NSInteger dn = FLEXingLATInstallDiscoveredEntries(@"S0.discover");
+        gLATS0Installed += dn;
+        if (dn > 0 && ![armed containsObject:@"s0"]) [armed addObject:@"s0"];
+        FLEXingLATScheduleDiscoveryRetry(0);
     }
     if (!gLATStrongDisabled) {
         NSInteger n = 0;
@@ -535,9 +682,11 @@ void FLEXingLaunchAdTerminatorTeardown(void) {
         return;
     }
     FLEXingLATRestore(NO);
+    gLATRetryCancelled = YES;
     gLATTimerArmed = NO;
     gLATS0Installed = 0;
     gLATStrongInstalled = 0;
+    gLATRuleHandledLaunch = NO;
 }
 
 #pragma mark - S2：定时器记录
@@ -547,10 +696,26 @@ void FLEXingLaunchAdTerminatorTeardown(void) {
 static BOOL FLEXingLATTimerActionLooksCountdown(NSString *action) {
     if (action.length == 0) return NO;
     NSString *lower = action.lowercaseString;
-    for (NSString *t in @[@"countdown", @"tick", @"remain", @"left", @"time", @"timer", @"second", @"sec"]) {
+    // skip / count 覆盖七猫自研开屏的 tapSkip / skipTimerTick / countTimer 命名；
+    // 这些 timer 的 target 还必须命中开屏类或专用跳过视图（见下方 target 判定）。
+    for (NSString *t in @[@"countdown", @"count", @"tick", @"remain", @"left", @"time", @"timer",
+                          @"second", @"sec", @"skip"]) {
         if ([lower containsString:t]) return YES;
     }
     return NO;
+}
+
+/// S2 的 target 白名单：开屏类本体，或明确属于开屏跳过 / 关闭控件的类
+/// （QMAd.YYSkipTimerView、QMAd.YYAdCloseView、QMAd.CloseIconView、QXMAdSDK.QMSkipTimerView）。
+/// 只认这些命名，普通业务定时器不会被 fire。
+static BOOL FLEXingLATTimerTargetLikelySplash(id target) {
+    if (!target) return NO;
+    NSString *cn = NSStringFromClass(object_getClass(target)) ?: @"";
+    if (FLEXingLaunchAdTerminatorClassLooksLaunch(cn)) return YES;
+    NSString *lower = cn.lowercaseString;
+    return [lower containsString:@"skiptimer"] || [lower containsString:@"skipbutton"] ||
+           [lower containsString:@"adclose"] || [lower containsString:@"closeicon"] ||
+           [lower containsString:@"splashbutton"];
 }
 
 /// 从一段文本里取倒计时数字（"5s" / "3 秒" / "00:05"），不像倒计时返回 -1。
@@ -670,8 +835,7 @@ static NSInteger FLEXingLATFireSplashTimers(NSOrderedSet *owners) {
         id target = [gLATTimerTargets objectForKey:t];
         if (!t.isValid || !target) continue;
         NSString *action = [gLATTimerActions objectForKey:t];
-        BOOL looksLaunch = FLEXingLaunchAdTerminatorClassLooksLaunch(
-            NSStringFromClass(object_getClass(target)));
+        BOOL looksLaunch = FLEXingLATTimerTargetLikelySplash(target);
         BOOL related = [owners containsObject:target] || looksLaunch;
         if (!related) continue;
         // 有 action 的必须过倒计时白名单；拿不到 action 的只接受开屏类 target。
@@ -693,7 +857,10 @@ static NSInteger FLEXingLATFireSplashTimers(NSOrderedSet *owners) {
             if (before < 0) continue;              // 屏上没有倒计时可核对：保留旧上限
             NSInteger after = FLEXingLATVisibleCountdownValue();
             if (after < 0) break;                  // 倒计时消失 = 大概率已收尾
-            if (after >= before) break;            // 没变小 = 不是倒计时定时器，别再点
+            if (after >= before) {                 // 没变小 = 不是倒计时定时器，这次 fire 不算成功
+                fired--;
+                break;
+            }
             before = after;
         }
     }
@@ -746,7 +913,8 @@ static NSOrderedSet *FLEXingLATOwnersForAnchor(UIView *anchor, NSMapTable *deleg
     return owners;
 }
 
-static NSInteger FLEXingLATScoreEndSelector(NSString *name, BOOL isDelegate, BOOL isAppDelegate) {
+static NSInteger FLEXingLATScoreEndSelector(NSString *name, BOOL isDelegate, BOOL isAppDelegate,
+                                            BOOL ownerLooksLaunch) {
     NSString *lower = name.lowercaseString;
     if ([lower hasPrefix:@"_"] || [lower hasPrefix:@"."] || [lower hasPrefix:@"add"]) return 0;
     for (NSString *bad in @[@"will", @"should", @"can", @"layout", @"dealloc", @"load", @"request",
@@ -755,7 +923,12 @@ static NSInteger FLEXingLATScoreEndSelector(NSString *name, BOOL isDelegate, BOO
                             @"track", @"report", @"log", @"stat", @"cancelprevious"]) {
         if ([lower containsString:bad]) return 0;
     }
-    BOOL subject = [lower containsString:@"splash"] || [lower containsString:@"launch"] ||
+    // 2026-12-19：主语证据放宽到「拥有者类本身就是开屏类」。七猫自研开屏的
+    // QMAd.YYSplashRootVC / QMAd.YYSplashWindow 的结束方法叫 skip / close / dismiss /
+    // finish，selector 里不带 splash/ad 字样，旧口径只看 selector 会把它们全判 0 分，
+    // S1 永远调不到。拥有者类已经过 ClassLooksLaunch 判定，仍只认结束词 + 无/对象参数。
+    BOOL subject = ownerLooksLaunch ||
+                   [lower containsString:@"splash"] || [lower containsString:@"launch"] ||
                    [lower containsString:@"advert"] || [lower containsString:@"startad"] ||
                    [lower containsString:@"spad"] || FLEXingLATHasAdWord(name.UTF8String) ||
                    [lower hasPrefix:@"ad"];
@@ -780,16 +953,32 @@ static NSHashTable *FLEXingLATEndFiredObjects(void) {
     return t;
 }
 
+BOOL FLEXingLaunchAdTerminatorHasEndedObject(id object) {
+    if (!object) return NO;
+    @synchronized ([NSNull null]) {
+        return [FLEXingLATEndFiredObjects() containsObject:object];
+    }
+}
+
+void FLEXingLaunchAdTerminatorNoteEndedObject(id object) {
+    if (!object) return;
+    @synchronized ([NSNull null]) {
+        [FLEXingLATEndFiredObjects() addObject:object];
+    }
+}
+
 static NSInteger FLEXingLATInvokeEndMethods(NSOrderedSet *owners, NSMapTable *delegateOf) {
     id appDelegate = UIApplication.sharedApplication.delegate;
     NSInteger invoked = 0;
     for (id owner in owners) {
         if (invoked >= 2) break;
-        if ([FLEXingLATEndFiredObjects() containsObject:owner]) continue;
+        if (FLEXingLaunchAdTerminatorHasEndedObject(owner)) continue;
         BOOL isDelegate = [delegateOf objectForKey:owner] != nil;
         BOOL isAppDelegate = (owner == appDelegate);
         id adObject = [delegateOf objectForKey:owner];
         Class cls = object_getClass(owner);
+        BOOL ownerLooksLaunch = FLEXingLaunchAdTerminatorClassLooksLaunch(
+            NSStringFromClass(cls) ?: @"");
         SEL best = NULL; NSInteger bestScore = 0; unsigned int bestArgc = 0;
         NSInteger guard = 0;
         while (cls && guard++ < 4 && !FLEXingLATIsSystemClassName(class_getName(cls))) {
@@ -804,14 +993,15 @@ static NSInteger FLEXingLATInvokeEndMethods(NSOrderedSet *owners, NSMapTable *de
                 NSString *name = NSStringFromSelector(method_getName(methods[i]));
                 // AppDelegate 只认带开屏/广告主语或进主页语义的方法，2 参回调只给 delegate。
                 if (argc == 4 && !isDelegate && !isAppDelegate) continue;
-                NSInteger score = FLEXingLATScoreEndSelector(name, isDelegate, isAppDelegate);
+                NSInteger score = FLEXingLATScoreEndSelector(name, isDelegate, isAppDelegate,
+                                                             ownerLooksLaunch);
                 if (score > bestScore) { bestScore = score; best = method_getName(methods[i]); bestArgc = argc - 2; }
             }
             free(methods);
             cls = class_getSuperclass(cls);
         }
         if (!best) continue;
-        [FLEXingLATEndFiredObjects() addObject:owner];
+        FLEXingLaunchAdTerminatorNoteEndedObject(owner);
         @try {
             if (bestArgc == 0) ((void (*)(id, SEL))objc_msgSend)(owner, best);
             else if (bestArgc == 1) ((void (*)(id, SEL, id))objc_msgSend)(owner, best, adObject);
@@ -841,9 +1031,73 @@ BOOL FLEXingLaunchAdTerminatorFinishSplash(UIView *anchor, NSString **outLayer) 
 
 static const void *kFLEXingLATHiddenByRuleKey = &kFLEXingLATHiddenByRuleKey;
 
+/// 只认开屏语义类名（比 ClassLooksLaunch 严格：后者为了装 S0 钩子也接受普通 AD 整词）。
+/// 信息流里的 AdCell / NativeAdView 被规则藏掉时不能被当成「规则处置了开屏」。
+static BOOL FLEXingLATNameLooksLaunch(NSString *name) {
+    if (name.length == 0) return NO;
+    if ([name hasPrefix:@"FLEX"] || [name hasPrefix:@"UI"] || [name hasPrefix:@"_UI"]) return NO;
+    NSString *lower = name.lowercaseString;
+    for (NSString *t in @[@"splash", @"launch", @"openscreen", @"startup", @"startad",
+                          @"startpage", @"startview", @"coldstart", @"welcome", @"kaiping",
+                          @"flash", @"spad"]) {
+        if ([lower containsString:t]) return YES;
+    }
+    return NO;
+}
+
+/// 视图这次被规则处理，是否算「对开屏的处置」：类名像开屏 / 祖先或窗口 / 顶层 VC 是开屏，
+/// 或该视图覆盖 ≥70% 窗口（开屏整屏容器）。只藏页面里某张信息流广告卡片不算，避免
+/// 备用跳过因为一条普通信息流规则就整轮让路。
+static BOOL FLEXingLATViewLooksLikeLaunchHandling(UIView *view) {
+    if (!view || ![view isKindOfClass:UIView.class]) return NO;
+    if (FLEXingLATNameLooksLaunch(NSStringFromClass(view.class))) return YES;
+    UIView *cursor = view.superview;
+    NSInteger depth = 0;
+    while (cursor && depth++ < 6) {
+        if (FLEXingLATNameLooksLaunch(NSStringFromClass(cursor.class))) return YES;
+        cursor = cursor.superview;
+    }
+    UIWindow *window = view.window;
+    if (!window) return NO;
+    if (FLEXingLATNameLooksLaunch(NSStringFromClass(window.class))) return YES;
+    UIViewController *top = window.rootViewController;
+    NSInteger guard = 0;
+    while (top && guard++ < 12) {
+        if (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
+            top = top.presentedViewController;
+        } else {
+            break;
+        }
+    }
+    if (top && (FLEXingLATNameLooksLaunch(NSStringFromClass(top.class)) ||
+                FLEXingLaunchAdTerminatorClassLooksLaunch(NSStringFromClass(top.class))) &&
+        top.isViewLoaded && top.view) {
+        // 只有藏在开屏 VC 视图树里的视图才算「处置开屏」：开屏盖在顶层时，后面首页
+        // 信息流里的 AdCell 被规则藏掉不属于开屏处置。
+        UIView *topView = top.view;
+        if (view == topView || [view isDescendantOfView:topView]) return YES;
+    }
+    if (window.bounds.size.width > 0 && window.bounds.size.height > 0) {
+        CGRect r = [view convertRect:view.bounds toView:window];
+        if (r.size.width >= window.bounds.size.width * 0.70 &&
+            r.size.height >= window.bounds.size.height * 0.70) return YES;
+    }
+    return NO;
+}
+
 void FLEXingLaunchAdTerminatorMarkViewHiddenByRule(UIView *view) {
     if (!view) return;
+    // 同一个视图只判定一次：持久隐藏的 layoutSubviews 钩子每轮布局都会走到这里，
+    // 不能把类名 / 窗口遍历放进布局热路径反复执行。
+    if (objc_getAssociatedObject(view, kFLEXingLATHiddenByRuleKey)) return;
     objc_setAssociatedObject(view, kFLEXingLATHiddenByRuleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!gLATRuleHandledLaunch && FLEXingLATViewLooksLikeLaunchHandling(view)) {
+        gLATRuleHandledLaunch = YES;
+    }
+}
+
+BOOL FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd(void) {
+    return gLATRuleHandledLaunch;
 }
 
 BOOL FLEXingLaunchAdTerminatorViewHiddenByRule(UIView *view) {

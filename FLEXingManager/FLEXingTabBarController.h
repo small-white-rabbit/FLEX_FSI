@@ -15,5 +15,7 @@
 
 /// 「用 FLEXing 打开」文件：切到「导入导出」页并把文件交给该页的文件导入链路。
 - (void)openImportForFileURL:(NSURL *)url;
+/// 首页「网络规则测试」入口：切到测试台并进入网络规则模式。
+- (void)openNetworkRuleMode;
 
 @end

@@ -36,6 +36,11 @@ typedef void (^FLEXingAdProbeCompletion)(NSArray<NSDictionary *> *candidates,
 + (NSArray<NSString *> *)webAdSelectors;
 + (BOOL)isWebAdInjectionEnabled;
 
+/// 独立网络规则引擎（DNS + URL Loading + WKContentRuleList）使用的 WebView 规则。
+/// 传入 WKContentRuleList JSON 字符串（空/nil 即关闭并卸载）；内部异步编译，
+/// 新创建或后续导航的 WKWebView 自动挂载编译好的规则列表。
++ (void)setNetworkContentBlockerJSON:(nullable NSString *)json;
+
 /// 已下线：自定义域名名单入口已从 Manager 删除，installer 恒传空名单 + NO。
 /// 保留 API 仅用于读取/清理旧配置，不再注册拦截。
 + (void)setCustomBlockedHosts:(NSArray<NSString *> *)hosts enabled:(BOOL)enabled;

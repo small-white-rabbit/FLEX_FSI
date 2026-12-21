@@ -42,6 +42,10 @@ NSArray<NSString *> *FLEXingRootPrefixCandidates(void);
 
 NSString *FLEXingPreferencesPath(void);
 NSDictionary *FLEXingLoadPreferences(void);
+/// 共享偏好读-改-写事务锁（可重入）。同一进程内多个线程/队列写偏好时，必须用
+/// `@synchronized(FLEXingPreferencesTransactionLock())` 包住整个「读全量 → 改键 →
+/// 写全量」，否则并发写入会互相覆盖（如开关后台落盘与离开页面时保存并发）。
+NSRecursiveLock *FLEXingPreferencesTransactionLock(void);
 
 // ─── 启动链路追踪（注入诊断）──────────────────────────────────────────────
 // tweak 若被注入器静默拒载，宿主进程不崩溃、不报错、不产生任何日志。因此 %ctor
@@ -49,13 +53,26 @@ NSDictionary *FLEXingLoadPreferences(void);
 // 不依赖 FLEX 面板、不读写共享 plist，也不怕多进程并发覆盖。
 NSString *FLEXingLaunchTracePath(void);
 void FLEXingTraceLaunch(NSString *event, NSString *detail);
+/// 本次进程启动的唯一标识（`pid-随机串`）。写入 `ctor.reached` 与 `launch.result`，
+/// 读侧用它把同一次冷启动的 trace 行归组：日志被裁剪丢掉 `ctor.reached` 时，
+/// 仍能凭 `launch.result` 里的标识恢复这条启动记录，而不是错挂到上一次启动。
+NSString *FLEXingCurrentLaunchID(void);
+/// 结构化启动结论（`launch.result` 行）：在旧 `launch.summary` 之外追加一行机器可读结果，
+/// 旧 `launch.summary` 原样保留以兼容旧日志/旧解析。
+/// status：ok / adskip / unauthorized / safemode / not_enabled / non_ui / manager。
+void FLEXingTraceLaunchResult(NSString *status, NSInteger rules, NSInteger l1Ok,
+                              NSInteger l1Fail, NSInteger l2l3, NSInteger adskip);
 NSString *FLEXingLaunchTraceContents(void);
+/// 读侧：逐个候选文件取尾部（单文件最多 64KB、按行边界对齐），返回按文件分开的文本段
+/// （含 `--- path ---` 头）。旧 `FLEXingLaunchTraceContents` 把所有容器拼成一份再整体
+/// 截断，跨 App 时只留下路径顺序末尾的 App；诊断页改用本接口后各 App 记录都能保留。
+NSArray<NSString *> *FLEXingLaunchTraceFileSnippets(void);
 BOOL FLEXingClearLaunchTrace(void);
-/// 1.7.32（审查 F1-4）：注入诊断 trace 总开关。默认开；关闭后注入侧不再往任何
-/// App 容器写 trace 文件（含设置 / 信息等未准入进程）。进程内缓存，运行中切换
-/// 下次冷启动生效。
+/// 2.3.62：注入诊断 trace 恒开。1.7.32 的「注入诊断 trace」总开关在 2.3.0 重构
+/// 设置页时随 UI 一起删除，但注入侧还在读共享偏好里的旧值——曾被关过的设备从此
+/// 所有 App 都静默不写 trace（诊断页永远「暂无启动记录」）。现在不再读取/写入
+/// 该偏好，函数仅为兼容旧调用点保留，恒返回 YES。
 BOOL FLEXingDiagnosticsEnabled(void);
-void FLEXingSetDiagnosticsEnabled(BOOL enabled);
 /// 诊断页专用：逐条列出 trace 候选路径的「存在 / 可写 / errno」。
 /// 让「一条 trace 都没写成功」与「tweak 根本没注入」两种情况能被区分开。
 NSString *FLEXingLaunchTraceWriteTestReport(void);

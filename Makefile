@@ -77,9 +77,6 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = FLEXing
 $(TWEAK_NAME)_GENERATOR = internal
 $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
-	Shared/Startup/FLEXingStartupProtocol.m \
-	Shared/Startup/FLEXingStartupStore.m \
-	Patches/Startup/FLEXingStartupProbe.m \
 	Shared/FLEXingAppConfig.m \
 	Shared/FLEXingNavigationController.m \
 	Shared/FLEXingPathSearch.m \
@@ -127,6 +124,9 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Patches/FLEXingAdVerification.m \
 	Patches/FLEXingAdCaseStore.m \
 	Patches/FLEXingNetworkAdBlocker.m \
+	Patches/FLEXingNetworkFilterRuntime.m \
+	Shared/FLEXingNetworkRuleModel.m \
+	Shared/FLEXingNetworkRuleStore.m \
 	Patches/FLEXingAdConfigRewriter.m \
 	Patches/FLEXingDataFlowAnalyzer.m \
 	Patches/FLEXingHitStats.m \
@@ -148,7 +148,6 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 APPLICATION_NAME = FLEXingManager
 FLEXingManager_FILES = \
 	FLEXingManager/main.m \
-	FLEXingManager/StartupExplorer/FLEXingStartupExplorerController.m \
 	FLEXingManager/FLEXingAppDelegate.m \
 	FLEXingManager/FLEXingCIContextGuard.m \
 	FLEXingManager/FLEXingTabBarController.m \
@@ -158,17 +157,21 @@ FLEXingManager_FILES = \
 	FLEXingManager/FLEXingPatchListViewController.m \
 	FLEXingManager/FLEXingDataViewController.m \
 	FLEXingManager/FLEXingRuleExportViewController.m \
+	FLEXingManager/FLEXingRuleExporter.m \
 	FLEXingManager/FLEXingImportPreviewViewController.m \
 	FLEXingManager/FLEXingSettingsViewController.m \
+	FLEXingManager/FLEXingInjectionDiagnosticsViewController.m \
 	FLEXingManager/FLEXingAppsViewController.m \
 	FLEXingManager/FLEXingAppSettingsViewController.m \
-	FLEXingManager/FLEXingAdFamilyMemoryViewController.m \
-	FLEXingManager/FLEXingAdMemoryCenterViewController.m \
 	FLEXingManager/FLEXingUsageViewController.m \
+	FLEXingManager/FLEXingNetworkSubscriptionManager.m \
+	FLEXingManager/FLEXingSubscriptionViewController.m \
+	FLEXingManager/FLEXingNetworkRuleListViewController.m \
+	FLEXingManager/FLEXingNetworkRuleEditorViewController.m \
+	FLEXingManager/FLEXingNetworkMatchTestViewController.m \
+	Shared/FLEXingNetworkRuleModel.m \
+	Shared/FLEXingNetworkRuleStore.m \
 	Shared/FLEXingConfig.m \
-	Shared/Startup/FLEXingStartupProtocol.m \
-	Shared/Startup/FLEXingStartupStore.m \
-	Shared/Startup/FLEXingStartupReportBuilder.m \
 	Shared/FLEXingAppConfig.m \
 	Shared/FLEXingNavigationController.m \
 	Shared/FLEXingPathSearch.m \
@@ -189,6 +192,8 @@ FLEXingManager_FILES = \
 # CoreImage：FLEXingCIContextGuard 需要 kCIContextUseSoftwareRenderer 常量与
 # CIContext 类符号（分享面板「更多」闪退修复）。系统公共框架，全机型可用。
 FLEXingManager_FRAMEWORKS = UIKit Foundation CoreFoundation CoreImage
+# zlib：导出 gzip 压缩（.json.gz）与导入自动解压（FLEXingRuleExporter）。
+FLEXingManager_LDFLAGS += -lz
 FLEXingManager_CFLAGS += -DFLEXING_MANAGER_APP=1 -fobjc-arc -w -IShared -IPatches -IFLEXingManager
 FLEXingManager_INSTALL_PATH = /Applications
 FLEXingManager_RESOURCE_DIRS = FLEXingManager/Resources

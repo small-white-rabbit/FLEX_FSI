@@ -31,8 +31,9 @@
     FLEXingSettingsViewController *settings =
         [[FLEXingSettingsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
 
-    // 底部四页：首页、测试台、导入导出、设置。
-    // 启动探索入口已移到「测试台」左上角 FSL，随当前选中 App 带入默认目标。
+    // 底部四页：首页（状态/应用开关）、测试台（按 App 切换的规则列表）、
+    // 导入导出（规则导入导出）、设置。
+    // 导入导出统一收进第三页，别处不再放重复入口。
     self.viewControllers = @[
         [self navigationControllerWithRoot:home
                                      title:@"首页"
@@ -61,10 +62,22 @@
     return navigationController;
 }
 
+- (void)openNetworkRuleMode {
+    [self loadViewIfNeeded];
+    self.selectedIndex = 1;
+    UINavigationController *navigation = (UINavigationController *)self.selectedViewController;
+    if (![navigation isKindOfClass:UINavigationController.class]) return;
+    [navigation popToRootViewControllerAnimated:NO];
+    UIViewController *root = navigation.viewControllers.firstObject;
+    if ([root isKindOfClass:FLEXingPatchListViewController.class]) {
+        [(FLEXingPatchListViewController *)root selectNetworkRuleMode];
+    }
+}
+
 - (void)openImportForFileURL:(NSURL *)url {
     if (!url.isFileURL) return;
 
-    // 冷启动时各页控制器要到 viewDidLoad 才建好，先强制加载再切页。
+    // 冷启动时四页控制器要到 viewDidLoad 才建好，先强制加载再切页。
     [self loadViewIfNeeded];
     self.selectedIndex = 2;
 

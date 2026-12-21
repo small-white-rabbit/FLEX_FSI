@@ -15,6 +15,7 @@
 #import "FLEXingLaunchGuard.h"
 #import "FLEXingLazyLoadController.h"
 #import "FLEXingNetworkAdBlocker.h"
+#import "FLEXingNetworkFilterRuntime.h"
 #import "FLEXingHitReporter.h"
 #import "FLEXingGlobalAdScoutController.h"
 #import "FLEXingLaunchAdTerminator.h"
@@ -68,10 +69,11 @@ static void _flexpatch_image_added(const struct mach_header *mh, intptr_t slide)
 static NSTimeInterval gFLEXingLaunchSkipWatcherMark = 0;
 static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
     if (bundleID.length == 0) return;
-    // 备用跳过也是「规则」的一种：首页总开关写下的 PatchesEnabled=NO 必须同时
-    // 停掉它，否则只开了备用跳过的 App 在关闭开关后仍会扫描 / 合成点击。
-    BOOL enabled = FLEXingIsAdSkipFallbackEnabledForBundle(bundleID)
-        && FLEXingIsPatchesEnabled(bundleID);
+    // 备用跳过是独立的单 App 开关：只开它、关掉 FLEX 面板与去广告 / Hook 规则时
+    // 也要工作（Tweak.xm 里为此专门保留了只走 installForCurrentBundle 的分支）。
+    // 这里绝不能再叠加 FLEXingIsPatchesEnabled 门禁——首页总开关会写下
+    // PatchesEnabled=NO，叠加后开关明明开着也会被直接拦死，表现就是「没任何效果」。
+    BOOL enabled = FLEXingIsAdSkipFallbackEnabledForBundle(bundleID);
     // 无论是否启动都落一条 trace：过去无从区分「开关没读到」与「扫描没跑」，
     // 现在诊断页能直接看到这两个 App 有没有被判定为开启。
     FLEXingTraceLaunch(enabled ? @"adskip.config.enabled" : @"adskip.config.disabled",
@@ -97,33 +99,79 @@ static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
             if (FLEXingScoutLaunchSkipDidFire()) return;
             FLEXingScoutTryLearnedSkipTap();
         });
-        for (NSInteger pass = 1; pass <= 33; pass++) {
+        // 2.3.85：开屏常在启动后 0.2~0.8s 才挂出。记忆抢跑此前只挂在 0.12s 与 0.3s
+        // 扫描网格上，窗口晚出现就会错过最近一拍、要等下一拍才点。这里在前 2 秒每
+        // 0.06s 做一次「仅记忆抢跑」轻量脉冲（不扫描、不识别；无记忆或已有 pending
+        // 时函数开头即返回），开屏一出现 60ms 内就能按记忆坐标点掉。
+        for (NSInteger tick = 1; tick <= 31; tick++) {
             dispatch_after(
-                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(pass * 0.3 * NSEC_PER_SEC)),
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.12 + tick * 0.06) * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+                if (FLEXingScoutLaunchSkipDidFire()) return;
+                FLEXingScoutTryLearnedSkipTap();
+            });
+        }
+        // 2.3.81：基准 33 轮；10 秒后若已确认开屏仍在屏上（广告延迟出现 /
+        // 倒计时很长 / 跳过按钮晚出），进入 1 秒一次的低频延长观察，硬上限 20 秒。
+        // 2.3.82：启动耗时通常 <10 秒，首轮提前到 0.15s（比 0.3s 早一拍命中开屏），
+        // 其余维持 0.3s 节奏；延长阶段仍为 1 秒一次低频。
+        for (NSInteger pass = 1; pass <= 43; pass++) {
+            double delay = (pass <= 33)
+                ? (0.15 + (pass - 1) * 0.3)     // 0.15, 0.45, 0.75 ... 9.75s
+                : (9.75 + (pass - 33) * 1.0);   // 10.75 ... 19.75s 低频延长
+            dispatch_after(
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                 dispatch_get_main_queue(), ^{
                 if (pass == 33) {
-                    // 窗口最后一轮：先复核 pending（广告常在窗口末端才撤掉），
+                    // 窗口基准轮：先复核 pending（广告常在窗口末端才撤掉），
                     // 否则最后一次触发永远等不到确认，坐标也就不会落盘。
                     FLEXingScoutFlushLaunchSkipPending();
-                    FLEXingScoutDisarmLaunchSkipHooks();
-                    FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
-                    // 窗口到此结束：不再扫描、不再合成点击。旧版这一轮 disarm 之后
-                    // 还会继续往下跑完整的扫描 + 注入，正好撞在用户启动后下滑首页
-                    // 信息流的时刻（1.7.40 中国移动闪退的时间点）。
+                    if (!FLEXingScoutLaunchAdStillObservable()) {
+                        FLEXingScoutDisarmLaunchSkipHooks();
+                        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+                        return;
+                    }
+                    FLEXingTraceLaunch(@"adskip.watcher.extend",
+                        [NSString stringWithFormat:@"%@ base=10.0 cap=20.0", bundleID]);
                     return;
                 }
                 if (FLEXingScoutLaunchSkipDidFire()) {
-                    // 提前确认成功会让第 33 轮的 Disarm 永远不执行；这里补一次，
-                    // 保证 5 个 UIKit 高频 hook 的 IMP 在窗口结束前被还原。
-                    FLEXingScoutDisarmLaunchSkipHooks();
+                    // 2.3.86：不再一成功就还原钩子。有些 App 同一次冷启动有多套开屏
+                    // （先自家启动页 / 占位跳过，随后 SDK 开屏）；钩子保持武装直到
+                    // 基准轮 / 硬上限统一 disarm，第二套开屏的「跳过」入窗时由
+                    // TrySkipHookedViewNow 的 hook.rearm 分支严格校验后继续处理。
+                    // 正常首页没有确认开屏容器，注入总闸会拒绝，不会乱点。
                     return;
                 }
                 // 用 watcher 启动时的单调时钟基准。此前误用 systemUptime（设备开机
                 // 时长），开机超过 10 秒后恒 >10，导致 33 次扫描全部在扫描前 return、
                 // 功能完全空转——这是连续五轮「没用」的真正根因。
-                if (FLEXingProcessElapsedSinceLaunch() - gFLEXingLaunchSkipWatcherMark > 10.5) {
+                if (FLEXingProcessElapsedSinceLaunch() - gFLEXingLaunchSkipWatcherMark > 20.5) {
                     FLEXingScoutFlushLaunchSkipPending();
                     FLEXingScoutDisarmLaunchSkipHooks();
+                    FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+                    return;
+                }
+                if (pass > 33) {
+                    // 延长观察期：广告已不在屏上（或只剩首页）就立即收尾，不再空转。
+                    if (!FLEXingScoutLaunchAdStillObservable()) {
+                        FLEXingScoutFlushLaunchSkipPending();
+                        FLEXingScoutDisarmLaunchSkipHooks();
+                        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+                        return;
+                    }
+                    if (FLEXingScoutTrySkipVisibleLaunchAd()) {
+                        FLEXingScoutMarkLaunchSkipFired();
+                        FLEXingScoutDisarmLaunchSkipHooks();
+                        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+                        return;
+                    }
+                    // 硬上限最后一轮：先复核 pending 后必定收尾。
+                    if (pass == 43) {
+                        FLEXingScoutFlushLaunchSkipPending();
+                        FLEXingScoutDisarmLaunchSkipHooks();
+                        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+                    }
                     return;
                 }
                 // 位置记忆抢跑：已学过跳过坐标的 App，在广告刚出现时先按记忆点一次。
@@ -133,11 +181,14 @@ static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
                 // TrySkip 返回 YES 只代表「pending 已确认成功 / 换满通道可收尾」；
                 // 本轮刚发起的触发返回 NO，由下一轮开头的 FLEXingScoutValidatePendingSkip
                 // 复核广告是否真的消失，不再「打偏一次即永久停」。
-                // 抢跑已登记 pending 时本轮不再叠加识别，避免同一帧重复点击。
-                if (!learnedFired && FLEXingScoutTrySkipVisibleLaunchAd()) {
+                // 抢跑已登记 pending 时本轮不再叠加识别，避免同一帧重复点击；
+                // 2.3.80：但必须单独复核 pending，否则抢跑这一击无人验证、
+                // 坐标不落盘，下一次冷启动就没有记忆可用（表现为抢跑兜底失效）。
+                if (learnedFired) FLEXingScoutValidateLaunchSkipPendingOnly();
+                else if (FLEXingScoutTrySkipVisibleLaunchAd()) {
                     FLEXingScoutMarkLaunchSkipFired();
-                    FLEXingScoutDisarmLaunchSkipHooks();
-                    FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+                    // 2.3.86：钩子保留到基准轮 / 硬上限，供多套开屏的后续一次重新武装。
+                    FLEXingTraceLaunch(@"adskip.watcher.firstDone", bundleID);
                 }
             });
         }
@@ -223,10 +274,21 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // 不装规则、不启后台扫描、不注册窗口监听；运行中授权后再靠热重载恢复。
     if (!FLEXingIsBundleAdmittedForPatches(bundleID)) {
         NSLog(@"[FlexPatch] %@ 未在「应用加载」里授权或已关闭规则，跳过全部规则安装", bundleID);
-        // 1.9.16：未授权是「保存规则后热重载没反应」最常见的原因 —— 规则根本没装。
-        //         给一句清晰结论，诊断页一眼就能定位。
-        FLEXingTraceLaunch(@"launch.summary",
-            [NSString stringWithFormat:@"已跳过：未在「应用加载」里授权去广告 / Hook 规则（%@）", bundleID]);
+        // 2.3.61：只开「开屏处理（备用跳过）」、没开 FLEX / 补丁的 App 也会走到这里——
+        // 上面的 watcher 已经武装，旧文案仍写「已跳过：未授权」会把实际在跑的备用跳过
+        // 说成被跳过。这里单独判出来：注入成功，只是仅备用跳过、0 条规则。
+        BOOL adskipOnly = FLEXingIsAdSkipFallbackEnabledForBundle(bundleID) &&
+                          !FLEXingIsBundleEnabled(bundleID);
+        if (adskipOnly) {
+            FLEXingTraceLaunch(@"launch.summary", @"注入成功：仅启用开屏备用跳过（0 条规则）");
+            FLEXingTraceLaunchResult(@"adskip", 0, 0, 0, 0, 1);
+        } else {
+            // 1.9.16：未授权是「保存规则后热重载没反应」最常见的原因 —— 规则根本没装。
+            //         给一句清晰结论，诊断页一眼就能定位。
+            FLEXingTraceLaunch(@"launch.summary",
+                [NSString stringWithFormat:@"已跳过：未在「应用加载」里授权去广告 / Hook 规则（%@）", bundleID]);
+            FLEXingTraceLaunchResult(@"unauthorized", 0, 0, 0, 0, 0);
+        }
         // 与热重载的撤销分支共用同一份停机清单（含命中统计、海报拦截、自愈），
         // 以前这里只停两个模块，剩下几个要等到重启才自然消失。
         [self _teardownAllModules];
@@ -252,6 +314,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
         // 1.9.16：安全模式下规则全停，热重载也不会真正加载规则，诊断页明确标「已暂停」。
         FLEXingTraceLaunch(@"launch.summary",
             [NSString stringWithFormat:@"已暂停：安全模式（连续崩溃，已自动暂停 %@ 的全部规则）", bundleID]);
+        FLEXingTraceLaunchResult(@"safemode", 0, 0, 0, 0, 0);
         // 幂等停机：安全模式必须在「什么都不改宿主」的状态下运行。
         [[FLEXingPlaceholderHealer sharedHealer] stop];
         [[FLEXingFeedAdHider sharedHider] stop];
@@ -268,6 +331,9 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // 之后、安全模式判定之后的第一站：授权进程在 App 创建任何 WKWebView 之前把它们装好，
     // 零规则进程也不会漏（运行中新增网页规则时旧 WebView 靠它接管）。内部幂等、再判一次准入。
     [FLEXingNetworkAdBlocker armHooksIfAllowed];
+    // 独立网络规则引擎（DNS + URL Loading + WKContentRuleList）：与旧域名拦截互不相关，
+    // 在这里（准入 + 安全模式之后）启动；内部幂等并自行监听网络规则 Darwin 通知。
+    [FLEXingNetworkFilterRuntime startForBundle:bundleID];
 
     // 服务端广告配置键改写：红果这类「剧集中间插入广告 / 直播间 / 商品卡」由服务端
     // 配置开关控制，视图和数据条目上都没有广告标记。只改写用户导入情报里的已知
@@ -304,6 +370,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
         //         运行中新增规则会热重载生效。诊断页要与「注入失败」区分开。
         FLEXingTraceLaunch(@"launch.summary",
             [NSString stringWithFormat:@"注入成功：%@ 暂无启用规则（保存规则后会热重载）", bundleID]);
+        FLEXingTraceLaunchResult(@"ok", 0, 0, 0, 0, 0);
         // 1.7.30：没有规则时没有任何行该被自愈收掉。除了不启动，还要主动停掉
         // —— 运行中把规则删光时，之前启动的守护会把整个列表的空白行一直收下去。
         [[FLEXingPlaceholderHealer sharedHealer] stop];
@@ -446,6 +513,8 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
             (unsigned long)snapshot.rules.count,
             (long)l1Success, (long)l1Failed,
             (unsigned long)l2l3Rules.count]);
+    FLEXingTraceLaunchResult(@"ok", (NSInteger)snapshot.rules.count, (NSInteger)l1Success,
+                             (NSInteger)l1Failed, (NSInteger)l2l3Rules.count, 0);
     FLEXingTraceLaunch(@"install.done", @"constructor install finished");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -741,6 +810,8 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     [[FLEXingViewEngine sharedEngine] unregisterAllDeferredRules];
     [[FLEXingViewEngine sharedEngine] uninstallAllPersistentRules];
     [FLEXingNetworkAdBlocker setEnabled:NO hostKeywords:nil];
+    // 独立网络规则引擎同步停机（撤销授权 / 安全模式 / 全部卸载共用此清单）。
+    [FLEXingNetworkFilterRuntime stop];
     [[FLEXingPlaceholderHealer sharedHealer] stop];
     [[FLEXingFeedAdHider sharedHider] stop];
     [[FLEXingFeedAdDataFilter sharedFilter] stop];
@@ -800,9 +871,15 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     FLEXingTraceLaunch(@"install.network.selectors",
         [NSString stringWithFormat:@"selectors=%lu", (unsigned long)selectors.count]);
     [FLEXingNetworkAdBlocker setWebAdSelectors:selectors];
-    // 网络层域名拦截彻底关闭，恢复 App 原始网络行为。
+    // 旧的实验性域名拦截保持关闭（方法论规则与网络规则分离）。
     [FLEXingNetworkAdBlocker setEnabled:NO hostKeywords:nil];
     [FLEXingNetworkAdBlocker setCustomBlockedHosts:@[] enabled:NO];
+    // 独立网络规则引擎：每次规则热重载确保已启动（冷启动未授权后运行中授权场景）
+    // 并同步刷新网络规则匹配器。
+    if (self.currentBundleID.length > 0) {
+        [FLEXingNetworkFilterRuntime startForBundle:self.currentBundleID];
+    }
+    [FLEXingNetworkFilterRuntime reload];
     FLEXingTraceLaunch(@"install.network.flags.done", @"ok");
 }
 

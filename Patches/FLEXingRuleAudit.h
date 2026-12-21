@@ -90,9 +90,37 @@ BOOL FLEXingRuleAuditStatusIsInstalled(NSString * _Nullable status);
 BOOL FLEXingRuleAuditStatusIsWaiting(NSString * _Nullable status);
 BOOL FLEXingRuleAuditStatusIsFailure(NSString * _Nullable status);
 
+/// 安装结果归类（管理 App「清理未成功规则」按类别批量停用 / 删除）：
+///   Installed  已安装（installed / installedForward）
+///   Pending    已装载 · 待触发（pending；随本轮装载等待视图/调用触发，不算失败）
+///   Waiting    等待中（类未加载 / 等页面出现 / 需重启 / 未校验）
+///   Failed     装不上（方法不存在 / Hook 失败 / 签名不符 / 不支持等明确失败）
+///   Unknown    无状态 / 未检测（App 从未上报：未运行过，或规则是上次启动后新增的，无法判断）
+typedef NS_ENUM(NSInteger, FLEXingRuleInstallOutcome) {
+    FLEXingRuleInstallOutcomeInstalled = 0,
+    FLEXingRuleInstallOutcomePending,
+    FLEXingRuleInstallOutcomeWaiting,
+    FLEXingRuleInstallOutcomeFailed,
+    FLEXingRuleInstallOutcomeUnknown,
+};
+FLEXingRuleInstallOutcome FLEXingRuleAuditInstallOutcomeForStatus(NSString * _Nullable status);
+
+/// 同一 L1 方法（className + selector + isClassMethod）在引擎里只会安装第一条
+/// （幂等键不含动作/值）。这里返回「多余重复记录」的 ruleUUID 集合：
+/// 每组保留已安装的那条（没有则保留列表第一条），其余视为重复待清理。
+FOUNDATION_EXPORT NSSet<NSString *> *FLEXingRuleDuplicateExtraUUIDs(NSArray<FLEXingRule *> * _Nullable rules);
+
 /// 是否建议「待复查 / 停用」：跨 App 版本持续无效，或样本足够但无效占多数。
 /// 只做建议，不会自动修改规则；页面提供一键停用入口。
 BOOL FLEXingRuleAuditEntryShouldRetire(NSDictionary * _Nullable entry);
+
+/// 自动清理候选：规则启用中、不是弃用的旧动作，且检查结果有足够反证
+/// （建议停用 / 方法层疑似无效 / 视图层无效占多数）。只做判定，不改规则。
+BOOL FLEXingRuleAuditRuleShouldAutoClean(FLEXingRule * _Nullable rule,
+                                         NSDictionary * _Nullable entry);
+
+/// 自动清理原因短句（确认框 / 提示里用）；非候选返回空串。
+NSString *FLEXingRuleAuditAutoCleanReason(NSDictionary * _Nullable entry);
 
 @interface FLEXingRuleAudit : NSObject
 
@@ -119,6 +147,13 @@ BOOL FLEXingRuleAuditEntryShouldRetire(NSDictionary * _Nullable entry);
 
 /// 清掉本 App 的检查记录（内存 + 落盘文件）。
 + (void)resetForBundle:(NSString *)bundleID;
+
+/// 清理指定 UUID 的检查记录（内存 + 属于该 bundle 的落盘文件），返回清理条数。
+/// 删 / 停用规则后调用，避免全部 App 视图留下「只剩检查记录」的孤儿行。
++ (NSUInteger)removeRecordsForUUIDs:(NSArray<NSString *> *)uuids forBundle:(NSString *)bundleID;
+
+/// 清理不在 validUUIDs 里的残留检查记录（规则早已删除但记录还在）。
++ (NSUInteger)pruneRecordsNotInUUIDs:(NSSet<NSString *> *)validUUIDs forBundle:(NSString *)bundleID;
 
 /// 把一条规则 + 统计条目摊平成可读文本（详情页 / 剪贴板）。
 /// hitCount 传跨层命中数（FLEXingHitStats），entry 里的 hits 只覆盖视图层。

@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingAppSettingsViewController.h"
+#import "FLEXingDesignSystem.h"
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import "../Shared/FLEXingConfig.h"
@@ -16,6 +17,15 @@
 
 static NSString * const FLEXingAppNameKey = @"name";
 static NSString * const FLEXingAppBundleIDKey = @"bundleIdentifier";
+
+/// 规则是否为 BOOL 值类型：优先用已存的 valueType，旧规则退回按 typeEncoding 推断。
+static BOOL FLEXingRuleIsBooleanValueRule(FLEXingRule *rule) {
+    FLEXingRuleValueType type = rule.valueType;
+    if (type == FLEXingRuleValueTypeVoid && rule.typeEncoding.length > 0) {
+        type = FLEXingRuleValueTypeForTypeEncoding(rule.typeEncoding);
+    }
+    return type == FLEXingRuleValueTypeBoolean;
+}
 
 /// 目标 App 当前版本（LSApplicationProxy 私有接口）。取不到返回 nil：
 /// 这种情况整页不标「版本待复核」，避免把「读不到版本」误判成「App 已升级」。
@@ -185,7 +195,7 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // 测试台的 FLEX 快速开关与这里共用同一份配置；每次出现都重读，
+    // 测试台分组头的 FLEX 三段开关与这里共用同一份配置；每次出现都重读，
     // 避免已经入栈的详情页仍显示旧状态。
     NSString *bundleIdentifier = self.applicationInfo[FLEXingAppBundleIDKey] ?: @"";
     self.stateControl.selectedSegmentIndex = [self stateIndexForBundle:bundleIdentifier];
@@ -830,7 +840,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<FLEXingRule *> *targets = [self selectedRules];
     if (targets.count == 0) return;
 
-    NSArray<NSArray *> *options = @[
+    NSMutableArray<NSArray *> *options = [NSMutableArray arrayWithArray:@[
         @[@(FLEXingRuleActionHidden),              @"隐藏元素（自动回收空白）",     @(FLEXingRuleLayerL2)],
         @[@(FLEXingRuleActionAlphaZero),           @"透明并禁用交互",              @(FLEXingRuleLayerL2)],
         @[@(FLEXingRuleActionDisableInteraction),  @"禁用元素交互",               @(FLEXingRuleLayerL2)],
@@ -839,11 +849,35 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         @[@(FLEXingRuleActionReturnValue),         @"覆盖返回值（L1）",           @(FLEXingRuleLayerL1)],
         @[@(FLEXingRuleActionSetArgument),         @"修改参数（L1）",             @(FLEXingRuleLayerL1)],
         @[@(FLEXingRuleActionCallOrigThenOverride),@"调用后覆盖（L1）",           @(FLEXingRuleLayerL1)],
-    ];
+    ]];
+
+    // 选中的规则里有 BOOL 值类型时，提供批量改成 NO / YES 的快捷动作。
+    NSUInteger boolEligible = 0;
+    for (FLEXingRule *rule in targets) {
+        if (rule.layer == FLEXingRuleLayerL1 && FLEXingRuleIsBooleanValueRule(rule)) {
+            boolEligible++;
+        }
+    }
+    if (boolEligible > 0) {
+        NSUInteger insertIndex = options.count;
+        for (NSUInteger i = 0; i < options.count; i++) {
+            if ([options[i][0] integerValue] == FLEXingRuleActionReturnValue) {
+                insertIndex = i + 1;
+                break;
+            }
+        }
+        NSArray<NSArray *> *boolOptions = @[
+            @[@(FLEXingRuleActionReturnValue), @"覆盖返回值为 NO（BOOL）",  @(FLEXingRuleLayerL1), @"NO"],
+            @[@(FLEXingRuleActionReturnValue), @"覆盖返回值为 YES（BOOL）", @(FLEXingRuleLayerL1), @"YES"],
+        ];
+        [options insertObjects:boolOptions
+                     atIndexes:[NSIndexSet indexSetWithIndexesInRange:
+                                NSMakeRange(insertIndex, boolOptions.count)]];
+    }
 
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:[NSString stringWithFormat:@"批量设置动作（%lu 条）", (unsigned long)targets.count]
-                         message:@"不兼容当前规则 layer 的动作将自动跳过"
+                         message:@"不兼容当前规则 layer / 值类型的动作将自动跳过"
                   preferredStyle:UIAlertControllerStyleActionSheet];
 
     __weak typeof(self) weakSelf = self;
@@ -851,9 +885,14 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         FLEXingRuleAction newAction = (FLEXingRuleAction)[option[0] integerValue];
         NSString *title = option[1];
         FLEXingRuleLayer requiredLayer = (FLEXingRuleLayer)[option[2] integerValue];
+        NSString *boolLiteral = option.count > 3 ? option[3] : nil;
 
         NSUInteger eligible = 0;
-        for (FLEXingRule *rule in targets) if (rule.layer == requiredLayer) eligible++;
+        for (FLEXingRule *rule in targets) {
+            if (rule.layer != requiredLayer) continue;
+            if (boolLiteral.length > 0 && !FLEXingRuleIsBooleanValueRule(rule)) continue;
+            eligible++;
+        }
         NSString *fullTitle = eligible == targets.count
             ? title
             : [NSString stringWithFormat:@"%@ · 仅 %lu/%lu 条兼容", title,
@@ -863,7 +902,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
                                                  style:UIAlertActionStyleDefault
                                                handler:^(UIAlertAction *a) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
-            [strongSelf applyBatchAction:newAction requiredLayer:requiredLayer toRules:targets];
+            if (boolLiteral.length > 0) {
+                [strongSelf applyBatchBoolReturnValue:boolLiteral
+                                        requiredLayer:requiredLayer
+                                              toRules:targets];
+            } else {
+                [strongSelf applyBatchAction:newAction requiredLayer:requiredLayer toRules:targets];
+            }
         }]];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -903,10 +948,47 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [self showAlertWithTitle:@"批量修改完成" message:message];
 }
 
+/// 批量把 BOOL 规则改成「覆盖返回值 = NO / YES」。
+- (void)applyBatchBoolReturnValue:(NSString *)literal
+                    requiredLayer:(FLEXingRuleLayer)requiredLayer
+                          toRules:(NSArray<FLEXingRule *> *)rules {
+    NSUInteger applied = 0, skipped = 0;
+    NSMutableArray<FLEXingRule *> *changed = [NSMutableArray array];
+    FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
+    for (FLEXingRule *rule in rules) {
+        FLEXingRule *current = [store localRuleWithUUID:rule.ruleUUID];
+        if (!current) continue;
+        if (current.layer != requiredLayer || !FLEXingRuleIsBooleanValueRule(current)) {
+            skipped++;
+            continue;
+        }
+        current.action = FLEXingRuleActionReturnValue;
+        current.valueType = FLEXingRuleValueTypeBoolean;
+        current.value = literal;
+        [changed addObject:current];
+        applied++;
+    }
+
+    NSError *error = nil;
+    if (changed.count > 0) {
+        [store saveLocalRulesMerged:changed error:&error];
+    }
+    [self exitSelectMode];
+    [self reloadRules];
+
+    NSMutableString *message = [NSMutableString stringWithFormat:
+        @"已将 %lu 条 BOOL 规则设为「覆盖返回值 = %@」。", (unsigned long)applied, literal];
+    if (skipped > 0) {
+        [message appendFormat:@"\n\n跳过 %lu 条：不是 L1 方法规则或不是 BOOL 值类型。", (unsigned long)skipped];
+    }
+    if (error) [message appendFormat:@"\n\n保存失败：%@", error.localizedDescription];
+    [self showAlertWithTitle:@"批量修改完成" message:message];
+}
+
 #pragma mark - UITableView
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 4;
+    return 5;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -979,7 +1061,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         : UITableViewCellSelectionStyleNone;
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    cell.backgroundColor = FLEXingDSColorSurface();
     cell.textLabel.textColor = UIColor.labelColor;
     cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     cell.textLabel.numberOfLines = 1;
@@ -1047,7 +1129,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (self.rules.count == 0) {
             ruleCell.nameLabel.text = @"暂无规则";
             ruleCell.nameLabel.textColor = UIColor.secondaryLabelColor;
-            [ruleCell setTargetText:nil];
+            [ruleCell setTargetText:nil dotColor:nil];
             ruleCell.actionLabel.text = @"在目标 App 内选取元素后会自动同步到这里";
             return cell;
         }
@@ -1112,7 +1194,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
     [thirdParts addObject:layerTag];
     if (status.length > 0) [thirdParts addObject:status];
-    [ruleCell setTargetText:secondLine];
+    [ruleCell setTargetText:secondLine dotColor:FLEXingRuleValueTypeDotColor(displayType)];
     ruleCell.actionLabel.text = [thirdParts componentsJoinedByString:@" · "];
     ruleCell.actionLabel.textColor = versionReview
         ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor;
@@ -1138,13 +1220,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 底色标识：最近批量启用=浅绿；最近批量停用=浅红；置顶=浅橙；其余用默认分组底色。
     // 单条开关拨动会清掉该条批量标记，所以只有批量操作过的行才会出现这两层浅色。
     if ([self.recentBatchEnabledRuleIDs containsObject:rule.ruleUUID]) {
-        ruleCell.backgroundColor = [UIColor.systemGreenColor colorWithAlphaComponent:0.15];
+        ruleCell.backgroundColor = FLEXingDSColorSuccessTint();
     } else if ([self.recentBatchDisabledRuleIDs containsObject:rule.ruleUUID]) {
-        ruleCell.backgroundColor = [UIColor.systemRedColor colorWithAlphaComponent:0.12];
+        ruleCell.backgroundColor = FLEXingDSColorDangerTint();
     } else if (rule.pinned) {
-        ruleCell.backgroundColor = [UIColor.systemOrangeColor colorWithAlphaComponent:0.12];
+        ruleCell.backgroundColor = FLEXingDSColorWarningTint();
     } else {
-        ruleCell.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+        ruleCell.backgroundColor = FLEXingDSColorSurface();
     }
 
     if (editing) {

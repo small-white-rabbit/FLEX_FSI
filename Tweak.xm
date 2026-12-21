@@ -21,7 +21,6 @@
 #import "Patches/FLEXingLaunchAdTerminator.h"
 #import "Patches/FLEXingLazyLoadController.h"
 #import "Patches/FLEXingViewEngine.h"
-#import "Patches/Startup/FLEXingStartupProbe.h"
 #import <rootless.h>
 #import <HBLog.h>
 #import <objc/runtime.h>
@@ -272,7 +271,7 @@ static void FLEXingBootstrapNewModules(NSString *bundleID, id flexManager) {
 // UIKit 进程（SpringBoard、设置/信息等系统 App、分享面板宿主）。现在全部进组，
 // 由 %ctor 在准入门禁之后显式 %init：
 //   · FLEXingUI   —— FLEX 面板相关（窗口手势、状态栏入口、sheet 半高、FLEX 窗口外观归一）；
-//   · FLEXingRules—— L2/L3 元素规则的 didMoveToSuperview 热路径，运行中授权时按需补装。
+//   · FLEXingRules—— L2/L3 元素规则的 didMoveToSuperview / didMoveToWindow 热路径，运行中授权时按需补装。
 // 每组只能 %init 一次（重复 %init 会让 %orig 链指向自己的钩子 → 无限递归），
 // 统一经 FLEXingInstall*HooksOnce 安装。
 static void FLEXingInstallFLEXUIHooksOnce(void);
@@ -730,16 +729,36 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
 %end
 %end // FLEXingUI
 
-// ─── L2/L3 元素规则：视图进入父视图时匹配 class 并应用 ────────────────────────
+// ─── L2/L3 元素规则：视图进入父视图 / 窗口时匹配 class 并应用 ──────────────────
 // 之前 FLEXingViewEngine 只把 L2/L3 规则登记为 deferredRules，却没有触发点，
 // 导致「隐藏元素 / 透明 / 移除交互」这类规则永远不生效。这里在 UIView 的
 // didMoveToSuperview 上做一次廉价匹配（仅在目标 App 且存在规则时执行）。
+//
+// 2.3.87：补 didMoveToWindow。弹窗 / 浮层广告常常先在离屏状态把整棵子树建好，
+// 再一次性 addSubview 到 UIWindow；子视图的 didMoveToSuperview 发生在 window
+// 仍为 nil 时，带 windowClass 的精确规则会被 matchesView: 拒绝，之后整窗挂载
+// 只会给子树发 didMoveToWindow，规则就永远漏掉（典型如任务完成弹窗里残留的
+// 白色广告底座 UIView）。入窗时整棵子树都会收到 didMoveToWindow，在这里补一次
+// 匹配；只处理 self.window != nil（离窗不处理），守卫与 didMoveToSuperview 一致。
 %group FLEXingRules
 %hook UIView
 - (void)didMoveToSuperview {
     %orig;
 
     if (!flexpatchRulesActive || self.superview == nil) {
+        return;
+    }
+    FLEXingViewEngine *engine = [FLEXingViewEngine sharedEngine];
+    if (!engine.hasDeferredRules) {
+        return;
+    }
+    [engine applyDeferredRulesToView:self];
+}
+
+- (void)didMoveToWindow {
+    %orig;
+
+    if (!flexpatchRulesActive || self.window == nil) {
         return;
     }
     FLEXingViewEngine *engine = [FLEXingViewEngine sharedEngine];
@@ -767,48 +786,6 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     %init(FLEXingRules);
 }
 
-// FSI 轻量探针钩子：仅在目标 App 有明确的启动探索授权时安装。
-// 钩子只记录候选视图、控制器出现和纯数字 Label 变化，不读取任意业务文本，
-// 不调用宿主 Getter，也不改变宿主对象状态。
-%group FLEXingStartupProbeHooks
-%hook UIView
-- (void)didMoveToWindow {
-    %orig;
-    if (FLEXingStartupProbeDeepCaptureEnabled()) {
-        FLEXingStartupProbeRecordView(self);
-        if ([self isKindOfClass:UILabel.class]) {
-            FLEXingStartupProbeRecordLabel((UILabel *)self, ((UILabel *)self).text);
-        }
-    }
-}
-%end
-
-%hook UIViewController
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    if (FLEXingStartupProbeDeepCaptureEnabled()) FLEXingStartupProbeRecordViewController(self);
-}
-- (void)viewDidDisappear:(BOOL)animated {
-    %orig;
-    if (FLEXingStartupProbeDeepCaptureEnabled()) FLEXingStartupProbeRecordViewControllerDidDisappear(self);
-}
-%end
-
-%hook UILabel
-- (void)setText:(NSString *)text {
-    %orig;
-    if (FLEXingStartupProbeDeepCaptureEnabled()) FLEXingStartupProbeRecordLabel(self, text);
-}
-%end
-%end // FLEXingStartupProbeHooks
-
-static void FLEXingInstallStartupProbeHooksOnce(void) {
-    static BOOL installed = NO;
-    if (installed || !FLEXingStartupProbeDeepCaptureEnabled()) return;
-    installed = YES;
-    %init(FLEXingStartupProbeHooks);
-}
-
 %ctor {
     currentBundleIdentifier = NSBundle.mainBundle.bundleIdentifier ?: @"";
 
@@ -822,16 +799,18 @@ static void FLEXingInstallStartupProbeHooksOnce(void) {
     }
 
     FLEXingTraceLaunch(@"ctor.reached",
-        [NSString stringWithFormat:@"exec=%@ bundlePath=%@ mainExec=%@",
+        [NSString stringWithFormat:@"exec=%@ bundlePath=%@ mainExec=%@ launch=%@",
             NSProcessInfo.processInfo.arguments.firstObject ?: @"",
             NSBundle.mainBundle.bundlePath ?: @"",
-            NSBundle.mainBundle.executablePath ?: @""]);
+            NSBundle.mainBundle.executablePath ?: @"",
+            FLEXingCurrentLaunchID()]);
 
     // Manager 的 bundle id 已在 FLEXingProcessBundleIdentifierLooksUnsafe 里（上面已早退），
     // 这里保留一道兜底：救援控制台必须零注入副作用。
     if (isFLEXingManagerProcess()) {
         // 1.9.16：启动结论（供管理 App「注入诊断」页按 App 汇总，清晰判断注入成败）。
         FLEXingTraceLaunch(@"launch.summary", @"已跳过：FLEXing 管理 App 自身进程");
+        FLEXingTraceLaunchResult(@"manager", 0, 0, 0, 0, 0);
         HBLogInfo(@"FLEXing: Skipping manager app process.");
         return;
     }
@@ -844,15 +823,9 @@ static void FLEXingInstallStartupProbeHooksOnce(void) {
         FLEXingTraceLaunch(@"skip.non-ui", @"isLikelyUIProcess() returned NO.");
         // 1.9.16：非 UI 进程（后台服务 / 扩展 / XPC）不装规则，给一句清晰结论。
         FLEXingTraceLaunch(@"launch.summary", @"已跳过：非 UI 进程（后台服务 / 扩展 / XPC 等）");
+        FLEXingTraceLaunchResult(@"non_ui", 0, 0, 0, 0, 0);
         HBLogInfo(@"FLEXing: Skipping non-app process %@.", currentBundleIdentifier.length ? currentBundleIdentifier : NSProcessInfo.processInfo.processName);
         return;
-    }
-
-    // FSI 必须早于 FLEX UI、规则授权和 ADS 初始化。管理端在目标 App 数据容器
-    // 预置一次性/自动任务；本进程构造期直接读取，不等待 SpringBoard 或 Manager。
-    if (FLEXingStartupProbeStartIfConfigured()) {
-        FLEXingTraceLaunch(@"fsi.probe.started", @"Startup Intelligence probe armed before FLEX/patch admission.");
-        FLEXingInstallStartupProbeHooksOnce();
     }
 
     BOOL springBoardProcess = isSpringBoardProcess();
@@ -897,6 +870,7 @@ static void FLEXingInstallStartupProbeHooksOnce(void) {
         FLEXingTraceLaunch(@"skip.disabled", @"Neither FLEX UI nor patches are enabled for this bundle.");
         // 1.9.16：未启用 → 热重载监听器不会注册，保存规则自然没反应，诊断页直接点明。
         FLEXingTraceLaunch(@"launch.summary", @"已跳过：该 App 未启用 FLEX 且未启用去广告 / Hook 规则");
+        FLEXingTraceLaunchResult(@"not_enabled", 0, 0, 0, 0, 0);
         HBLogInfo(@"FLEXing: Disabled for %@. Enable FLEX or patches for this app and restart it.", currentBundleIdentifier);
         return;
     }
@@ -1024,6 +998,13 @@ static void FLEXingInstallStartupProbeHooksOnce(void) {
             });
         }
         HBLogInfo(@"[FlexPatch] 未启用 FLEX UI，已按补丁开关安装规则（%@）", currentBundleIdentifier);
+    }
+
+    // 备用跳过是独立路径：上面的 FLEX / 规则分支之外（例如勾了 FLEX UI 但 libFLEX
+    // 没加载成功且规则未开），只要本 App 开了备用跳过，也要确保 installer 被调用
+    // 一次把 watcher 武装起来（installer 内部幂等，前面已走过不会重复执行）。
+    if (currentBundleAllowsAdSkipFallback) {
+        [[FLEXingRuleInstaller sharedInstaller] installForCurrentBundle];
     }
 
 #if TARGET_OS_SIMULATOR

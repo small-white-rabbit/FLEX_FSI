@@ -30,6 +30,7 @@
 #import "Shared/FLEXingConfig.h"
 #import "Shared/FLEXingAppConfig.h"
 #import "Shared/FLEXingProcessIdentity.h"
+#import "FLEXingNetworkFilterRuntime.h"
 
 static NSString * const kFLEXingAdBlockHandledKey = @"FLEXingAdBlockHandled";
 /// 旧版探测把选择器藏在 NSUserDefaults 里（规则库看不到），现已废弃，仅用于一次性清理。
@@ -83,6 +84,10 @@ static BOOL gFLEXingAdProtocolRegistered = NO;
 /// 由 FLEXingRuleInstaller 在每次 reloadRules 时传进来。
 static NSArray<NSString *> *gFLEXingWebAdSelectors;
 static BOOL gFLEXingH5InjectionEnabled = NO;
+/// 网络规则引擎编译后的 WKContentRuleList（拦截 WKWebView 子资源；主框架导航另行判定）
+static WKContentRuleList *gFLEXingNetworkRuleList = nil;
+static NSString *gFLEXingNetworkRuleListJSON = nil;
+static void *kFLEXingNetworkRuleListAttachedKey = &kFLEXingNetworkRuleListAttachedKey;
 /// 本次进程内需要忽略的旧探测域名：即使规则文件还没刷新，也绝不拿它们拦请求。
 static NSMutableSet<NSString *> *gLegacyBadHosts;
 
@@ -407,6 +412,37 @@ static BOOL FLEXingClassDefinesSelector(Class cls, SEL selector) {
     return found;
 }
 
+/// 独立网络规则引擎：把已编译的 WKContentRuleList 挂到 WebView 的
+/// userContentController 上（每个 controller 只挂一次）。
+static void FLEXingAttachNetworkRulesToConfiguration(WKWebViewConfiguration *configuration) {
+    if (!configuration) return;
+    WKContentRuleList *list = nil;
+    [FLEXingAdBlockLock() lock];
+    list = gFLEXingNetworkRuleList;
+    [FLEXingAdBlockLock() unlock];
+    if (!list) return;
+    WKUserContentController *controller = configuration.userContentController;
+    if (!controller) {
+        controller = [WKUserContentController new];
+        configuration.userContentController = controller;
+    }
+    if (objc_getAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey)) return;
+    objc_setAssociatedObject(controller, kFLEXingNetworkRuleListAttachedKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @try {
+        [controller addContentRuleList:list];
+    } @catch (NSException *exception) {
+        FLEXingTraceLaunch(@"netrules.webview.attach.exception", exception.reason ?: @"unknown");
+    }
+}
+
+static BOOL FLEXingHasNetworkRuleList(void) {
+    [FLEXingAdBlockLock() lock];
+    BOOL has = gFLEXingNetworkRuleList != nil;
+    [FLEXingAdBlockLock() unlock];
+    return has;
+}
+
 static IMP gFLEXingOrigInitWithFrameConfiguration = NULL;
 static IMP gFLEXingOrigInitWithFrame = NULL;
 
@@ -414,6 +450,7 @@ static id FLEXingWebViewInitWithFrameConfiguration(WKWebView *self, SEL _cmd,
                                                    CGRect frame,
                                                    WKWebViewConfiguration *configuration) {
     @try {
+        FLEXingAttachNetworkRulesToConfiguration(configuration);
         FLEXingAddWebAdScriptToConfiguration(configuration);
     } @catch (NSException *exception) {
         FLEXingTraceLaunch(@"webad.userScript.exception", exception.reason ?: @"unknown");
@@ -423,9 +460,10 @@ static id FLEXingWebViewInitWithFrameConfiguration(WKWebView *self, SEL _cmd,
 }
 
 static id FLEXingWebViewInitWithFrame(WKWebView *self, SEL _cmd, CGRect frame) {
-    if (gFLEXingH5InjectionEnabled && gFLEXingOrigInitWithFrameConfiguration) {
+    if ((gFLEXingH5InjectionEnabled || FLEXingHasNetworkRuleList()) && gFLEXingOrigInitWithFrameConfiguration) {
         @try {
             WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+            FLEXingAttachNetworkRulesToConfiguration(configuration);
             FLEXingAddWebAdScriptToConfiguration(configuration);
             return ((id (*)(id, SEL, CGRect, WKWebViewConfiguration *))
                 gFLEXingOrigInitWithFrameConfiguration)(
@@ -615,6 +653,24 @@ static void FLEXingPrepareWebView(WKWebView *webView) {
     if ([target respondsToSelector:_cmd]) [target webView:webView didFinishNavigation:navigation];
 }
 
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
+                    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    // 独立网络规则引擎：主框架导航命中拦截规则时直接取消（子资源由 WKContentRuleList 拦截）
+    if ([FLEXingNetworkFilterRuntime shouldBlockURL:navigationAction.request.URL]) {
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    id<WKNavigationDelegate> target = self.target;
+    if ([target respondsToSelector:_cmd]) {
+        [target webView:webView
+            decidePolicyForNavigationAction:navigationAction
+                            decisionHandler:decisionHandler];
+        return;
+    }
+    decisionHandler(WKNavigationActionPolicyAllow);
+}
+
 @end
 
 static IMP gFLEXingOrigSetNavigationDelegate = NULL;
@@ -697,6 +753,13 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
     NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"";
     return FLEXingIsBundleAdmittedForPatches(bundleID);
 }
+
+// WKContentRuleListStore 的编译接口（系统类，运行时存在；仅声明供编译器类型检查）
+@interface NSObject (FLEXingWKContentRuleListStorePrivate)
+- (void)compileContentRuleListForIdentifier:(NSString *)identifier
+                    encodedContentRuleList:(NSString *)encodedContentRuleList
+                          completionHandler:(void (^)(WKContentRuleList *list, NSError *error))completionHandler;
+@end
 
 @implementation FLEXingNetworkAdBlocker
 
@@ -816,6 +879,44 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
 
 /// 开关 B：WKWebView CSS 注入。选择器来自规则库里启用中的 HideWebAd 规则，
 /// 由 FLEXingRuleInstaller 每次 reloadRules 传入；不注册 NSURLProtocol、不拦任何请求。
++ (void)setNetworkContentBlockerJSON:(NSString *)json {
+    NSString *trimmed = [json isKindOfClass:NSString.class] ? json : @"";
+    [FLEXingAdBlockLock() lock];
+    if ((gFLEXingNetworkRuleListJSON == nil && trimmed.length == 0) ||
+        (gFLEXingNetworkRuleListJSON != nil && [gFLEXingNetworkRuleListJSON isEqualToString:trimmed])) {
+        [FLEXingAdBlockLock() unlock];
+        return;
+    }
+    gFLEXingNetworkRuleListJSON = trimmed.length > 0 ? [trimmed copy] : nil;
+    if (trimmed.length == 0) gFLEXingNetworkRuleList = nil;
+    [FLEXingAdBlockLock() unlock];
+    if (trimmed.length == 0) return;
+
+    Class ruleListStoreClass = NSClassFromString(@"WKContentRuleListStore");
+    if (!ruleListStoreClass) return;
+    id store = [ruleListStoreClass performSelector:NSSelectorFromString(@"defaultStore")];
+    if (!store) return;
+    SEL compileSel = NSSelectorFromString(@"compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:");
+    if (![store respondsToSelector:compileSel]) return;
+    void (^completion)(WKContentRuleList *, NSError *) = ^(WKContentRuleList *list, NSError *error) {
+        if (!list) {
+            FLEXingTraceLaunch(@"netrules.webview.compile.failed", error.localizedDescription ?: @"unknown");
+            return;
+        }
+        [FLEXingAdBlockLock() lock];
+        // 仅当仍是同一份 JSON 时采用，避免旧编译结果覆盖新规则
+        if ([gFLEXingNetworkRuleListJSON isEqualToString:trimmed]) {
+            gFLEXingNetworkRuleList = list;
+        }
+        [FLEXingAdBlockLock() unlock];
+        FLEXingTraceLaunch(@"netrules.webview.compile.ok",
+            [NSString stringWithFormat:@"len=%lu", (unsigned long)trimmed.length]);
+    };
+    [(id)store compileContentRuleListForIdentifier:@"FLEXingNetworkRules"
+                            encodedContentRuleList:trimmed
+                                  completionHandler:completion];
+}
+
 + (void)setWebAdSelectors:(NSArray<NSString *> *)selectors {
     NSMutableArray<NSString *> *clean = [NSMutableArray array];
     for (NSString *raw in selectors) {

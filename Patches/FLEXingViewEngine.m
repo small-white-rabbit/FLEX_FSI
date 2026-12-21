@@ -14,6 +14,9 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
+/// 结构容器判定定义在文件后半段，类级 layoutSubviews 钩子（前半段）也要用。
+static BOOL FLEXingIsStructuralInteractionView(UIView *view);
+
 /// 记录某个视图已经应用过哪些规则，避免重复触发（例如 removeFromSuperview 后重插）
 static const void *kFLEXingAppliedRuleUUIDsKey = &kFLEXingAppliedRuleUUIDsKey;
 
@@ -67,6 +70,9 @@ static void FLEXingApplyRuleHidden(UIView *view) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     view.hidden = YES;
+    // 跨模块统一标记：持久隐藏（layoutSubviews 钩子）/ 普通隐藏都要让启动广告复核
+    // 知道「这是规则藏掉的」，备用跳过才不会把它当自己跳成功或白白干等。
+    FLEXingLaunchAdTerminatorMarkViewHiddenByRule(view);
 }
 
 /// 递归还原一个视图子树里所有被规则改过的外观与占位。
@@ -347,6 +353,7 @@ static void FLEXingPersistentHideLayoutSubviews(id self, SEL _cmd) {
     if (!matched) return;
     if ([self isKindOfClass:[UIView class]]) {
         UIView *view = (UIView *)self;
+        // 结构容器不再运行时硬拦：创建规则时已二次确认提醒，规则可随时关闭/删除恢复。
         if (!view.hidden) FLEXingApplyRuleHidden(view);
         // 约束变更不放在 layoutSubviews 内部做，避免触发二次布局；下一轮主循环回收占位。
         // 合并同一实例在 block 执行前的所有重复排队：判定语义完全不变（每次布局后
@@ -445,6 +452,51 @@ static BOOL FLEXingViewIsViewControllerRoot(UIView *view) {
     if (![next isKindOfClass:[UIViewController class]]) return NO;
     return [(UIViewController *)next view] == view;
 }
+
+/// 隐藏 / 透明 / 禁用交互 / 移除的禁区：**主界面窗口里**的页面根视图与 UIKit 转场 / 容器视图。
+/// 真实案例（虎扑 8.2.70）：一条选中开屏容器生成的「隐藏 UIView（仅此处）」规则
+/// （ancestorSignature=UITransitionView>HPNativeWebWindow, sameClassIndex=0）在之后
+/// 命中了「全部频道」弹层 HCClassicNavigationSortViewController 的根视图（也是普通 UIView、
+/// 同样是 UITransitionView 的第 0 个 UIView 子视图）。根视图被 hidden 后弹层内容不可见，
+/// 但承载它的 UITransitionView 仍在窗口最上层、参与 hitTest 并吞掉全部触摸 ——
+/// 屏幕看起来停在首页，实际点哪里都没反应，只有独立窗口的 FLEX 面板还能唤出。
+///
+/// 2.3.75 回归修正：保护范围必须排除两类开屏屏蔽目标，否则「修好虎扑、弄坏七猫」。
+/// ① UIWindow 自身：`window.hidden=YES` 让整个窗口退出 hitTest 链，不会留下吞触摸的
+///    隐形遮罩；七猫 8.11.20 的「隐藏 QMAppAd.QMSplashWindow」(action=4) 与
+///    「持久隐藏 QMAppAd.QMSplashWindow（仅此处）」(action=15) 正是开屏屏蔽主力规则，
+///    该类继承 QMAd.YYSplashWindow → UIWindow，2.3.74 一刀切把它们全拒了，广告重新出现。
+/// ② 独立开屏 / 广告窗口内部的视图：主界面在另一个窗口，隐藏广告窗口里任何一层都不会
+///    让主界面失去触摸（该窗口通常还被规则整体 hidden）。用统一开屏类名判据区分：
+///    QMAd.YYSplashWindow / QMAppAd.QMSplashWindow 命中，YYReader.YYAppWindow /
+///    HPNativeWebWindow 不命中。
+static BOOL FLEXingIsStructuralInteractionView(UIView *view) {
+    if (!view) return YES;
+    // ① 窗口自身永远允许隐藏：这是关闭独立开屏窗口最干净的手段。
+    if ([view isKindOfClass:[UIWindow class]]) return NO;
+    // ② 独立开屏 / 广告窗口内部不做结构容器保护（主界面在别的窗口）。
+    UIWindow *window = view.window;
+    if (window) {
+        NSString *windowClass = NSStringFromClass(window.class) ?: @"";
+        if (windowClass.length > 0 &&
+            FLEXingLaunchAdTerminatorClassLooksLaunch(windowClass)) return NO;
+    }
+    static NSArray<NSString *> *containerNames;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        containerNames = @[@"UITransitionView", @"UIDropShadowView", @"UILayoutContainerView",
+                           @"UINavigationTransitionView", @"UIViewControllerWrapperView"];
+    });
+    NSString *name = NSStringFromClass(view.class) ?: @"";
+    if ([containerNames containsObject:name]) return YES;
+    for (NSString *containerName in containerNames) {
+        Class cls = NSClassFromString(containerName);
+        if (cls && [view isKindOfClass:cls]) return YES;
+    }
+    if (FLEXingViewIsViewControllerRoot(view)) return YES;
+    return NO;
+}
+
 
 /// 父容器是否只是这块广告的"专用槽位"：
 /// 只有一个子视图，且不是框架容器 / VC 根视图 / cell 的内容容器。
@@ -723,6 +775,10 @@ static void FLEXingRestoreCollapsedSpace(UIView *view) {
     return e;
 }
 
++ (BOOL)isProtectedInteractionContainer:(UIView *)view {
+    return FLEXingIsStructuralInteractionView(view);
+}
+
 + (void)collapseSpaceForView:(UIView *)view {
     if (!view) return;
     void (^work)(void) = ^{
@@ -819,6 +875,12 @@ static void FLEXingRestoreCollapsedSpace(UIView *view) {
 
 - (FLEXingViewApplyResult)_applyRuleCore:(FLEXingRule *)rule toView:(UIView *)view {
     if (!view) return FLEXingViewApplyResultViewNil;
+
+    // 结构容器保护改为「创建时提醒」：运行时不再硬拦。此前这里会直接返回
+    // ProtectedTarget，导致旧规则（例如隐藏子控制器根视图 ItemListControllerNodeView）
+    // 静默失效且无法恢复；规则可随时在列表里关闭/删除，恢复成本很低，
+    // 所以只在 FLEXingRuleBridge 建规则时二次确认提醒，运行时让规则照常生效。
+    // FLEXingIsStructuralInteractionView 仍保留给创建提醒与全局清扫自动落盘判据使用。
 
     switch (rule.action) {
 
@@ -1169,7 +1231,7 @@ static void FLEXingRestoreCollapsedSpace(UIView *view) {
     [_lock unlock];
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        view.hidden = YES;
+        FLEXingApplyRuleHidden(view);
         FLEXingCollapseSpaceForViewDepth(view, 0);
         // 同 Hidden：固定尺寸布局里行高只认 sizeForItem，必须让自愈立刻记账。
         // 1.9.3：走「规则亲自隐藏」入口，直通确认（省 2 轮观察）。
@@ -1548,8 +1610,11 @@ static void FLEXingRestoreCollapsedSpace(UIView *view) {
                     className, rule.ruleUUID ?: @"", exception.reason ?: @""]);
             continue;
         }
+        // ProtectedTarget 也记为「已处理」：结构容器不会中途变成普通视图，
+        // 每轮 didMoveToSuperview 重复撞闸只会刷 trace，没有任何收益。
         if (result == FLEXingViewApplyResultSuccess ||
-            result == FLEXingViewApplyResultUnrecoverable) {
+            result == FLEXingViewApplyResultUnrecoverable ||
+            result == FLEXingViewApplyResultProtectedTarget) {
             if (!appliedUUIDs) {
                 appliedUUIDs = [NSMutableSet set];
                 objc_setAssociatedObject(view, kFLEXingAppliedRuleUUIDsKey,

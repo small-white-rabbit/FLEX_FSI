@@ -85,10 +85,24 @@ static void FLEXingRuleBridgeLayoutInfoHeader(UITableView *tableView,
                             into:(NSMutableArray *)items;
 - (void)_applyElementScoresToItems:(NSMutableArray<FLEXingChildViewItem *> *)items root:(UIView *)root;
 - (FLEXingRule *)_l3ReclaimRuleFromNode:(FLEXingOcclusionNode *)node bundleID:(NSString *)bundleID;
+- (void)_confirmProtectedInteractionContainerWithMessage:(NSString *)message
+                                                   host:(UIViewController *)host
+                                                proceed:(void (^)(void))proceed;
+- (void)_commitQuickRuleUnguarded:(FLEXingRule *)rule
+                       sourceView:(UIView *)view
+                             host:(UIViewController *)host;
 - (void)_commitQuickRulePair:(NSArray<FLEXingRule *> *)rules
                   sourceView:(UIView *)view
                  reclaimView:(UIView *)reclaimView
                         host:(UIViewController *)host;
+- (void)_commitQuickRulePairUnguarded:(NSArray<FLEXingRule *> *)rules
+                           sourceView:(UIView *)view
+                          reclaimView:(UIView *)reclaimView
+                                 host:(UIViewController *)host;
+- (void)_commitBatchRulesForViewsUnguarded:(NSArray<UIView *> *)views
+                                    action:(FLEXingRuleAction)action
+                                  rootView:(UIView *)root
+                                      host:(UIViewController *)host;
 - (void)_presentBatchActionSheetForViews:(NSArray<UIView *> *)views
                                 rootView:(UIView *)root
                                     host:(UIViewController *)host;
@@ -492,7 +506,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
                              target:self action:@selector(_cancel)];
 
-    NSString *base = @"按与广告 / 隐藏 / 占位空间的相关度排序。建议动作：返回值 0 去掉高度/占位；isAd 这类广告标记 getter 会建议返回 NO（条目不再被当成广告）；跳过调用关闭 hide/dismiss 类方法；修改参数用于 setHideRecommend: 这类开关 setter；过滤广告条目用于信息流数据数组（按 isAd/adType 识别）。";
+    NSString *base = @"按与广告 / 隐藏 / 占位空间的相关度排序。建议动作：数值返回值置 0 去掉高度/占位；BOOL 返回值按方法名语义智能判断（isAdShow / shouldShowAd 等展示语义返回 NO，adHidden / isAdDisabled 等隐藏语义返回 YES）；跳过调用关闭 hide/dismiss 类方法；修改参数用于 setHideRecommend: 这类开关 setter；过滤广告条目用于信息流数据数组（按 isAd/adType 识别）。";
     NSString *prefix = self.customTitle.length > 0
         ? [NSString stringWithFormat:
             @"共 %lu 条候选，与智能识别中心「方法候选」同源同序，前 8 条就是首页展示的那几条。\n\n",
@@ -750,12 +764,14 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
     NSString *suggestion;
     if (candidate.suggestedAction == FLEXingRuleActionReturnValue) {
-        // BOOL 的「返回 0」语义就是 NO：isAd 之类的标记 getter 靠它取消识别。
+        // BOOL 返回值按方法名语义给出 YES/NO（如 isAdShow → NO，adHidden → YES）。
         suggestion = [candidate.returnTypeName isEqualToString:@"BOOL"]
-            ? @"建议：返回值 NO" : @"建议：返回值 0";
+            ? [NSString stringWithFormat:@"建议：返回值 %@",
+               [candidate.suggestedValue boolValue] ? @"YES" : @"NO"]
+            : @"建议：返回值 0";
     } else if (candidate.suggestedAction == FLEXingRuleActionSetArgument) {
         suggestion = [NSString stringWithFormat:@"建议：强制参数 = %@",
-                      [candidate.suggestedValue isEqualToString:@"1"] ? @"YES" : @"NO"];
+                      [candidate.suggestedValue boolValue] ? @"YES" : @"NO"];
     } else if (candidate.suggestedAction == FLEXingRuleActionFilterAdItems) {
         suggestion = @"建议：过滤广告条目";
     } else {
@@ -822,7 +838,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             }];
         }]];
     } else if (candidate.suggestedAction == FLEXingRuleActionSetArgument) {
-        BOOL forceYes = [candidate.suggestedValue isEqualToString:@"1"];
+        BOOL forceYes = [candidate.suggestedValue boolValue];
         NSString *argumentTitle = [NSString stringWithFormat:@"把参数改为 %@（按建议）",
                                    forceYes ? @"YES" : @"NO"];
         [sheet addAction:[UIAlertAction actionWithTitle:argumentTitle
@@ -846,8 +862,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             }];
         }]];
     } else if (candidate.suggestedAction == FLEXingRuleActionReturnValue) {
-        NSString *valueTitle = boolReturn ? @"覆盖返回值为 NO（取消广告/开关标记）"
-                                          : @"覆盖返回值为 0（去占位）";
+        NSString *boolValue = [candidate.suggestedValue boolValue] ? @"YES" : @"NO";
+        NSString *valueTitle = boolReturn
+            ? [NSString stringWithFormat:@"覆盖返回值为 %@（%@）", boolValue,
+               [boolValue isEqualToString:@"YES"] ? @"标记为已隐藏/已关闭" : @"取消广告/开关标记"]
+            : @"覆盖返回值为 0（去占位）";
         [sheet addAction:[UIAlertAction actionWithTitle:valueTitle
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction *action) {
@@ -1575,8 +1594,52 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
     return rule;
 }
 
+- (void)_confirmProtectedInteractionContainerWithMessage:(NSString *)message
+                                                   host:(UIViewController *)host
+                                                proceed:(void (^)(void))proceed {
+    NSString *body = message.length > 0 ? message :
+        @"当前选中的是页面根视图或系统转场容器：隐藏 / 透明 / 禁用交互 / 移除可能让整页内容不可见或完全点不动。\n\n仍要添加吗？规则可随时在规则列表关闭或删除，恢复很容易。";
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"FlexPatch" message:body
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"仍然添加"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        if (proceed) proceed();
+    }]];
+    [self _presentSafely:alert onHost:host];
+}
+
 - (void)_commitQuickRule:(FLEXingRule *)rule sourceView:(UIView *)view host:(UIViewController *)host {
     if (!rule) return;
+
+    // 结构容器保护改为「提醒 + 二次确认」：页面根视图 / 系统转场容器隐藏后可能让整页
+    // 不可见或点不动，但规则可随时关闭/删除恢复，不再硬拦（否则旧规则/子控制器根视图
+    // 等合理目标也会被一刀切拒掉）。
+    BOOL structuralAction = (rule.action == FLEXingRuleActionHidden ||
+                             rule.action == FLEXingRuleActionAlphaZero ||
+                             rule.action == FLEXingRuleActionDisableInteraction ||
+                             rule.action == FLEXingRuleActionRemoveFromSuperview ||
+                             rule.action == FLEXingRuleActionPersistentHidden);
+    if (view && structuralAction && [FLEXingViewEngine isProtectedInteractionContainer:view]) {
+        __weak typeof(self) weakSelf = self;
+        [self _confirmProtectedInteractionContainerWithMessage:nil host:host proceed:^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf _commitQuickRuleUnguarded:rule sourceView:view host:host];
+        }];
+        return;
+    }
+
+    [self _commitQuickRuleUnguarded:rule sourceView:view host:host];
+}
+
+- (void)_commitQuickRuleUnguarded:(FLEXingRule *)rule sourceView:(UIView *)view host:(UIViewController *)host {
+    if (!rule) return;
+
     rule.enabled = YES;
 
     if (rule.name.length == 0) {
@@ -1642,6 +1705,43 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
                   sourceView:(UIView *)view
                  reclaimView:(UIView *)reclaimView
                         host:(UIViewController *)host {
+    if (rules.count == 0) return;
+
+    // 结构容器保护（同 _commitQuickRule）：只做二次确认提醒，用户确认后照常落盘。
+    if (view && [FLEXingViewEngine isProtectedInteractionContainer:view]) {
+        BOOL hasStructuralAction = NO;
+        for (FLEXingRule *rule in rules) {
+            if (rule.layer != FLEXingRuleLayerL2) continue;
+            if (rule.action == FLEXingRuleActionHidden ||
+                rule.action == FLEXingRuleActionAlphaZero ||
+                rule.action == FLEXingRuleActionDisableInteraction ||
+                rule.action == FLEXingRuleActionRemoveFromSuperview ||
+                rule.action == FLEXingRuleActionPersistentHidden) {
+                hasStructuralAction = YES;
+                break;
+            }
+        }
+        if (hasStructuralAction) {
+            __weak typeof(self) weakSelf = self;
+            [self _confirmProtectedInteractionContainerWithMessage:nil host:host proceed:^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf) return;
+                [strongSelf _commitQuickRulePairUnguarded:rules
+                                              sourceView:view
+                                             reclaimView:reclaimView
+                                                    host:host];
+            }];
+            return;
+        }
+    }
+
+    [self _commitQuickRulePairUnguarded:rules sourceView:view reclaimView:reclaimView host:host];
+}
+
+- (void)_commitQuickRulePairUnguarded:(NSArray<FLEXingRule *> *)rules
+                           sourceView:(UIView *)view
+                          reclaimView:(UIView *)reclaimView
+                                 host:(UIViewController *)host {
     if (rules.count == 0) return;
 
     NSString *bundleID = rules.firstObject.bundleIdentifier
@@ -1742,6 +1842,43 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
                            action:(FLEXingRuleAction)action
                          rootView:(UIView *)root
                              host:(UIViewController *)host {
+    if (views.count == 0) return;
+
+    // 结构容器保护改为「提醒 + 二次确认」：命中时先提示风险，用户确认后照常落盘；
+    // 不再静默跳过，避免多选里包含子控制器根视图等合理目标时规则莫名缺失。
+    BOOL hidingAction = (action == FLEXingRuleActionHidden ||
+                         action == FLEXingRuleActionAlphaZero ||
+                         action == FLEXingRuleActionDisableInteraction ||
+                         action == FLEXingRuleActionRemoveFromSuperview);
+    NSUInteger protectedCount = 0;
+    if (hidingAction) {
+        for (UIView *view in views) {
+            if (view && [FLEXingViewEngine isProtectedInteractionContainer:view]) protectedCount++;
+        }
+    }
+    if (protectedCount > 0) {
+        NSString *message = [NSString stringWithFormat:
+            @"所选 %lu 个元素中有 %lu 个是页面根视图或系统转场容器：隐藏 / 透明 / 禁用交互 / 移除可能让整页内容不可见或完全点不动。\n\n仍要添加吗？规则可随时在规则列表关闭或删除，恢复很容易。",
+            (unsigned long)views.count, (unsigned long)protectedCount];
+        __weak typeof(self) weakSelf = self;
+        [self _confirmProtectedInteractionContainerWithMessage:message host:host proceed:^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf _commitBatchRulesForViewsUnguarded:views
+                                                     action:action
+                                                   rootView:root
+                                                       host:host];
+        }];
+        return;
+    }
+
+    [self _commitBatchRulesForViewsUnguarded:views action:action rootView:root host:host];
+}
+
+- (void)_commitBatchRulesForViewsUnguarded:(NSArray<UIView *> *)views
+                                     action:(FLEXingRuleAction)action
+                                   rootView:(UIView *)root
+                                       host:(UIViewController *)host {
     if (views.count == 0) return;
 
     NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"";
@@ -1935,12 +2072,19 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
             rule.argumentIndex = candidate.suggestedArgumentIndex > 0
                 ? candidate.suggestedArgumentIndex : 1;
             rule.valueType = FLEXingRuleValueTypeBoolean;
-            rule.value = candidate.suggestedValue.length > 0 ? candidate.suggestedValue : @"1";
+            rule.value = candidate.suggestedValue.length > 0 ? candidate.suggestedValue : @"NO";
             argumentCount++;
         } else if (candidate.suggestedAction == FLEXingRuleActionReturnValue) {
             rule.action = FLEXingRuleActionReturnValue;
             rule.valueType = candidate.suggestedValueType;
-            rule.value = candidate.suggestedValue.length > 0 ? candidate.suggestedValue : @"0";
+            if (rule.valueType == FLEXingRuleValueTypeBoolean) {
+                // BOOL 统一落成 YES/NO，避免旧候选的 "1"/"0" 让详情页预设无法选中。
+                NSString *raw = candidate.suggestedValue;
+                BOOL boolVal = raw.length > 0 ? [raw boolValue] : NO;
+                rule.value = boolVal ? @"YES" : @"NO";
+            } else {
+                rule.value = candidate.suggestedValue.length > 0 ? candidate.suggestedValue : @"0";
+            }
             zeroCount++;
         } else {
             rule.action = FLEXingRuleActionSkip;
@@ -1949,7 +2093,13 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
             skipCount++;
         }
         NSString *actionPrefix = @"跳过";
-        if (rule.action == FLEXingRuleActionReturnValue) actionPrefix = @"置0";
+        if (rule.action == FLEXingRuleActionReturnValue) {
+            if (rule.valueType == FLEXingRuleValueTypeBoolean) {
+                actionPrefix = [rule.value boolValue] ? @"置YES" : @"置NO";
+            } else {
+                actionPrefix = @"置0";
+            }
+        }
         else if (rule.action == FLEXingRuleActionSetArgument) actionPrefix = @"改参";
         else if (rule.action == FLEXingRuleActionFilterAdItems) actionPrefix = @"过滤";
         else if (rule.action == FLEXingRuleActionAutoCleanAdSubviews) actionPrefix = @"清扫";
@@ -2005,7 +2155,7 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
         [message appendFormat:@"\n• 重新启用 %lu 条已停用的旧规则", (unsigned long)updatedCount];
     }
     if (zeroCount > 0) {
-        [message appendFormat:@"\n• 返回值置 0：%lu 条（去高度 / 占位）", (unsigned long)zeroCount];
+        [message appendFormat:@"\n• 覆盖返回值：%lu 条（数值置 0 / BOOL 按方法名置 NO 或 YES）", (unsigned long)zeroCount];
     }
     if (argumentCount > 0) {
         [message appendFormat:@"\n• 修改参数：%lu 条（如 setHideRecommend: 传 YES）", (unsigned long)argumentCount];
@@ -2343,7 +2493,12 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
     // 值类型跟随方法真实签名，而不是一律 void：用户改成「覆盖返回值」时
     // 直接得到 BOOL/整数等正确的输入形式与默认值。
     rule.valueType     = FLEXingRuleValueTypeForTypeEncoding(typeEncoding);
-    rule.value         = FLEXingRuleDefaultValueForValueType(rule.valueType);
+    if (rule.valueType == FLEXingRuleValueTypeBoolean) {
+        // BOOL 默认值也按方法名语义给：isAdShow → NO，adHidden → YES。
+        rule.value     = [FLEXingMethodAnalyzer suggestedBooleanLiteralForSelector:selector];
+    } else {
+        rule.value     = FLEXingRuleDefaultValueForValueType(rule.valueType);
+    }
     rule.name          = [NSString stringWithFormat:@"%@ %@", isClassMethod ? @"+" : @"-", selector];
 
     // 阶段1：自动检查签名是否支持

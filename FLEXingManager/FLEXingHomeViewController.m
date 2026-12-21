@@ -4,9 +4,13 @@
 //
 
 #import "FLEXingHomeViewController.h"
+#import "FLEXingDesignSystem.h"
 #import "FLEXingAppsViewController.h"
 #import "FLEXingAppSettingsViewController.h"
 #import "FLEXingAppIconLoader.h"
+#import "FLEXingTabBarController.h"
+#import "FLEXingSubscriptionViewController.h"
+#import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingAppConfig.h"
@@ -120,11 +124,16 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 @property (nonatomic, strong) UILabel *applicationValueLabel;
 @property (nonatomic, strong) UILabel *ruleValueLabel;
 @property (nonatomic, strong) UILabel *enabledValueLabel;
+@property (nonatomic, strong) UILabel *networkStatusLabel;
 + (UILabel *)valueLabel;
 + (UIView *)tileWithValue:(UILabel *)valueLabel caption:(NSString *)caption;
 - (void)updateWithApplicationCount:(NSUInteger)applicationCount
                          ruleCount:(NSUInteger)ruleCount
                   enabledRuleCount:(NSUInteger)enabledRuleCount;
+- (void)updateNetworkStatusWithEnabled:(NSUInteger)enabledCount
+                                 total:(NSUInteger)totalCount
+                     subscriptionCount:(NSUInteger)subscriptionCount
+                       subscriptionErrors:(NSUInteger)errorCount;
 @end
 
 @implementation FLEXingHomeStatusView
@@ -136,8 +145,9 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 
         UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
         card.translatesAutoresizingMaskIntoConstraints = NO;
-        card.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-        card.layer.cornerRadius = 14.0;
+        card.backgroundColor = FLEXingDSColorSurface();
+        card.layer.cornerRadius = FLEXingDSRadiusPanel();
+        if (@available(iOS 13.0, *)) card.layer.cornerCurve = kCACornerCurveContinuous;
         [self addSubview:card];
 
         UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -171,6 +181,14 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
         metrics.spacing = 8.0;
         [card addSubview:metrics];
 
+        self.networkStatusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.networkStatusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        self.networkStatusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+        self.networkStatusLabel.textColor = UIColor.secondaryLabelColor;
+        self.networkStatusLabel.numberOfLines = 2;
+        self.networkStatusLabel.text = @"网络规则：尚未添加";
+        [card addSubview:self.networkStatusLabel];
+
         [NSLayoutConstraint activateConstraints:@[
             [card.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:20.0],
             [card.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-20.0],
@@ -187,7 +205,11 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
             [metrics.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
             [metrics.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
             [metrics.topAnchor constraintEqualToAnchor:titleLabel.bottomAnchor constant:14.0],
-            [metrics.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16.0],
+
+            [self.networkStatusLabel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+            [self.networkStatusLabel.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+            [self.networkStatusLabel.topAnchor constraintEqualToAnchor:metrics.bottomAnchor constant:10.0],
+            [self.networkStatusLabel.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12.0],
         ]];
 
         [self updateWithApplicationCount:0 ruleCount:0 enabledRuleCount:0];
@@ -197,7 +219,7 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 
 + (UILabel *)valueLabel {
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
-    label.font = [UIFont systemFontOfSize:26.0 weight:UIFontWeightSemibold];
+    label.font = FLEXingDSFontMetric();
     label.textColor = UIColor.labelColor;
     label.adjustsFontSizeToFitWidth = YES;
     label.minimumScaleFactor = 0.6;
@@ -229,6 +251,29 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     self.enabledValueLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)enabledRuleCount];
     self.statusLabel.text = applicationCount > 0 ? @"● 配置已就绪" : @"● 尚未启用任何应用";
     self.statusLabel.textColor = applicationCount > 0 ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
+}
+
+- (void)updateNetworkStatusWithEnabled:(NSUInteger)enabledCount
+                                 total:(NSUInteger)totalCount
+                     subscriptionCount:(NSUInteger)subscriptionCount
+                   subscriptionErrors:(NSUInteger)errorCount {
+    if (totalCount == 0 && subscriptionCount == 0) {
+        self.networkStatusLabel.text = @"网络规则：尚未添加（点下方「网络规则测试」或「订阅管理」）";
+        self.networkStatusLabel.textColor = UIColor.secondaryLabelColor;
+        return;
+    }
+    NSMutableString *text = [NSMutableString stringWithFormat:@"网络规则：启用 %lu / 共 %lu 条 · 订阅 %lu 个",
+                             (unsigned long)enabledCount, (unsigned long)totalCount,
+                             (unsigned long)subscriptionCount];
+    if (errorCount > 0) {
+        [text appendFormat:@" · %lu 个更新失败", (unsigned long)errorCount];
+        self.networkStatusLabel.textColor = FLEXingDSColorDanger();
+    } else if (enabledCount > 0) {
+        self.networkStatusLabel.textColor = FLEXingDSColorSuccess();
+    } else {
+        self.networkStatusLabel.textColor = UIColor.secondaryLabelColor;
+    }
+    self.networkStatusLabel.text = text;
 }
 
 @end
@@ -264,12 +309,12 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"首页";
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.view.backgroundColor = FLEXingDSColorBackground();
     self.iconCache = [NSMutableDictionary dictionary];
     // 不注册 class：注册后 dequeue 出来的永远是 Default 样式，detailTextLabel 为 nil。
 
     // 固定高度的状态卡片直接作为表头，不参与行刷新，避免首屏出现重排闪烁。
-    self.statusView = [[FLEXingHomeStatusView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 150)];
+    self.statusView = [[FLEXingHomeStatusView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 196)];
     self.tableView.tableHeaderView = self.statusView;
 
     self.reorderGesture = [[UILongPressGestureRecognizer alloc]
@@ -283,6 +328,10 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(rulesDidSync:)
                                                  name:FLEXingManagerRulesDidSyncNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(rulesDidSync:)
+                                                 name:FLEXingNetworkRuleStoreDidChangeNotification
                                                object:nil];
 }
 
@@ -393,6 +442,25 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     [self.statusView updateWithApplicationCount:enabledApplications
                                       ruleCount:localRules.count
                                enabledRuleCount:enabledRules];
+
+    // 独立网络规则 / 订阅源状态
+    FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
+    [networkStore reloadFromDisk];
+    NSArray<FLEXingNetworkRule *> *networkLocal = [networkStore localRules] ?: @[];
+    NSArray<FLEXingNetworkSubscription *> *subscriptions = [networkStore subscriptions] ?: @[];
+    NSUInteger networkTotal = networkLocal.count;
+    NSUInteger networkEnabled = 0;
+    for (FLEXingNetworkRule *rule in networkLocal) if (rule.enabled) networkEnabled++;
+    NSUInteger subscriptionErrors = 0;
+    for (FLEXingNetworkSubscription *sub in subscriptions) {
+        networkTotal += sub.ruleCount;
+        if (sub.enabled) networkEnabled += sub.enabledRuleCount;
+        if ([sub.lastStatus isEqualToString:@"error"]) subscriptionErrors++;
+    }
+    [self.statusView updateNetworkStatusWithEnabled:networkEnabled
+                                              total:networkTotal
+                                  subscriptionCount:subscriptions.count
+                                subscriptionErrors:subscriptionErrors];
     [self.tableView reloadData];
 }
 
@@ -479,7 +547,8 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 
     CGPoint point = [gestureRecognizer locationInView:self.tableView];
     NSIndexPath *indexPath = [self.tableView indexPathForRowAtPoint:point];
-    if (!indexPath || indexPath.row >= (NSInteger)self.appBundleIdentifiers.count) return NO;
+    if (!indexPath || indexPath.section != 1 ||
+        indexPath.row >= (NSInteger)self.appBundleIdentifiers.count) return NO;
 
     // 在开关上长按时仍交给开关，不意外进入整行拖动。
     UIView *hitView = [self.tableView hitTest:point withEvent:nil];
@@ -495,7 +564,8 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
         case UIGestureRecognizerStateBegan: {
             NSIndexPath *indexPath = [self.tableView
                 indexPathForRowAtPoint:[gesture locationInView:self.tableView]];
-            if (!indexPath || indexPath.row >= (NSInteger)self.appBundleIdentifiers.count) return;
+            if (!indexPath || indexPath.section != 1 ||
+                indexPath.row >= (NSInteger)self.appBundleIdentifiers.count) return;
             UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:indexPath];
             UIView *snapshot = [cell snapshotViewAfterScreenUpdates:NO];
             if (!snapshot) return;
@@ -523,13 +593,13 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
             self.reorderSnapshot.center = center;
 
             NSIndexPath *target = [self.tableView indexPathForRowAtPoint:point];
-            if (!target) {
-                // 拖过首行 / 尾行后仍允许落到两端，不要求手指精确停在某个 cell 内。
+            if (!target || target.section != 1) {
+                // 拖过首行 / 尾行或进入上方「功能入口」区域后仍允许落到应用列表两端。
                 CGRect firstRect = [self.tableView rectForRowAtIndexPath:
-                    [NSIndexPath indexPathForRow:0 inSection:0]];
+                    [NSIndexPath indexPathForRow:0 inSection:1]];
                 NSInteger row = point.y < CGRectGetMidY(firstRect)
                     ? 0 : (NSInteger)self.appBundleIdentifiers.count - 1;
-                target = [NSIndexPath indexPathForRow:row inSection:0];
+                target = [NSIndexPath indexPathForRow:row inSection:1];
             }
             if (target.row == source.row) return;
 
@@ -562,14 +632,15 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 
 #pragma mark - Table
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 2; // 功能入口：网络规则测试 / 订阅管理
     return MAX((NSInteger)self.appBundleIdentifiers.count, 1);
 }
 
 - (BOOL)tableView:(UITableView *)tableView canMoveRowAtIndexPath:(NSIndexPath *)indexPath {
-    return self.appBundleIdentifiers.count > 1
+    return indexPath.section == 1 && self.appBundleIdentifiers.count > 1
         && indexPath.row < (NSInteger)self.appBundleIdentifiers.count;
 }
 
@@ -581,6 +652,7 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) return 58.0;
     // 固定行高比自动行高更稳定，也给图标和两行文字留出上下空间。
     return 60.0;
 }
@@ -595,35 +667,39 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 
     UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    titleLabel.text = @"已添加应用";
+    titleLabel.text = section == 0 ? @"功能入口" : @"已添加应用";
     titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     titleLabel.textColor = UIColor.secondaryLabelColor;
     [header addSubview:titleLabel];
 
-    // 右上角「+」：没有应用时用醒目的蓝色，已有应用时降低存在感，避免抢视觉。
-    BOOL hasApps = self.appBundleIdentifiers.count > 0;
-    UIButton *addButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    addButton.translatesAutoresizingMaskIntoConstraints = NO;
-    UIImageSymbolConfiguration *config =
-        [UIImageSymbolConfiguration configurationWithPointSize:20.0 weight:UIImageSymbolWeightMedium];
-    [addButton setImage:[UIImage systemImageNamed:@"plus" withConfiguration:config]
-               forState:UIControlStateNormal];
-    addButton.tintColor = hasApps
-        ? [UIColor.secondaryLabelColor colorWithAlphaComponent:0.45]
-        : UIColor.systemBlueColor;
-    addButton.accessibilityLabel = @"添加应用";
-    [addButton addTarget:self action:@selector(openApps) forControlEvents:UIControlEventTouchUpInside];
-    [header addSubview:addButton];
-
-    [NSLayoutConstraint activateConstraints:@[
+    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
         [titleLabel.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:20.0],
         [titleLabel.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
-
-        [addButton.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-20.0],
-        [addButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
-        [addButton.widthAnchor constraintEqualToConstant:32.0],
-        [addButton.heightAnchor constraintEqualToConstant:32.0],
     ]];
+
+    if (section == 1) {
+        // 右上角「+」：没有应用时用醒目的蓝色，已有应用时降低存在感，避免抢视觉。
+        BOOL hasApps = self.appBundleIdentifiers.count > 0;
+        UIButton *addButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        addButton.translatesAutoresizingMaskIntoConstraints = NO;
+        UIImageSymbolConfiguration *config =
+            [UIImageSymbolConfiguration configurationWithPointSize:20.0 weight:UIImageSymbolWeightMedium];
+        [addButton setImage:[UIImage systemImageNamed:@"plus" withConfiguration:config]
+                   forState:UIControlStateNormal];
+        addButton.tintColor = hasApps
+            ? [UIColor.secondaryLabelColor colorWithAlphaComponent:0.45]
+            : UIColor.systemBlueColor;
+        addButton.accessibilityLabel = @"添加应用";
+        [addButton addTarget:self action:@selector(openApps) forControlEvents:UIControlEventTouchUpInside];
+        [header addSubview:addButton];
+        [constraints addObjectsFromArray:@[
+            [addButton.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-20.0],
+            [addButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+            [addButton.widthAnchor constraintEqualToConstant:32.0],
+            [addButton.heightAnchor constraintEqualToConstant:32.0],
+        ]];
+    }
+    [NSLayoutConstraint activateConstraints:constraints];
     return header;
 }
 
@@ -632,6 +708,34 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        UITableViewCell *featureCell = [tableView dequeueReusableCellWithIdentifier:@"FLEXingHomeFeatureCell"];
+        if (!featureCell) {
+            featureCell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                                reuseIdentifier:@"FLEXingHomeFeatureCell"];
+        }
+        featureCell.accessoryView = nil;
+        featureCell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        featureCell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        featureCell.hidden = NO;
+        featureCell.imageView.contentMode = UIViewContentModeCenter;
+        featureCell.imageView.tintColor = FLEXingDSColorAccent();
+        featureCell.textLabel.textColor = UIColor.labelColor;
+        featureCell.textLabel.font = FLEXingDSFontRowTitle();
+        featureCell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+        featureCell.detailTextLabel.numberOfLines = 1;
+        if (indexPath.row == 0) {
+            featureCell.imageView.image = [UIImage systemImageNamed:@"network"];
+            featureCell.textLabel.text = @"网络规则测试";
+            featureCell.detailTextLabel.text = @"方法规则 / 网络规则切换、规则管理与匹配测试";
+        } else {
+            featureCell.imageView.image = [UIImage systemImageNamed:@"arrow.triangle.2.circlepath"];
+            featureCell.textLabel.text = @"订阅管理";
+            featureCell.detailTextLabel.text = @"独立订阅源、更新状态、规则数量与错误信息";
+        }
+        return featureCell;
+    }
+
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:FLEXingHomeCellIdentifier];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
@@ -694,6 +798,17 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            if ([self.tabBarController isKindOfClass:FLEXingTabBarController.class]) {
+                [(FLEXingTabBarController *)self.tabBarController openNetworkRuleMode];
+            }
+        } else {
+            FLEXingSubscriptionViewController *subscriptions = [[FLEXingSubscriptionViewController alloc] init];
+            [self.navigationController pushViewController:subscriptions animated:YES];
+        }
+        return;
+    }
     if (self.appBundleIdentifiers.count == 0) {
         [self openApps];
         return;
