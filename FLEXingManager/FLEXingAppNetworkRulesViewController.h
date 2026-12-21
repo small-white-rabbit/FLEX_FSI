@@ -28,6 +28,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onSelectApp)(NSString *bundleID);
 /// 子页自己结束多选编辑（如批量操作完成）时回调，测试台恢复右上角按钮。
 @property (nonatomic, copy, nullable) void (^onSelectionEnded)(void);
+/// 子页通过两指拖动自动进入多选时回调，测试台把右上角按钮切到「完成」。
+@property (nonatomic, copy, nullable) void (^onSelectionStarted)(void);
 
 - (void)reloadFromStore;
 /// 进入 / 退出多选编辑（批量启用 / 停用 / 删除）。进入时无规则返回 NO。

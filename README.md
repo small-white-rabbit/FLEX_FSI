@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.7-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.8-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -688,6 +688,11 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.8：测试台网络规则支持手势批量选择；精简设置页网络权限入口**
+
+- 测试台「网络规则」子页（`FLEXingAppNetworkRulesViewController`）：补齐与「方法规则」一致的多选手势——两指拖动自动进入多选并滑选、编辑态沿左侧勾选框单指滑选；修复编辑态 `editingAccessoryType` 被覆盖导致勾选框异常的问题；两指手势进入多选时测试台右上角自动切到「完成」，结束后恢复「+ / 选择」；退出多选后开关恢复显示与可交互。
+- 设置页「网络权限」分组移除「打开蜂窝网络设置」「打开 WLAN 设置」两行，仅保留权限状态与「刷新网络权限」；同步删除 `FLEXingNetworkPermission` 中不再使用的 `openCellularSettings` / `openWiFiSettings` 及跳转辅助方法。
 
 **3.6.7：修复代码审查发现的性能、内存与可维护性问题**
 

@@ -26,6 +26,7 @@
 @property (nonatomic, strong) UIBarButtonItem *enableItem;
 @property (nonatomic, strong) UIBarButtonItem *disableItem;
 @property (nonatomic, strong) UIBarButtonItem *deleteItem;
+- (BOOL)enterSelectionModeAnimated:(BOOL)animated reload:(BOOL)reload;
 @end
 
 @implementation FLEXingAppNetworkRulesViewController
@@ -37,6 +38,9 @@
     self.tableView.estimatedRowHeight = 64;
     self.tableView.separatorInset = UIEdgeInsetsMake(0, 16, 0, 16);
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    // 与测试台方法规则列表一致：允许编辑态多选，配合两指拖动 / 勾选框滑选手势。
+    self.tableView.allowsSelectionDuringEditing = YES;
+    self.tableView.allowsMultipleSelectionDuringEditing = YES;
     self.allRules = @[];
     self.rules = @[];
     self.appSearchHits = @[];
@@ -370,8 +374,9 @@
         : (rule.action == FLEXingNetworkRuleActionBlock ? FLEXingDSColorDanger() : FLEXingDSColorSuccess());
 
     if (self.selectionEditing) {
+        // 多选模式下隐藏开关并去掉右侧附件，让系统勾选框正常显示（不覆盖 editingAccessoryType）。
         cell.accessoryView = nil;
-        cell.editingAccessoryType = UITableViewCellAccessoryNone;
+        cell.accessoryType = UITableViewCellAccessoryNone;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else {
         FLEXingAppNetRuleSwitch *toggle = [cell.accessoryView isKindOfClass:FLEXingAppNetRuleSwitch.class]
@@ -380,6 +385,9 @@
         [toggle removeTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
         toggle.rule = rule;
         toggle.on = rule.enabled;
+        // 两指拖动进入多选时会就地隐藏开关，退出后必须恢复显示与可交互。
+        toggle.hidden = NO;
+        toggle.userInteractionEnabled = YES;
         [toggle addTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -415,6 +423,27 @@
     if (self.selectionEditing) [self updateToolbarButtons];
 }
 
+#pragma mark - 两指拖动多选（与测试台方法规则列表一致）
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
+    if ([self isAppHitsSection:indexPath.section]) return NO;
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.rules.count) return NO;
+    return self.rules.count > 0;
+}
+
+- (void)tableView:(UITableView *)tableView
+didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
+    if (!self.selectionEditing) {
+        // 手势进行中不整表重建、不做动画，避免行位移导致漏选。
+        [self enterSelectionModeAnimated:NO reload:NO];
+    }
+}
+
+- (void)tableViewDidEndMultipleSelectionInteraction:(UITableView *)tableView {
+    [self updateToolbarButtons];
+}
+
 #pragma mark - 单条启停
 
 - (void)ruleSwitchChanged:(FLEXingAppNetRuleSwitch *)sender {
@@ -436,15 +465,32 @@
 #pragma mark - 多选批量操作
 
 - (BOOL)enterSelectionMode {
+    return [self enterSelectionModeAnimated:YES reload:YES];
+}
+
+/// reload=NO 用于两指拖动自动进入：手势进行中不要 reloadData，否则会打断拖动多选。
+- (BOOL)enterSelectionModeAnimated:(BOOL)animated reload:(BOOL)reload {
+    if (self.selectionEditing) return YES;
     if (self.rules.count == 0) return NO;
     self.selectionEditing = YES;
+    self.tableView.allowsSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
-    [self.tableView setEditing:YES animated:YES];
-    [self.tableView reloadData];
+    [self.tableView setEditing:YES animated:animated];
+    if (reload) {
+        [self.tableView reloadData];
+    } else {
+        // setEditing 不会重新走 cellForRow，已显示的规则行仍挂着 UISwitch，会拦截点击 / 滑选；
+        // 这里只隐藏并禁用开关，不移除视图，避免重新布局打乱正在进行的拖动多选。
+        for (UITableViewCell *cell in self.tableView.visibleCells) {
+            cell.accessoryView.hidden = YES;
+            cell.accessoryView.userInteractionEnabled = NO;
+        }
+    }
     self.selectionToolbar.hidden = NO;
     [self attachSelectionToolbarIfNeeded];
     [self.view setNeedsLayout];
     [self updateToolbarButtons];
+    if (self.onSelectionStarted) self.onSelectionStarted();
     return YES;
 }
 
@@ -455,6 +501,7 @@
     self.selectionToolbar.hidden = YES;
     [self.tableView reloadData];
     [self.view setNeedsLayout];
+    [self updateToolbarButtons];
     if (self.onSelectionEnded) self.onSelectionEnded();
 }
 

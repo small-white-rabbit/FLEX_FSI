@@ -223,36 +223,6 @@ static void *FLEXingNetworkPermissionFTServicesHandle(void) {
     [permission refreshStateFromCellularData];
 }
 
-#pragma mark - 跳系统设置
-
-+ (void)openSettingsURLString:(NSString *)urlString {
-    NSURL *url = urlString.length > 0 ? [NSURL URLWithString:urlString] : nil;
-    UIApplication *app = UIApplication.sharedApplication;
-    if (url && [app canOpenURL:url]) {
-        [app openURL:url options:@{} completionHandler:^(BOOL success) {
-            if (success) return;
-            dispatch_async(dispatch_get_main_queue(), ^{ [self openAppSettingsFallback]; });
-        }];
-        return;
-    }
-    [self openAppSettingsFallback];
-}
-
-+ (void)openAppSettingsFallback {
-    NSURL *url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
-    if (!url) return;
-    UIApplication *app = UIApplication.sharedApplication;
-    [app openURL:url options:@{} completionHandler:nil];
-}
-
-+ (void)openCellularSettings {
-    [self openSettingsURLString:@"App-Prefs:root=CELLULAR"];
-}
-
-+ (void)openWiFiSettings {
-    [self openSettingsURLString:@"App-Prefs:root=WIFI"];
-}
-
 #pragma mark - 错误提示
 
 + (BOOL)isDataConnectionDeniedError:(NSError *)error {

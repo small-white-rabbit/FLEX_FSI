@@ -1015,6 +1015,14 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
                 strongSelf.navigationItem.rightBarButtonItems = strongSelf.normalRightItems;
                 strongSelf.navigationItem.leftBarButtonItem = nil;
             };
+            // 子页通过两指拖动自动进入多选：右上角切到「完成」。
+            self.networkRulesVC.onSelectionStarted = ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf.displayMode != 1) return;
+                strongSelf.navigationItem.rightBarButtonItems = @[strongSelf.doneBarButton];
+                strongSelf.navigationItem.leftBarButtonItem = nil;
+                [strongSelf.navigationController setToolbarHidden:YES animated:YES];
+            };
             [self addChildViewController:self.networkRulesVC];
             [self.networkRulesVC didMoveToParentViewController:self];
         }

@@ -57,10 +57,6 @@ FOUNDATION_EXPORT NSString * const FLEXingNetworkPermissionDidChangeNotification
 /// 组合操作：建立策略记录 + 触发授权询问 + 刷新 CTCellularData 状态。
 + (void)refreshNetworkPermission;
 
-/// 跳到系统「蜂窝网络」/「WLAN」设置页（打不开时回退到本 App 的系统设置页）。
-+ (void)openCellularSettings;
-+ (void)openWiFiSettings;
-
 /// 把网络错误翻译成结合当前权限状态的可操作中文提示。
 + (NSString *)actionableMessageForNetworkError:(nullable NSError *)error;
 

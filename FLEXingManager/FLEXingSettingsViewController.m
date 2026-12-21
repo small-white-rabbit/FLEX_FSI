@@ -273,7 +273,7 @@ static NSString *FLEXingBuildDateString(void) {
     switch (section) {
         case 0: return 2;   // Hook 引擎策略 / FLEX UI 加载时机
         case 1: return 3;   // 显示系统应用 / 添加应用 / 全部关闭
-        case 2: return 4;   // 权限状态 / 刷新网络权限 / 打开蜂窝网络设置 / 打开 WLAN 设置
+        case 2: return 2;   // 权限状态 / 刷新网络权限
         case 3: return 4;   // 本地规则文件 / 偏好设置文件 / 规则检查 / 注入诊断
         case 4: return 2;   // 版本 / 使用说明
         default: return 0;
@@ -353,20 +353,6 @@ static NSString *FLEXingBuildDateString(void) {
             cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
             cell.textLabel.textColor = UIColor.systemBlueColor;
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        } else if (indexPath.row == 2) {
-            cell.textLabel.text = @"打开蜂窝网络设置";
-            cell.detailTextLabel.text = @"在 设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App 中允许 FLEXing";
-            cell.detailTextLabel.numberOfLines = 2;
-            cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
-            cell.textLabel.textColor = UIColor.systemBlueColor;
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        } else {
-            cell.textLabel.text = @"打开 WLAN 设置";
-            cell.detailTextLabel.text = @"查看 WLAN 与蜂窝网络的 App 列表";
-            cell.textLabel.textColor = UIColor.systemBlueColor;
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         }
         return cell;
     }
@@ -430,13 +416,7 @@ static NSString *FLEXingBuildDateString(void) {
     }
 
     if (indexPath.section == 2) {
-        if (indexPath.row == 0 || indexPath.row == 1) {
-            [self refreshNetworkPermissionTapped];
-        } else if (indexPath.row == 2) {
-            [FLEXingNetworkPermission openCellularSettings];
-        } else if (indexPath.row == 3) {
-            [FLEXingNetworkPermission openWiFiSettings];
-        }
+        [self refreshNetworkPermissionTapped];
         return;
     }
 
