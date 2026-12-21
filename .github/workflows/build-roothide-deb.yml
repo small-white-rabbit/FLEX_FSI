@@ -545,6 +545,12 @@ jobs:
                 *) echo "::error::FLEXingManager binary is missing entitlements key '$key'; network requests would fail with 'A data connection is not currently allowed.'"; exit 1 ;;
               esac
             done
+            # 3.2.1：蜂窝数据策略登记（CommCenter fine-grained）缺失时，系统「设置 → 蜂窝网络 /
+            # WLAN」里不会出现 FLEXing，用户无法切换它的网络权限。
+            case "$entitlements" in
+              *'com.apple.CommCenter.fine-grained'*) echo "OK: entitlement com.apple.CommCenter.fine-grained" ;;
+              *) echo "::error::FLEXingManager binary is missing entitlements key 'com.apple.CommCenter.fine-grained'; the app would not appear in Settings > Cellular / WLAN and cellular data would be denied"; exit 1 ;;
+            esac
           else
             echo "::warning::ldid not available; skipping entitlement verification"
           fi

@@ -7,6 +7,7 @@
 #import "FLEXingDesignSystem.h"
 #import "FLEXingUsageViewController.h"
 #import "FLEXingInjectionDiagnosticsViewController.h"
+#import "FLEXingNetworkPermission.h"
 #import "../Patches/FLEXingRuleModel.h"
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingAppConfig.h"
@@ -52,6 +53,24 @@ static NSString *FLEXingBuildDateString(void) {
     // 「关于 → 版本」副标题是两行（版本 + 编译信息），让行高跟着内容走。
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 44;
+
+    // 系统蜂窝数据 / WLAN 权限状态变化时刷新「网络权限」分组。
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(permissionDidChange:)
+                                                 name:FLEXingNetworkPermissionDidChangeNotification
+                                               object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)permissionDidChange:(NSNotification *)notification {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.tableView reloadData]; });
+        return;
+    }
+    [self.tableView reloadData];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -210,26 +229,53 @@ static NSString *FLEXingBuildDateString(void) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+#pragma mark - 网络权限
+
+/// 刷新蜂窝数据 / WLAN 权限：让 CommCenter 重新登记 FLEXing 的策略记录并触发系统授权询问。
+- (void)refreshNetworkPermissionTapped {
+    [FLEXingNetworkPermission refreshNetworkPermission];
+    FLEXingNetworkPermission *permission = [FLEXingNetworkPermission sharedPermission];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self.tableView reloadData];
+        NSString *status = [permission statusText];
+        NSString *detail = [permission detailText];
+        if ([permission isRestricted]) {
+            FLEXingShowNotice([NSString stringWithFormat:@"蜂窝数据权限：%@", status], detail);
+        } else {
+            FLEXingShowNotice([NSString stringWithFormat:@"网络权限：%@", status],
+                              @"已让系统重新登记 FLEXing。请到「设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App」确认 FLEXing 已出现并选择「WLAN 与蜂窝网络」。");
+        }
+    });
+}
+
 #pragma mark - Table
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case 0: return @"默认规则";
         case 1: return @"应用列表";
-        case 2: return @"数据与诊断";
-        case 3: return @"关于";
+        case 2: return @"网络权限";
+        case 3: return @"数据与诊断";
+        case 4: return @"关于";
         default: return nil;
     }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section != 2) return nil;
+    return @"FLEXing 是用 dpkg 安装的越狱 App，不走 App Store 安装流程时系统可能不会自动在「设置 → 蜂窝网络 / WLAN → 使用 WLAN 与蜂窝网络的 App」里登记它，蜂窝数据请求也会被拒绝（报 A data connection is not currently allowed.）。点「刷新网络权限」会以系统设置同款通道让 CommCenter 为 FLEXing 建立数据允许策略记录并触发「允许 FLEXing 使用数据？」询问；之后系统设置列表里应能看到 FLEXing 并切换 WLAN / 蜂窝数据。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 2;   // Hook 引擎策略 / FLEX UI 加载时机
         case 1: return 3;   // 显示系统应用 / 添加应用 / 全部关闭
-        case 2: return 4;   // 本地规则文件 / 偏好设置文件 / 规则检查 / 注入诊断
-        case 3: return 2;   // 版本 / 使用说明
+        case 2: return 4;   // 权限状态 / 刷新网络权限 / 打开蜂窝网络设置 / 打开 WLAN 设置
+        case 3: return 4;   // 本地规则文件 / 偏好设置文件 / 规则检查 / 注入诊断
+        case 4: return 2;   // 版本 / 使用说明
         default: return 0;
     }
 }
@@ -291,6 +337,41 @@ static NSString *FLEXingBuildDateString(void) {
     }
 
     if (indexPath.section == 2) {
+        FLEXingNetworkPermission *permission = [FLEXingNetworkPermission sharedPermission];
+        if (indexPath.row == 0) {
+            cell.textLabel.text = @"蜂窝数据权限";
+            cell.detailTextLabel.text = [permission statusText];
+            cell.detailTextLabel.numberOfLines = 2;
+            cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
+            cell.detailTextLabel.textColor = [permission isRestricted]
+                ? UIColor.systemRedColor : UIColor.secondaryLabelColor;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"刷新网络权限";
+            cell.detailTextLabel.text = @"系统设置列表里找不到 FLEXing 时点这里：重新登记权限并触发授权询问";
+            cell.detailTextLabel.numberOfLines = 2;
+            cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
+            cell.textLabel.textColor = UIColor.systemBlueColor;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        } else if (indexPath.row == 2) {
+            cell.textLabel.text = @"打开蜂窝网络设置";
+            cell.detailTextLabel.text = @"在 设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App 中允许 FLEXing";
+            cell.detailTextLabel.numberOfLines = 2;
+            cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
+            cell.textLabel.textColor = UIColor.systemBlueColor;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        } else {
+            cell.textLabel.text = @"打开 WLAN 设置";
+            cell.detailTextLabel.text = @"查看 WLAN 与蜂窝网络的 App 列表";
+            cell.textLabel.textColor = UIColor.systemBlueColor;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        }
+        return cell;
+    }
+
+    if (indexPath.section == 3) {
         switch (indexPath.row) {
             case 0:
                 cell.textLabel.text = @"本地规则文件";
@@ -349,6 +430,17 @@ static NSString *FLEXingBuildDateString(void) {
     }
 
     if (indexPath.section == 2) {
+        if (indexPath.row == 0 || indexPath.row == 1) {
+            [self refreshNetworkPermissionTapped];
+        } else if (indexPath.row == 2) {
+            [FLEXingNetworkPermission openCellularSettings];
+        } else if (indexPath.row == 3) {
+            [FLEXingNetworkPermission openWiFiSettings];
+        }
+        return;
+    }
+
+    if (indexPath.section == 3) {
         if (indexPath.row == 0) [self copyPath:[FLEXingRuleStore localRulesPath]];
         else if (indexPath.row == 1) [self copyPath:FLEXingPreferencesPath()];
         else if (indexPath.row == 2) {
@@ -364,7 +456,7 @@ static NSString *FLEXingBuildDateString(void) {
         return;
     }
 
-    if (indexPath.section == 3) {
+    if (indexPath.section == 4) {
         if (indexPath.row == 1) {
             [self.navigationController pushViewController:[[FLEXingUsageViewController alloc] init]
                                                  animated:YES];

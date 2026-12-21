@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.2.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.2.1-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -656,6 +656,17 @@ FLEX_FSI/
 - `FLEXingManager.entitlements` 增加 `com.apple.security.network.client`、`com.apple.security.network.server` 与 `com.apple.CommCenter.fine-grained = [spi]`。缺少这些项时独立 App 发起的 `NSURLSession` 会被系统直接拒绝，表现为订阅更新报 `A data connection is not currently allowed.`；`CommCenter.fine-grained` 让首次联网正常弹出「允许 FLEXing 使用无线数据？」。
 - `Info.plist` 增加 `NSAppTransportSecurity.NSAllowsArbitraryLoads = YES`，允许订阅源使用明文 HTTP；订阅下载遇到 `NSURLErrorNotConnectedToInternet` 或上述错误文案时，会提示用户检查系统联网权限 / 允许 FLEXing 联网。
 - CI 打包后校验二进制里带有 `com.apple.security.network.client`，防止 CODESIGN_FLAGS 失效后静默回归。
+
+**3.2.1：蜂窝数据 / WLAN 权限补全（设置列表里出现 FLEXing）**
+
+- 根因：`FLEXingManager.app` 由 dpkg 装进 `/Applications`、ldid 签名，不走 App Store / installd 安装流程，系统可能不会为它建立 CommCenter 的 per-app 蜂窝数据策略记录。结果是系统「设置 → 蜂窝网络 / WLAN → 使用 WLAN 与蜂窝网络的 App」里看不到 FLEXing（用户无处开启或关闭），同时蜂窝网络下的订阅更新被 CommCenter 拒绝，报 `A data connection is not currently allowed.`。
+- 新增 `FLEXingManager/FLEXingNetworkPermission`：
+  - 用公共 API `CTCellularData` 监听系统蜂窝数据权限状态（尚未授权 / 受限（仅 WLAN 或已关闭）/ 已允许），状态变化时发 `FLEXingNetworkPermissionDidChangeNotification`；
+  - 用私有 `FTNetworkSupport -dataActiveAndReachable` 主动触发「允许 FLEXing 使用数据？」授权弹窗；
+  - 用私有 `_CTServerConnectionCreateOnTargetQueue`（连接名 `com.apple.Preferences` 字面量）+ `_CTServerConnectionSetCellularUsagePolicy`（bundleID 必须字面量）让 CommCenter 为 FLEXing 建立 / 刷新 `kCTCellularUsagePolicyDataAllowed = YES` 策略记录，使其出现在系统设置列表并可切换 WLAN / 蜂窝数据；启动、回前台、订阅下载被拒时都会自动执行一次。
+- 订阅下载：`NSURLSessionConfiguration` 显式打开 `allowsCellularAccess`、`allowsExpensiveNetworkAccess`、`allowsConstrainedNetworkAccess` 与 `waitsForConnectivity`（等网络 / 授权就绪，不再立刻失败）；失败提示按 `CTCellularData` 当前状态给出可操作步骤（去设置切「WLAN 与蜂窝网络」，或先点「刷新网络权限」）。
+- 设置页新增「网络权限」分组：显示当前蜂窝数据权限状态、刷新网络权限（重新登记 + 触发授权询问）、打开蜂窝网络设置、打开 WLAN 设置；订阅管理页脚与错误提示同步引导用户到这里处理。
+- `FLEXingManager.entitlements` 的 `com.apple.CommCenter.fine-grained` 扩展为 `spi / cellular-plan / data-usage / data-allowed-write / preferences-write`（系统「设置」同款），CI 同步校验该 key 存在。
 
 **3.2.0：FLEX 侧网络探测与双向通信**
 

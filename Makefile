@@ -166,6 +166,7 @@ FLEXingManager_FILES = \
 	FLEXingManager/FLEXingAppSettingsViewController.m \
 	FLEXingManager/FLEXingUsageViewController.m \
 	FLEXingManager/FLEXingNetworkSubscriptionManager.m \
+	FLEXingManager/FLEXingNetworkPermission.m \
 	FLEXingManager/FLEXingSubscriptionViewController.m \
 	FLEXingManager/FLEXingNetworkRuleListViewController.m \
 	FLEXingManager/FLEXingNetworkRuleEditorViewController.m \
@@ -192,7 +193,8 @@ FLEXingManager_FILES = \
 	Patches/FLEXingMethodPickerController.m
 # CoreImage：FLEXingCIContextGuard 需要 kCIContextUseSoftwareRenderer 常量与
 # CIContext 类符号（分享面板「更多」闪退修复）。系统公共框架，全机型可用。
-FLEXingManager_FRAMEWORKS = UIKit Foundation CoreFoundation CoreImage
+# CoreTelephony：FLEXingNetworkPermission 用 CTCellularData 监听蜂窝数据权限状态。
+FLEXingManager_FRAMEWORKS = UIKit Foundation CoreFoundation CoreImage CoreTelephony
 # zlib：导出 gzip 压缩（.json.gz）与导入自动解压（FLEXingRuleExporter）。
 FLEXingManager_LDFLAGS += -lz
 FLEXingManager_CFLAGS += -DFLEXING_MANAGER_APP=1 -fobjc-arc -w -IShared -IPatches -IFLEXingManager

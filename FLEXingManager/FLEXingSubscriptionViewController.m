@@ -410,7 +410,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"订阅独立联网下载与更新：支持手动刷新、到期自动刷新、启停与删除；更新时按订阅源整体替换规则，失败或解析不到规则时保留旧规则并记录错误。订阅配置可通过「导入导出」页导入导出、按 URL 去重合并。";
+    return @"订阅独立联网下载与更新：支持手动刷新、到期自动刷新、启停与删除；更新时按订阅源整体替换规则，失败或解析不到规则时保留旧规则并记录错误。订阅配置可通过「导入导出」页导入导出、按 URL 去重合并。\n\n若更新报「A data connection is not currently allowed.」或提示蜂窝数据受限：请到 FLEXing「设置 → 网络权限」点「刷新网络权限」，再到系统「设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App」中把 FLEXing 设为「WLAN 与蜂窝网络」。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {

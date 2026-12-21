@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingNetworkSubscriptionManager.h"
+#import "FLEXingNetworkPermission.h"
 #import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Shared/FLEXingNetworkRuleModel.h"
 #import "../Shared/FLEXingConfig.h"
@@ -46,6 +47,14 @@ static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
         config.timeoutIntervalForRequest = 20.0;
         config.timeoutIntervalForResource = 40.0;
         config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        // 显式放开蜂窝数据 / 昂贵网络 / 低数据模式：越狱 App 缺省配置下可能只走 WLAN，
+        // 或者蜂窝权限刚授权时请求立刻失败；waitsForConnectivity 会等网络就绪而不是直接报错。
+        config.allowsCellularAccess = YES;
+        if (@available(iOS 13.0, *)) {
+            config.allowsExpensiveNetworkAccess = YES;
+            config.allowsConstrainedNetworkAccess = YES;
+        }
+        config.waitsForConnectivity = YES;
         _session = [NSURLSession sessionWithConfiguration:config];
     }
     return _session;
@@ -54,6 +63,9 @@ static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
 - (void)start {
     if (self.started) return;
     self.started = YES;
+    // 蜂窝数据 / WLAN 权限：确保系统已经为 FLEXing 建立数据允许策略记录并开始监听权限状态。
+    [[FLEXingNetworkPermission sharedPermission] startMonitoring];
+    [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(applicationDidBecomeActive:)
                                                  name:UIApplicationDidBecomeActiveNotification
@@ -153,15 +165,16 @@ static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
         NSArray<FLEXingNetworkRule *> *parsedRules = nil;
 
         if (requestError) {
-            message = requestError.localizedDescription ?: @"网络请求失败";
-            // 独立 App 没有联网 entitlement 时系统会直接拒绝连接，底层报错为
+            // 独立 App 没有联网权限 / 蜂窝权限被系统拒绝时，底层报错为
             // “A data connection is not currently allowed.”（或 NSURLErrorNotConnectedToInternet）。
-            // 这种时候不是订阅地址的问题，给出能操作的提示而不是让用户反复改 URL。
-            NSString *lower = message.lowercaseString;
+            // 这种时候不是订阅地址的问题，结合当前 CTCellularData 状态给出可操作提示，
+            // 并顺手让 CommCenter 刷新一次策略记录（用户允许后下次重试即可成功）。
+            message = [FLEXingNetworkPermission actionableMessageForNetworkError:requestError];
+            NSString *lower = (requestError.localizedDescription ?: @"").lowercaseString;
             if (requestError.code == NSURLErrorNotConnectedToInternet ||
                 [lower containsString:@"data connection"] ||
                 [lower containsString:@"not currently allowed"]) {
-                message = @"网络连接被系统拒绝：请确认已安装带联网权限的 FLEXing，并在系统「设置 → 蜂窝网络 / WLAN 与蜂窝网络」中允许 FLEXing 联网后重试";
+                [FLEXingNetworkPermission refreshNetworkPermission];
             }
         } else if (![response isKindOfClass:NSHTTPURLResponse.class]) {
             message = @"服务器响应无效";

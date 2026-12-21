@@ -10,6 +10,7 @@
 #import "FLEXingTabBarController.h"
 #import "FLEXingCIContextGuard.h"
 #import "FLEXingNetworkSubscriptionManager.h"
+#import "FLEXingNetworkPermission.h"
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingConfig.h"
@@ -141,6 +142,17 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     // 独立网络规则订阅：启动到期检查定时器并监听回前台（手动更新入口在订阅管理页）。
     [[FLEXingManagerNetworkSubscriptionManager sharedManager] start];
 
+    // 蜂窝数据 / WLAN 权限（越狱 App 专用补全）：dpkg 安装的 App 不走 App Store 流程，
+    // 系统可能不会自动在「设置 → 蜂窝网络 / WLAN」里登记 FLEXing，蜂窝下订阅更新会报
+    // “A data connection is not currently allowed.”。启动时监听授权状态、主动让
+    // CommCenter 建立数据允许策略记录，并在首帧后触发一次系统授权询问。
+    [[FLEXingNetworkPermission sharedPermission] startMonitoring];
+    [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [FLEXingNetworkPermission requestSystemAuthorizationPrompt];
+    });
+
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     (__bridge const void *)(self),
                                     FLEXingManagerRulesChangedCallback,
@@ -223,6 +235,8 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     FLEXingManagerSyncAdMemoryPublicLibrary();
     // 目标 App 里 FLEX 面板添加的网络规则可能落在后台期间，回前台补一次导入。
     FLEXingManagerSyncNetworkRulesFromContainers();
+    // 回前台顺手刷新一次蜂窝数据策略记录（用户在系统设置里改过权限后能及时同步）。
+    [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
 }
 
 - (BOOL)application:(UIApplication *)application
