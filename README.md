@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.4.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.5.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -687,6 +687,12 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.5.0：测试台网络规则支持搜索与多选批量操作**
+
+- 测试台「网络规则」模式保留顶部搜索框：可搜索 App 名称 / Bundle ID、域名 / 后缀 / 关键词、IP、URL 正则、规则类型、动作、来源（本地规则 / 订阅名）、作用域与备注，多个关键词用空格分隔且需全部命中；搜索词命中 App 时列表上方出现「匹配的应用」分区，点选即切换滚轮并保留关键词，新 App 的网络规则同样按该关键词过滤。搜索无命中时区分「没有匹配的网络规则」与「此 App 还没有生效的网络规则」。
+- 测试台「网络规则」模式右上角保留「+」与「选择」：「+」直接新建本地网络规则并预填当前 App 作用域（清空表示全部 App，保存后即时刷新）；「选择」进入多选（编辑态隐藏行内开关，行前显示勾选），底部工具栏提供 **启用 / 停用 / 删除**：批量启停按当前 App 解析（专属规则改自身开关，全局 / 订阅规则只影响当前 App），批量删除仅删除本地规则、自动跳过订阅规则并提示，完成后自动退出多选并恢复右上角按钮。切换「方法规则 / 网络规则」时自动退出正在进行的多选。
+- 存储层新增 `setRulesEnabled:forRules:bundleID:error:`：批量按 App 启停一次落盘、一次广播通知。
 
 **3.4.0：网络规则按 App 独立开关 + 测试台网络规则页 + 智能识别中心网络监控**
 

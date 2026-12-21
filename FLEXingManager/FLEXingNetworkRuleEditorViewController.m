@@ -27,6 +27,19 @@
     return [self initWithRule:rule readOnly:NO];
 }
 
+- (instancetype)initWithDefaultAppScope:(NSString *)appScope {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        _readOnly = NO;
+        _isNew = YES;
+        _rule = [FLEXingNetworkRule ruleWithType:FLEXingNetworkRuleTypeDomain
+                                         action:FLEXingNetworkRuleActionBlock
+                                        pattern:@""];
+        _rule.appScope = appScope ?: @"";
+    }
+    return self;
+}
+
 - (instancetype)initWithRule:(FLEXingNetworkRule *)rule readOnly:(BOOL)readOnly {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {

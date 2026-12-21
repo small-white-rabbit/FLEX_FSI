@@ -720,25 +720,40 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     return enabled;
 }
 
-- (BOOL)setRuleEnabled:(BOOL)enabled
-               forRule:(FLEXingNetworkRule *)rule
-              bundleID:(NSString *)bundleID
-                 error:(NSError **)outError {
-    if (!rule) return NO;
-    NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
+/// 调用方必须持有 lock。把单条规则按 App 启停写进内存（不落盘）：
+/// 专属规则直接改自身 enabled；全局规则 / 订阅规则写该 App 的覆盖表。
+/// 找不到规则时返回 NO。
+- (BOOL)_applyRuleEnabledLocked:(BOOL)enabled
+                           rule:(FLEXingNetworkRule *)rule
+                          bundle:(NSString *)bundle {
+    if (!rule || rule.ruleUUID.length == 0) return NO;
     NSString *scope = FLEXingNetStoreTrim(rule.appScope ?: @"");
     if ([scope isEqualToString:@"*"] || [scope isEqualToString:@"all"]) scope = @"";
     BOOL dedicated = bundle.length > 0 && [scope isEqualToString:bundle];
     if (bundle.length == 0 || dedicated) {
-        // 规则本来就只属于这个 App（或调用方要求全局启停）：直接改规则自身 enabled。
-        NSString *subscriptionID = (rule.subscriptionID.length > 0 && ![rule.source isEqualToString:@"local"])
-            ? rule.subscriptionID : nil;
-        return [self setRuleEnabled:enabled uuid:rule.ruleUUID subscriptionID:subscriptionID error:outError];
+        if (rule.subscriptionID.length > 0 && ![rule.source isEqualToString:@"local"]) {
+            for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
+                if (![sub.subscriptionID isEqualToString:rule.subscriptionID]) continue;
+                for (FLEXingNetworkRule *r in sub.rules) {
+                    if ([r.ruleUUID isEqualToString:rule.ruleUUID]) {
+                        r.enabled = enabled;
+                        return YES;
+                    }
+                }
+                return NO;
+            }
+            return NO;
+        }
+        for (FLEXingNetworkRule *r in self.localStorage) {
+            if ([r.ruleUUID isEqualToString:rule.ruleUUID]) {
+                r.enabled = enabled;
+                return YES;
+            }
+        }
+        return NO;
     }
 
     // 全局规则：只写该 App 的独立覆盖，其它 App 不受影响。
-    [self.lock lock];
-    [self _ensureLoadedLocked];
     NSString *key = [rule dedupeKey];
     BOOL found = NO;
     BOOL storedEnabled = rule.enabled;
@@ -763,14 +778,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             }
         }
     }
-    if (!found) {
-        [self.lock unlock];
-        if (outError) {
-            *outError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:4
-                                        userInfo:@{NSLocalizedDescriptionKey: @"规则不存在（可能已被删除或订阅已更新）"}];
-        }
-        return NO;
-    }
+    if (!found) return NO;
     NSMutableDictionary<NSString *, NSNumber *> *map = self.appOverrideStorage[bundle];
     if (enabled == storedEnabled) {
         if (map) {
@@ -783,6 +791,51 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             self.appOverrideStorage[bundle] = map;
         }
         map[key] = @(enabled);
+    }
+    return YES;
+}
+
+- (BOOL)setRuleEnabled:(BOOL)enabled
+               forRule:(FLEXingNetworkRule *)rule
+              bundleID:(NSString *)bundleID
+                 error:(NSError **)outError {
+    if (!rule) return NO;
+    NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+    BOOL found = [self _applyRuleEnabledLocked:enabled rule:rule bundle:bundle];
+    if (!found) {
+        [self.lock unlock];
+        if (outError) {
+            *outError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:4
+                                        userInfo:@{NSLocalizedDescriptionKey: @"规则不存在（可能已被删除或订阅已更新）"}];
+        }
+        return NO;
+    }
+    BOOL ok = [self _persistLocked:YES error:outError];
+    [self.lock unlock];
+    return ok;
+}
+
+- (BOOL)setRulesEnabled:(BOOL)enabled
+               forRules:(NSArray<FLEXingNetworkRule *> *)rules
+               bundleID:(NSString *)bundleID
+                  error:(NSError **)outError {
+    if (rules.count == 0) return NO;
+    NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+    NSUInteger applied = 0;
+    for (FLEXingNetworkRule *rule in rules) {
+        if ([self _applyRuleEnabledLocked:enabled rule:rule bundle:bundle]) applied += 1;
+    }
+    if (applied == 0) {
+        [self.lock unlock];
+        if (outError) {
+            *outError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:4
+                                        userInfo:@{NSLocalizedDescriptionKey: @"规则不存在（可能已被删除或订阅已更新）"}];
+        }
+        return NO;
     }
     BOOL ok = [self _persistLocked:YES error:outError];
     [self.lock unlock];

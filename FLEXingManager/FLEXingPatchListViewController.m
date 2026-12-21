@@ -9,6 +9,7 @@
 #import "FLEXingAppWheelView.h"
 #import "FLEXingAppIconLoader.h"
 #import "FLEXingAppNetworkRulesViewController.h"
+#import "FLEXingNetworkRuleEditorViewController.h"
 #import "FLEXingRuleExporter.h"
 #import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Shared/FLEXingNetworkRuleModel.h"
@@ -356,6 +357,7 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 - (void)applyDisplayMode;
 - (void)layoutNetworkOverlay;
 - (void)syncNetworkRulesChild;
+- (void)syncNetworkSearchToChild;
 - (void)networkRulesDidChange:(NSNotification *)notification;
 - (NSInteger)flexStateIndexForBundleID:(NSString *)bundleID;
 - (BOOL)saveFlexState:(NSInteger)state forBundleID:(NSString *)bundleID;
@@ -569,6 +571,22 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
 #pragma mark - 多选编辑模式
 
 - (void)enterSelectMode {
+    if (self.displayMode == 1) {
+        if (!self.networkRulesVC || ![self.networkRulesVC enterSelectionMode]) {
+            if (self.networkRulesVC.totalRuleCount > 0) {
+                [self showAlert:@"没有匹配的网络规则"
+                        message:@"当前搜索词下没有可选择的网络规则，请调整或清空搜索词后再试。"];
+            } else {
+                [self showAlert:@"暂无网络规则"
+                        message:@"当前应用还没有网络规则，可点右上角 + 新建规则。"];
+            }
+            return;
+        }
+        self.navigationItem.rightBarButtonItems = @[self.doneBarButton];
+        self.navigationItem.leftBarButtonItem = nil;
+        [self.navigationController setToolbarHidden:YES animated:YES];
+        return;
+    }
     BOOL hasRule = NO;
     for (FLEXingRule *rule in self.allRules) {
         if (self.selectedBundleID.length > 0 &&
@@ -599,6 +617,15 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
 }
 
 - (void)exitSelectMode {
+    if (self.displayMode == 1) {
+        if ([self.networkRulesVC isSelectionEditing]) {
+            [self.networkRulesVC exitSelectionMode];
+        }
+        self.navigationItem.rightBarButtonItems = self.normalRightItems;
+        self.navigationItem.leftBarButtonItem = nil;
+        [self.navigationController setToolbarHidden:YES animated:YES];
+        return;
+    }
     [self.tableView setEditing:NO animated:YES];
     // 就地恢复可见规则行的开关与配色（编辑态下新建的行没有开关），不整表重建。
     [self reloadVisibleRuleRows];
@@ -946,6 +973,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 /// 滚轮下方分段控件：0 = 方法规则（原有列表），1 = 网络规则（当前 App 生效的网络规则子页）。
 - (void)modeControlChanged:(UISegmentedControl *)sender {
+    // 先按当前模式退出正在进行的多选，再切 displayMode，避免 exitSelectMode 走错分支。
+    if ([self.networkRulesVC isSelectionEditing]) [self.networkRulesVC exitSelectionMode];
+    if (self.tableView.isEditing) [self exitSelectMode];
     self.displayMode = sender.selectedSegmentIndex == 1 ? 1 : 0;
     [self applyDisplayMode];
 }
@@ -954,8 +984,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     BOOL network = (self.displayMode == 1);
     if (network) {
         // 先把方法列表滚回顶部，保证滚轮 + 分段控件与网络规则覆盖层位置一致。
-        if (self.isEditing) [self exitSelectMode];
-        if (self.searchController.active) self.searchController.active = NO;
+        if (self.tableView.isEditing) {
+            [self.tableView setEditing:NO animated:YES];
+            [self reloadVisibleRuleRows];
+            [self.navigationController setToolbarHidden:YES animated:YES];
+        }
         CGFloat top = -self.tableView.adjustedContentInset.top;
         [self.tableView setContentOffset:CGPointMake(0, top) animated:NO];
         [self.tableView layoutIfNeeded];
@@ -966,24 +999,46 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
                 __strong typeof(weakSelf) strongSelf = weakSelf;
                 if (strongSelf) [strongSelf updateSummary];
             };
+            // 点选「匹配的应用」：切到该 App 并保留搜索词，网络规则页继续展示新 App 的命中。
+            self.networkRulesVC.onSelectApp = ^(NSString *bundleID) {
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf) [strongSelf switchToBundleKeepingQuery:bundleID];
+            };
+            // 子页自行结束多选（批量启用 / 停用 / 删除完成后）：恢复右上角「+ / 选择」。
+            self.networkRulesVC.onSelectionEnded = ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf.displayMode != 1) return;
+                strongSelf.navigationItem.rightBarButtonItems = strongSelf.normalRightItems;
+                strongSelf.navigationItem.leftBarButtonItem = nil;
+            };
             [self addChildViewController:self.networkRulesVC];
             [self.networkRulesVC didMoveToParentViewController:self];
         }
         self.networkRulesVC.bundleID = self.selectedBundleID;
         self.networkRulesVC.appName = self.selectedBundleID.length > 0
             ? [self displayNameForBundle:self.selectedBundleID] : nil;
-        // 网络规则模式隐藏方法规则的搜索与导航按钮，避免误操作。
-        if (self.navigationItem.searchController) self.navigationItem.searchController = nil;
-        self.navigationItem.rightBarButtonItems = @[];
+        // 搜索框与方法规则共用：保留在导航栏，提示文案改为网络规则可搜内容；右上角保留「+ / 选择」。
+        if (!self.navigationItem.searchController) self.navigationItem.searchController = self.searchController;
+        self.searchController.searchBar.placeholder = @"搜索 App / 域名 / IP / 类型 / 来源";
+        if (!self.tableView.isEditing && ![self.networkRulesVC isSelectionEditing]) {
+            self.navigationItem.rightBarButtonItems = self.normalRightItems;
+        }
         if (self.networkRulesVC.view.superview != self.view) {
             [self.view addSubview:self.networkRulesVC.view];
         }
         [self layoutNetworkOverlay];
+        [self syncNetworkSearchToChild];
         [self.networkRulesVC reloadFromStore];
     } else {
+        if ([self.networkRulesVC isSelectionEditing]) {
+            [self.networkRulesVC exitSelectionMode];
+        }
         [self.networkRulesVC.view removeFromSuperview];
         if (!self.navigationItem.searchController) self.navigationItem.searchController = self.searchController;
-        if (self.normalRightItems.count > 0) self.navigationItem.rightBarButtonItems = self.normalRightItems;
+        self.searchController.searchBar.placeholder = @"空格分层搜索：祖先 类 方法";
+        if (!self.tableView.isEditing) {
+            self.navigationItem.rightBarButtonItems = self.normalRightItems;
+        }
         [self.tableView reloadData];
     }
     [self updateSummary];
@@ -1009,10 +1064,83 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     self.networkRulesVC.bundleID = self.selectedBundleID;
     self.networkRulesVC.appName = self.selectedBundleID.length > 0
         ? [self displayNameForBundle:self.selectedBundleID] : nil;
+    [self syncNetworkSearchToChild];
     if (self.networkRulesVC.view.superview == self.view) {
+        // bundleID 变化时子页自己的 setter 会重读；store 变化时子页监听通知自动刷新，
+        // 这里只做覆盖层定位，避免每次按键搜索都重复读盘。
         [self layoutNetworkOverlay];
-        [self.networkRulesVC reloadFromStore];
     }
+}
+
+/// 把测试台搜索词与「匹配的应用」转发给网络规则子页。
+/// 搜索范围：滚轮里所有 App + 网络规则作用域指向的 App；命中统计按该 App 生效的网络规则算。
+- (void)syncNetworkSearchToChild {
+    if (!self.networkRulesVC) return;
+    NSString *query = self.query ?: @"";
+    NSString *trimmed = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSMutableArray<NSString *> *needles = [NSMutableArray array];
+    if (trimmed.length > 0) {
+        for (NSString *part in [trimmed componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]) {
+            if (part.length > 0) [needles addObject:part];
+        }
+    }
+    if (needles.count == 0) {
+        self.networkRulesVC.searchQuery = @"";
+        self.networkRulesVC.appSearchHits = @[];
+        return;
+    }
+
+    NSMutableArray<NSString *> *bundles = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (FLEXingAppWheelItem *item in self.wheelItems) {
+        NSString *bundleID = item.bundleIdentifier ?: @"";
+        if (bundleID.length > 0 && ![seen containsObject:bundleID]) {
+            [seen addObject:bundleID];
+            [bundles addObject:bundleID];
+        }
+    }
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    for (FLEXingNetworkRule *rule in [store allDisplayRules] ?: @[]) {
+        NSString *scope = [(rule.appScope ?: @"") stringByTrimmingCharactersInSet:
+                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (scope.length == 0 || [scope isEqualToString:@"*"] || [scope isEqualToString:@"all"]) continue;
+        if (![seen containsObject:scope]) {
+            [seen addObject:scope];
+            [bundles addObject:scope];
+        }
+    }
+    if (self.selectedBundleID.length > 0 && ![seen containsObject:self.selectedBundleID]) {
+        [seen addObject:self.selectedBundleID];
+        [bundles addObject:self.selectedBundleID];
+    }
+
+    NSMutableArray<NSDictionary *> *hits = [NSMutableArray array];
+    for (NSString *bundleID in bundles) {
+        NSString *name = [self displayNameForBundle:bundleID];
+        NSString *haystack = [NSString stringWithFormat:@"%@ %@", name, bundleID];
+        BOOL matches = YES;
+        for (NSString *needle in needles) {
+            if ([haystack rangeOfString:needle
+                                options:(NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch)].location == NSNotFound) {
+                matches = NO;
+                break;
+            }
+        }
+        if (!matches) continue;
+        NSArray<FLEXingNetworkRule *> *rules = [store displayRulesForBundle:bundleID] ?: @[];
+        NSUInteger enabledCount = 0;
+        for (FLEXingNetworkRule *rule in rules) {
+            if (rule.enabled) enabledCount += 1;
+        }
+        [hits addObject:@{
+            @"bundleID": bundleID,
+            @"name": name.length > 0 ? name : bundleID,
+            @"ruleCount": @(rules.count),
+            @"enabledCount": @(enabledCount),
+        }];
+    }
+    self.networkRulesVC.searchQuery = query;
+    self.networkRulesVC.appSearchHits = [hits copy];
 }
 
 - (void)networkRulesDidChange:(NSNotification *)notification {
@@ -1813,9 +1941,23 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     NSArray *visibleRules = self.sections.firstObject[FLEXingRulesKey] ?: @[];
     NSString *secondLine = @"  左右滑动切换 App · 在目标 App 下次启动时生效";
     if (self.displayMode == 1) {
-        secondLine = @"  下方为当前 App 的网络规则 · 可逐条独立开关（全局规则仅影响此 App）";
-    }
-    if ([self hasActiveFilter]) {
+        NSUInteger matched = self.networkRulesVC.matchedRuleCount;
+        NSUInteger total = self.networkRulesVC.totalRuleCount;
+        if ([self hasActiveFilter]) {
+            if (self.networkRulesVC.appSearchHits.count > 0) {
+                secondLine = [NSString stringWithFormat:
+                              @"  匹配到 %lu 个应用，点上方切换 · 当前 App 网络规则命中 %lu/%lu 条",
+                              (unsigned long)self.networkRulesVC.appSearchHits.count,
+                              (unsigned long)matched, (unsigned long)total];
+            } else {
+                secondLine = [NSString stringWithFormat:
+                              @"  网络规则命中 %lu/%lu 条 · 可搜 App / 域名 / IP / 类型",
+                              (unsigned long)matched, (unsigned long)total];
+            }
+        } else {
+            secondLine = @"  下方为当前 App 的网络规则 · 可逐条独立开关（全局规则仅影响此 App）";
+        }
+    } else if ([self hasActiveFilter]) {
         if (self.appSearchHits.count > 0) {
             secondLine = [NSString stringWithFormat:
                           @"  匹配到 %lu 个应用，点上方切换 · 当前 App 规则命中 %lu 条",
@@ -1902,6 +2044,26 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 #pragma mark - Actions
 
 - (void)addTapped {
+    if (self.displayMode == 1) {
+        // 网络规则模式：新建本地网络规则，作用域预填当前 App（留空表示全部 App）。
+        FLEXingNetworkRuleEditorViewController *editor =
+            [[FLEXingNetworkRuleEditorViewController alloc] initWithDefaultAppScope:self.selectedBundleID];
+        __weak typeof(self) weakSelf = self;
+        editor.onSaved = ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf.networkRulesVC reloadFromStore];
+            [strongSelf updateSummary];
+        };
+        editor.onDeleted = ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf.networkRulesVC reloadFromStore];
+            [strongSelf updateSummary];
+        };
+        [self.navigationController pushViewController:editor animated:YES];
+        return;
+    }
     // 与首页右上角「+」保持同一入口：先选择/搜索应用，再进入该应用选取元素。
     [self.navigationController pushViewController:[[FLEXingAppsViewController alloc] init] animated:YES];
 }
