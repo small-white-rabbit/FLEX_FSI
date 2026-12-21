@@ -166,6 +166,9 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
 /// 只用于「全局规则在某一个 App 里单独关掉 / 打开」，不影响其它 App 与规则自身 enabled。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *appOverrideStorage;
 @property (nonatomic, assign) BOOL loadedOnce;
++ (void)relaxProcessLocalStoreFilePermissions;
+- (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules
+                                   preferIncomingEnabled:(BOOL)preferIncomingEnabled;
 @end
 
 static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
@@ -213,8 +216,27 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         _localStorage = [NSMutableArray array];
         _subscriptionStorage = [NSMutableArray array];
         _appOverrideStorage = [NSMutableDictionary dictionary];
+        // 注入进程启动即放开旧镜像文件的权限，管理 App 才能跨容器导入；管理端此调用是空操作。
+        [FLEXingNetworkRuleStore relaxProcessLocalStoreFilePermissions];
     }
     return self;
+}
+
+/// 注入进程每次启动把本进程容器里的旧镜像权限放开。早期版本写出的镜像可能是 0600，
+/// 管理 App 读不到；属主是自己，chmod 一定成功（管理端没有这个权限）。
++ (void)relaxProcessLocalStoreFilePermissions {
+#ifndef FLEXING_MANAGER_APP
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *path = [self processLocalStorePath];
+    if (path.length == 0) return;
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    if (dir.length > 0 && [fm fileExistsAtPath:dir]) {
+        chmod(dir.fileSystemRepresentation, 0777);
+    }
+    if ([fm fileExistsAtPath:path]) {
+        chmod(path.fileSystemRepresentation, 0666);
+    }
+#endif
 }
 
 + (NSString *)storePath {
@@ -336,12 +358,25 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             [rules addObject:rule];
         }
         BOOL ok = YES;
+        // 镜像比共享文件新（注入侧最后一次写入就是它）：才信任镜像里的 enabled 与
+        // 「仅此 App 启停」覆盖；镜像更旧说明管理端之后又改过，不能用旧镜像覆盖。
+        NSDate *sharedModified = nil;
+        for (NSString *candidate in [self storePathCandidates]) {
+            NSDate *date = [fm attributesOfItemAtPath:candidate error:nil][NSFileModificationDate];
+            if (date && (!sharedModified || [date compare:sharedModified] == NSOrderedDescending)) {
+                sharedModified = date;
+            }
+        }
+        NSDate *mirrorModified = [fm attributesOfItemAtPath:path error:nil][NSFileModificationDate];
+        BOOL mirrorNewer = mirrorModified != nil &&
+            (sharedModified == nil || [sharedModified compare:mirrorModified] == NSOrderedAscending);
         if (rules.count > 0) {
-            NSDictionary<NSString *, NSNumber *> *result = [store mergeLocalRules:rules];
+            NSDictionary<NSString *, NSNumber *> *result =
+                [store mergeLocalRules:rules preferIncomingEnabled:mirrorNewer];
             imported += [result[@"added"] unsignedIntegerValue];
             ok = [result[@"ok"] boolValue];
         }
-        if (dict[@"appOverrides"] != nil) {
+        if (dict[@"appOverrides"] != nil && mirrorNewer) {
             BOOL overridesOK = [store mergeAppOverridesFromJSONObject:dict[@"appOverrides"]];
             ok = ok && overridesOK;
         }
@@ -444,9 +479,16 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         // 这样在 FLEX 面板加一条规则不会把该进程里的订阅规则冲掉；共享文件读不到时
         // 才完全退回镜像。
         NSString *sharedPath = nil;
+        NSDate *bestDate = nil;
         for (NSString *path in [FLEXingNetworkRuleStore storePathCandidates]) {
             if ([path isEqualToString:localPath]) continue;
-            if ([fm fileExistsAtPath:path]) { sharedPath = path; break; }
+            NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+            if (!attrs) continue;
+            NSDate *date = attrs[NSFileModificationDate];
+            if (!sharedPath || (date && [date compare:bestDate ?: [NSDate distantPast]] == NSOrderedDescending)) {
+                sharedPath = path;
+                bestDate = date;
+            }
         }
         if (sharedPath) [self _loadStoreFileAtPath:sharedPath locals:locals subscriptions:subs overrides:overrides];
         if ([fm fileExistsAtPath:localPath]) {
@@ -531,24 +573,50 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         return NO;
     }
     NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL wrote = NO;
+    BOOL wroteShared = NO;
     BOOL wroteToProcessLocal = NO;
     NSError *lastError = nil;
     NSString *localPath = [FLEXingNetworkRuleStore processLocalStorePath];
+
     for (NSString *path in [FLEXingNetworkRuleStore storePathCandidates]) {
+        if (localPath.length > 0 && [path isEqualToString:localPath]) continue;
         NSString *dir = [path stringByDeletingLastPathComponent];
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
         NSError *writeError = nil;
         if ([data writeToFile:path options:NSDataWritingAtomic error:&writeError]) {
             chmod(path.fileSystemRepresentation, 0666);
-            wroteToProcessLocal = (localPath.length > 0 && [path isEqualToString:localPath]);
-            // 容器镜像要允许管理 App（mobile uid）读取并在导入后清理，目录也要可遍历。
-            if (wroteToProcessLocal) chmod(dir.fileSystemRepresentation, 0777);
-            wrote = YES;
+            wroteShared = YES;
             break;
         }
         lastError = writeError;
     }
+
+#ifndef FLEXING_MANAGER_APP
+    // 注入进程：无论共享目录写没写成功，都在本进程沙盒留一份完整镜像。
+    // 管理 App 依赖扫描各 App 容器导入 FLEX 面板里新增的规则（绕开 jbroot 前缀差异），
+    // 只写共享文件时容器里没有文件，管理端可能永远读不到新规则。
+    // 镜像在共享文件之后写，修改时间不早于共享文件，管理端据此判断哪边的启停更新。
+    if (localPath.length > 0) {
+        NSString *dir = [localPath stringByDeletingLastPathComponent];
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSError *mirrorError = nil;
+        if ([data writeToFile:localPath options:NSDataWritingAtomic error:&mirrorError]) {
+            chmod(localPath.fileSystemRepresentation, 0666);
+            // 容器镜像要允许管理 App（mobile uid）读取并在导入后清理，目录也要可遍历。
+            chmod(dir.fileSystemRepresentation, 0777);
+            wroteToProcessLocal = YES;
+        } else {
+            NSLog(@"[FlexPatch] 网络规则写入容器镜像失败（%@）：%@",
+                  localPath, mirrorError.localizedDescription ?: @"未知错误");
+        }
+    }
+#endif
+
+    BOOL wrote = wroteShared;
+#ifndef FLEXING_MANAGER_APP
+    // 注入进程写不了共享目录时，容器镜像已经写好，规则在本 App 内仍会生效。
+    if (!wrote && wroteToProcessLocal) wrote = YES;
+#endif
     if (!wrote) {
         if (outError) *outError = lastError ?: [NSError errorWithDomain:@"FLEXingNetworkStore"
                                                                   code:1
@@ -561,7 +629,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
                                              (__bridge CFStringRef)FLEXingNetworkRulesChangedNotification,
                                              NULL, NULL, YES);
         if (wroteToProcessLocal) {
-            // 注入侧退写到容器镜像：通知管理 App 扫描容器并合并回共享文件。
+            // 注入侧写了容器镜像：通知管理 App 扫描容器并合并回共享文件。
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                                  (__bridge CFStringRef)FLEXingNetworkRulesPendingNotification,
                                                  NULL, NULL, YES);
@@ -969,6 +1037,13 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 }
 
 - (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules {
+    return [self mergeLocalRules:rules preferIncomingEnabled:NO];
+}
+
+/// preferIncomingEnabled=YES 时，已存在的规则也采用导入方带来的 enabled
+/// （容器镜像比共享文件新，说明启停是刚在 FLEX 面板里改的）。
+- (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules
+                                   preferIncomingEnabled:(BOOL)preferIncomingEnabled {
     NSUInteger added = 0, updated = 0, skipped = 0;
     [self.lock lock];
     [self _ensureLoadedLocked];
@@ -988,6 +1063,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             existing.priority = incoming.priority;
             existing.appScope = incoming.appScope ?: @"";
             if (incoming.note.length > 0) existing.note = incoming.note;
+            if (preferIncomingEnabled) existing.enabled = incoming.enabled;
             existing.updatedAt = [[NSDate date] timeIntervalSince1970];
             updated++;
         } else {

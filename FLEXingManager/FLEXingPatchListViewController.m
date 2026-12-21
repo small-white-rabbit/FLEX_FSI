@@ -421,6 +421,9 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 - (NSDictionary *)_ruleGroupForTableSection:(NSInteger)tableSection;
 - (UIImage *)wheelIconForBundle:(NSString *)bundleID displayName:(NSString *)name;
 - (BOOL)hasActiveFilter;
+- (void)pinMethodTableForNetworkMode;
+- (void)restoreMethodTableScrolling;
+- (void)layoutNetworkOverlay;
 
 @end
 
@@ -989,8 +992,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             [self reloadVisibleRuleRows];
             [self.navigationController setToolbarHidden:YES animated:YES];
         }
-        CGFloat top = -self.tableView.adjustedContentInset.top;
-        [self.tableView setContentOffset:CGPointMake(0, top) animated:NO];
+        [self.tableView reloadData];
+        [self pinMethodTableForNetworkMode];
         [self.tableView layoutIfNeeded];
         if (!self.networkRulesVC) {
             self.networkRulesVC = [[FLEXingAppNetworkRulesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
@@ -1026,6 +1029,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (self.networkRulesVC.view.superview != self.view) {
             [self.view addSubview:self.networkRulesVC.view];
         }
+        [self.view bringSubviewToFront:self.networkRulesVC.view];
         [self layoutNetworkOverlay];
         [self syncNetworkSearchToChild];
         [self.networkRulesVC reloadFromStore];
@@ -1034,6 +1038,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             [self.networkRulesVC exitSelectionMode];
         }
         [self.networkRulesVC.view removeFromSuperview];
+        [self restoreMethodTableScrolling];
         if (!self.navigationItem.searchController) self.navigationItem.searchController = self.searchController;
         self.searchController.searchBar.placeholder = @"空格分层搜索：祖先 类 方法";
         if (!self.tableView.isEditing) {
@@ -1044,18 +1049,43 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [self updateSummary];
 }
 
+/// 网络规则页叠在测试台自身的 tableView（self.view）上：进入网络模式后必须锁住底层
+/// 方法规则列表的滚动并回到顶部，否则滑动会带着覆盖层一起滚、露出方法规则行；
+/// 从别的 App 切回时若 contentOffset 不在顶部，覆盖层位置也会错乱、露出顶部 header。
+- (void)pinMethodTableForNetworkMode {
+    self.tableView.scrollEnabled = NO;
+    self.tableView.bounces = NO;
+    self.tableView.panGestureRecognizer.enabled = NO;
+    self.refreshControl.enabled = NO;
+    CGFloat top = -self.tableView.adjustedContentInset.top;
+    if (fabs(self.tableView.contentOffset.y - top) > 0.5) {
+        [self.tableView setContentOffset:CGPointMake(0, top) animated:NO];
+    }
+}
+
+- (void)restoreMethodTableScrolling {
+    self.tableView.scrollEnabled = YES;
+    self.tableView.bounces = YES;
+    self.tableView.panGestureRecognizer.enabled = YES;
+    self.refreshControl.enabled = YES;
+}
+
 /// 网络规则覆盖层：从 header（滚轮 + 分段控件）底部铺到屏幕底部，滚轮仍可滑动切换 App。
+/// 注意覆盖层是 self.tableView（滚动视图）的子视图，frame 使用内容坐标系：
+/// 可见区域是 [contentOffset.y, contentOffset.y + bounds.height]。旧实现把
+/// convertRect 得到的可见坐标直接赋给 frame，滚动 / 切回前台后位置就会错乱。
 - (void)layoutNetworkOverlay {
     if (!self.networkRulesVC || self.networkRulesVC.view.superview != self.view) return;
-    CGRect bounds = self.view.bounds;
-    CGFloat top = self.view.safeAreaInsets.top;
+    if (self.displayMode == 1) [self pinMethodTableForNetworkMode];
+    CGRect bounds = self.tableView.bounds;
+    CGFloat offsetY = self.tableView.contentOffset.y;
+    CGFloat visibleBottom = offsetY + CGRectGetHeight(bounds);
     UIView *header = self.tableView.tableHeaderView;
-    if (header) {
-        CGRect headerRect = [header convertRect:header.bounds toView:self.view];
-        top = CGRectGetMaxY(headerRect);
-    }
-    top = MAX(0, MIN(top, CGRectGetHeight(bounds)));
-    self.networkRulesVC.view.frame = CGRectMake(0, top, CGRectGetWidth(bounds), CGRectGetHeight(bounds) - top);
+    CGFloat headerBottom = header ? CGRectGetMaxY(header.frame) : offsetY;
+    CGFloat top = MAX(headerBottom, offsetY);
+    if (top > visibleBottom) top = visibleBottom;
+    self.networkRulesVC.view.frame = CGRectMake(0, top, CGRectGetWidth(bounds), visibleBottom - top);
+    [self.view bringSubviewToFront:self.networkRulesVC.view];
 }
 
 /// 选中 App 变化后同步网络规则子页。
@@ -1287,6 +1317,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     dispatch_async(dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
+        if (strongSelf.displayMode == 1) {
+            [strongSelf layoutNetworkOverlay];
+            return;
+        }
         CGFloat top = -strongSelf.tableView.adjustedContentInset.top;
         [strongSelf.tableView setContentOffset:CGPointMake(0, top) animated:YES];
     });
@@ -1467,7 +1501,14 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 从规则详情返回：尽量只刷新可见行；确实要重建时也保持滚动位置。
     [self reloadRulesFromStorePreservingScroll:YES];
     [self scheduleContainerImportIfNeeded];
-    if (self.displayMode == 1) [self syncNetworkRulesChild];
+    if (self.displayMode == 1) {
+        // 从别的 App / 规则编辑器返回：重新锁住方法列表并恢复覆盖层，避免错位露出方法规则。
+        if (!self.networkRulesVC || self.networkRulesVC.view.superview != self.view) {
+            [self applyDisplayMode];
+        } else {
+            [self syncNetworkRulesChild];
+        }
+    }
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1568,8 +1609,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [self detectRuleChangesAndAutoSelect];
         [self rebuildWheel];
         [self rebuildSections];
-        if (preserveScroll) [self restoreScrollOffset:savedOffset];
+        if (preserveScroll && self.displayMode == 0) [self restoreScrollOffset:savedOffset];
     }
+    if (self.displayMode == 1) [self layoutNetworkOverlay];
     [self scheduleHitStatsLoadIfNeeded];
 }
 
@@ -2174,6 +2216,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 #pragma mark - Table view
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    // 网络规则模式下底层方法规则列表不渲染任何分组 / 行（含分组头里的 FLEX 三段式开关），
+    // 只保留 tableHeaderView（概况 + 滚轮 + 分段控件），由覆盖层展示网络规则。
+    if (self.displayMode == 1) return 0;
     NSInteger base = self.sections.count > 0 ? (NSInteger)self.sections.count : 1;
     return base + ([self _hasAppSearchSection] ? 1 : 0);
 }

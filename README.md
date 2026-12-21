@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.1-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.2-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -688,6 +688,11 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.2：修复测试台网络规则页错位与 FLEX 侧新增规则不同步**
+
+- 修复测试台切到「网络规则」后一直往下滚动会变成方法规则、排版异常，以及从别的 App 切回时网络规则页露出顶部「滚轮 + 分段控件」与分组头「FLEX 三段式开关」那一行的问题：网络规则页是叠在测试台自身 `tableView`（`self.view`）上的子视图，旧实现既没锁住底层方法列表滚动、又用可见坐标（`convertRect`）去设置滚动视图内容坐标系下的 frame，滚动 / 切回前台后覆盖层就会错位。现在进入网络规则模式会锁住底层列表滚动并固定回顶部、隐藏底层全部分组 / 行（含分组头三段式开关）只保留顶部概况 + 滚轮 + 分段控件，覆盖层按内容坐标系重新定位并置顶；切回方法规则时恢复滚动与下拉刷新，返回页面 / 回前台时自动重新校准位置。
+- 修复在目标 App 的 FLEX 面板（`net` 网络监控 / 网络规则页）新加入的网络规则不出现在管理端 App 网络规则列表内的问题：注入侧此前只在共享文件写失败时才写容器镜像，共享写成功时管理端（受 jbroot 前缀与后台挂起影响）可能读不到新规则。现在注入侧每次落盘都会同时写容器镜像（共享文件优先、镜像后写并放开 0666/0777 权限，启动时也会修正旧镜像权限）并广播 Pending，管理端扫描各 App 容器导入合并（镜像比共享文件新时同步 `enabled` 与「仅此 App 启停」覆盖，成功后清理镜像）；注入侧读取共享文件时改为取最新候选，避免多候选路径读到旧副本。
 
 **3.6.1：网络监控页支持搜索与多选批量操作**
 
