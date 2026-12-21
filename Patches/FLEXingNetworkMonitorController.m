@@ -25,6 +25,31 @@
 @property (nonatomic, copy) NSString *statusText;
 @property (nonatomic) CGFloat lastHeaderWidth;
 @property (nonatomic) CGFloat lastHeaderHeight;
+
+// 私有方法声明：Darwin 回调是 C 函数，位于 @implementation 之前，
+// 必须在类扩展里先声明，否则编译报 no visible @interface declares the selector。
+- (void)reloadFromDiskAndRefresh;
+- (void)refreshSnapshotReloadRules:(BOOL)force;
+- (void)startTimer;
+- (void)stopTimer;
+- (void)pullToRefresh;
+- (void)storeDidChange:(NSNotification *)notification;
+- (void)applicationDidBecomeActive:(NSNotification *)notification;
+- (void)closeTapped;
+- (void)openRulesPage;
+- (void)recomputeVerdictCounts;
+- (FLEXingNetworkMatchResult *)matchEntry:(FLEXingNetworkProbeEntry *)entry
+                                  matcher:(FLEXingNetworkMatcher *)matcher;
+- (NSString *)verdictForEntry:(FLEXingNetworkProbeEntry *)entry
+                      matcher:(FLEXingNetworkMatcher *)matcher
+                     outColor:(UIColor * _Nullable * _Nullable)outColor;
+- (NSUInteger)enabledRuleCount;
+- (void)updateStatusHeader;
+- (void)layoutHeaderWithText:(NSString *)text;
+- (UITableViewCell *)placeholderCellWithTitle:(NSString *)title detail:(NSString *)detail;
+- (void)addRuleWithType:(FLEXingNetworkRuleType)type
+                 action:(FLEXingNetworkRuleAction)action
+                pattern:(NSString *)pattern;
 @end
 
 static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
