@@ -109,7 +109,10 @@ FOUNDATION_EXPORT NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromText(
 FOUNDATION_EXPORT NSArray<FLEXingNetworkRule *> *FLEXingNetworkRulesFromJSONObject(id _Nullable json);
 
 /// 生成 WKContentRuleList 可用的 JSON 字符串：拦截规则在前，允许规则以
-/// ignore-previous-rules 置于后覆盖。无线程安全的全局状态，调用方缓存即可。
+/// ignore-previous-rules 置于后覆盖。只写入 WebKit url-filter 受限语法（ASCII、无分支 /
+/// 内置字符类 / 环视等）能接受的规则，其余规则跳过（由 DNS / NSURLProtocol 层兜底），
+/// 避免单条不支持的正则导致整份规则列表编译失败（WKErrorDomain 6）。
+/// 无线程安全的全局状态，调用方缓存即可。
 FOUNDATION_EXPORT NSString * _Nullable FLEXingNetworkContentBlockerJSON(
     NSArray<FLEXingNetworkRule *> *rules);
 

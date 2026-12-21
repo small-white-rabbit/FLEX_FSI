@@ -915,7 +915,7 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
 + (void)setNetworkContentBlockerJSON:(NSString *)json {
     NSString *trimmed = [json isKindOfClass:NSString.class] ? json : @"";
     [FLEXingAdBlockLock() lock];
-    if ((gFLEXingNetworkRuleListJSON == nil && trimmed.length == 0) ||
+    if ((gFLEXingNetworkRuleListJSON == nil && trimmed.length == 0 && gFLEXingNetworkRuleList == nil) ||
         (gFLEXingNetworkRuleListJSON != nil && [gFLEXingNetworkRuleListJSON isEqualToString:trimmed])) {
         [FLEXingAdBlockLock() unlock];
         return;
@@ -939,7 +939,20 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
     if (![store respondsToSelector:compileSel]) return;
     void (^completion)(WKContentRuleList *, NSError *) = ^(WKContentRuleList *list, NSError *error) {
         if (!list) {
-            FLEXingTraceLaunch(@"netrules.webview.compile.failed", error.localizedDescription ?: @"unknown");
+            // 带上 WKErrorDomain / code 与长度便于在「注入诊断」里直接区分是规则 JSON 被 WebKit
+            // 拒绝（code 6）还是其它原因；常见 code 6 来自 url-filter 含 WebKit 不支持的语法。
+            FLEXingTraceLaunch(@"netrules.webview.compile.failed",
+                [NSString stringWithFormat:@"domain=%@ code=%ld len=%lu desc=%@",
+                    error.domain ?: @"unknown", (long)error.code,
+                    (unsigned long)trimmed.length,
+                    error.localizedDescription ?: @"unknown"]);
+            // 编译失败不保留本次 JSON 记录：否则后续 reload 传入同一份 JSON 会被上面的
+            // 去重逻辑直接跳过，永远不再重试编译。
+            [FLEXingAdBlockLock() lock];
+            if ([gFLEXingNetworkRuleListJSON isEqualToString:trimmed]) {
+                gFLEXingNetworkRuleListJSON = nil;
+            }
+            [FLEXingAdBlockLock() unlock];
             return;
         }
         [FLEXingAdBlockLock() lock];

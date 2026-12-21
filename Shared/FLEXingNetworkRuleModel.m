@@ -1262,6 +1262,139 @@ static NSString *FLEXingNetRegexEscape(NSString *s) {
     return out;
 }
 
+/// WebKit 的 url-filter 由 URLFilterParser 解析成确定自动机，只接受 ASCII 的受限正则子集：
+/// 不支持 `|` 分支、`\d \w \s` 等内置字符类、`\b`、反向引用、环视 / 内联修饰符 `(?i)`、
+/// `{n,m}` 量词与非 ASCII 字符；`^` 只能出现在最开头、`$` 只能出现在最末尾；且不能匹配空串
+/// （MatchesEverything，如 `.*` / `a*` / `(foo)?`）。只要有一条 url-filter 不被接受，整份
+/// 规则列表编译就会失败（WKErrorDomain 6 / WKErrorContentRuleListStoreCompileFailed），
+/// WebView 层全部失效。这里按同一套语法做保守校验：只放行确定能被 WebKit 接受的 URL 正则，
+/// 其余规则仍由 DNS / NSURLProtocol 层兜底，不再拖垮整个 WebView 规则列表。
+static BOOL FLEXingNetURLFilterSupportedByWebKit(NSString *pattern) {
+    if (pattern.length == 0) return NO;
+    if (![pattern canBeConvertedToEncoding:NSASCIIStringEncoding]) return NO;
+    NSUInteger len = pattern.length;
+    NSUInteger i = 0;
+    NSUInteger groupDepth = 0;
+    BOOL canQuantify = NO;
+    while (i < len) {
+        unichar c = [pattern characterAtIndex:i];
+        if (c == '\\') {
+            if (i + 1 >= len) return NO;
+            unichar n = [pattern characterAtIndex:i + 1];
+            // 只允许对标点 / 空白的恒等转义（\. \/ \- \[ 等）；字母、数字转义
+            // （\d \w \s \b \p \x \u \k \1 等）WebKit 一律不支持
+            BOOL alnum = (n >= 'a' && n <= 'z') || (n >= 'A' && n <= 'Z') || (n >= '0' && n <= '9');
+            if (alnum || n == '_') return NO;
+            i += 2;
+            canQuantify = YES;
+            continue;
+        }
+        if (c == '|') return NO; // 分支（Disjunction）不支持
+        if (c == '^') { // 只能作为整个 filter 的第一个字符
+            if (i != 0) return NO;
+            i++;
+            canQuantify = NO;
+            continue;
+        }
+        if (c == '$') { // 只能是整个 filter 的最后一个字符
+            if (i != len - 1) return NO;
+            i++;
+            canQuantify = NO;
+            continue;
+        }
+        if (c == '[') {
+            i++;
+            if (i < len && [pattern characterAtIndex:i] == '^') i++;
+            if (i < len && [pattern characterAtIndex:i] == ']') return NO; // 首字符 ] 保守拒绝
+            BOOL closed = NO;
+            while (i < len) {
+                unichar cc = [pattern characterAtIndex:i];
+                if (cc == ']') { i++; closed = YES; break; }
+                if (cc == '[') return NO; // 嵌套类 / POSIX 类（[:alpha:]）不支持
+                if (cc == '\\') {
+                    if (i + 1 >= len) return NO;
+                    unichar n = [pattern characterAtIndex:i + 1];
+                    BOOL alnum = (n >= 'a' && n <= 'z') || (n >= 'A' && n <= 'Z') || (n >= '0' && n <= '9');
+                    if (alnum || n == '_') return NO; // [\d] [\w] [\s] 等内置类在字符类里同样不支持
+                    i += 2;
+                    continue;
+                }
+                i++;
+            }
+            if (!closed) return NO;
+            canQuantify = YES;
+            continue;
+        }
+        if (c == '(') {
+            if (i + 1 < len && [pattern characterAtIndex:i + 1] == '?') {
+                // 只放行非捕获组 (?:...)；环视 (?= (?! (?<= (?<!、内联修饰符 (?i)、命名组 (?<name> 一律拒绝
+                if (i + 2 < len && [pattern characterAtIndex:i + 2] == ':') {
+                    i += 3;
+                } else {
+                    return NO;
+                }
+            } else {
+                i++;
+            }
+            groupDepth++;
+            canQuantify = NO;
+            continue;
+        }
+        if (c == ')') {
+            if (groupDepth == 0) return NO;
+            groupDepth--;
+            i++;
+            canQuantify = YES;
+            continue;
+        }
+        if (c == '?' || c == '*' || c == '+') {
+            if (!canQuantify) return NO;
+            i++;
+            canQuantify = NO; // 连续量词（惰性 *? / +? / ??）保守拒绝
+            continue;
+        }
+        if (c == '{' || c == '}' || c == ']') return NO; // {n} / {n,m} 等任意次数重复不支持；游离 ] 保守拒绝
+        if (c < 0x20 || c == 0x7f) return NO;
+        // 普通 ASCII 字面量与 `.`
+        i++;
+        canQuantify = YES;
+    }
+    if (groupDepth != 0) return NO;
+    NSError *error = nil;
+    NSRegularExpression *regex = [NSRegularExpression
+        regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:&error];
+    if (!regex) return NO;
+    // 能匹配空串的 filter 在 WebKit 里会被判为 MatchesEverything 而编译失败
+    if ([regex firstMatchInString:@"" options:0 range:NSMakeRange(0, 0)] != nil) return NO;
+    return YES;
+}
+
+/// 关键词的 url-filter：WebKit 只接受 ASCII，非 ASCII 字符按 URL 里的 UTF-8 百分号编码形式
+/// 写入（中文关键词在 URL 中本就是 %XX 形式，配合大小写不敏感可匹配大小写十六进制）；
+/// ASCII 部分与 FLEXingNetRegexEscape 一样转义正则元字符。
+static NSString *FLEXingNetKeywordURLFilter(NSString *pattern) {
+    if (pattern.length == 0) return nil;
+    NSData *utf8 = [pattern dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8) return nil;
+    const unsigned char *bytes = utf8.bytes;
+    NSMutableString *out = [NSMutableString stringWithCapacity:utf8.length * 3];
+    for (NSUInteger i = 0; i < utf8.length; i++) {
+        unsigned char b = bytes[i];
+        if (b >= 0x80) {
+            [out appendFormat:@"%%%02X", b];
+            continue;
+        }
+        unichar c = (unichar)b;
+        if (c == '.' || c == '\\' || c == '+' || c == '*' || c == '?' || c == '^' ||
+            c == '$' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' ||
+            c == '}' || c == '|' || c == '/') {
+            [out appendString:@"\\"];
+        }
+        [out appendFormat:@"%C", c];
+    }
+    return out.copy;
+}
+
 NSString * _Nullable FLEXingNetworkContentBlockerJSON(NSArray<FLEXingNetworkRule *> *rules) {
     NSArray<FLEXingNetworkRule *> *sorted = [rules sortedArrayUsingComparator:^NSComparisonResult(FLEXingNetworkRule *a, FLEXingNetworkRule *b) {
         if (a.priority != b.priority) return a.priority > b.priority ? NSOrderedAscending : NSOrderedDescending;
@@ -1282,25 +1415,37 @@ NSString * _Nullable FLEXingNetworkContentBlockerJSON(NSArray<FLEXingNetworkRule
         NSString *pattern = [rule normalizedPattern];
         switch (rule.type) {
             case FLEXingNetworkRuleTypeDomain:
-            case FLEXingNetworkRuleTypeHosts:
+            case FLEXingNetworkRuleTypeHosts: {
+                if (pattern.length == 0) continue;
+                // 非 ASCII 域名（IDN）无法写入 url-filter（WebKit 只接受 ASCII），交给其它层兜底
+                if (![pattern canBeConvertedToEncoding:NSASCIIStringEncoding]) continue;
+                // 精确主机：协议 + 主机 + 可选端口/路径/查询/片段直到 URL 结尾。
+                // 不能写成 ([:/?#]|$) —— WebKit 的 url-filter 不支持 `|` 分支，
+                // 会直接导致整份规则列表编译失败（WKErrorDomain 6）。
+                filter = [NSString stringWithFormat:@"^https?://%@([:/?#].*)?$",
+                                                    FLEXingNetRegexEscape(pattern)];
+                break;
+            }
             case FLEXingNetworkRuleTypeDomainSuffix: {
                 if (pattern.length == 0) continue;
-                NSString *escaped = FLEXingNetRegexEscape(pattern);
-                if (rule.type == FLEXingNetworkRuleTypeDomainSuffix) {
-                    filter = [NSString stringWithFormat:@"^https?://([^/]+\\.)?%@(:[0-9]+)?([/?#]|$)", escaped];
-                } else {
-                    filter = [NSString stringWithFormat:@"^https?://%@(:[0-9]+)?([/?#]|$)", escaped];
-                }
+                if (![pattern canBeConvertedToEncoding:NSASCIIStringEncoding]) continue;
+                // 基域名自身及任意子域名（子域名前缀不含 / ? # : 避免跨到路径 / 查询里误匹配）
+                filter = [NSString stringWithFormat:@"^https?://([^/?#:]*\\.)?%@([:/?#].*)?$",
+                                                    FLEXingNetRegexEscape(pattern)];
                 break;
             }
             case FLEXingNetworkRuleTypeKeyword: {
                 if (pattern.length == 0) continue;
-                filter = FLEXingNetRegexEscape(pattern);
+                filter = FLEXingNetKeywordURLFilter(pattern);
+                if (filter.length == 0) continue;
                 break;
             }
             case FLEXingNetworkRuleTypeURLRegex: {
-                if (rule.pattern.length == 0) continue;
-                filter = rule.pattern;
+                if (pattern.length == 0) continue;
+                // 用户写的 ICU 正则可能含 WebKit 不支持的语法（|、\d、\b、环视、{n,m}、
+                // 非 ASCII 等），整条跳过而不是让整个 WebView 规则列表编译失败
+                if (!FLEXingNetURLFilterSupportedByWebKit(pattern)) continue;
+                filter = pattern;
                 break;
             }
             case FLEXingNetworkRuleTypeIPCIDR:

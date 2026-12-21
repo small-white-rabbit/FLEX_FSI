@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.3-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.4-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -642,7 +642,7 @@ FLEX_FSI/
 
 - DNS 层（`getaddrinfo`）：域名、域名后缀、关键词、IP/CIDR、Hosts；命中拦截返回 `EAI_NONAME`，覆盖 App 原生 `NSURLSession` / `NSURLConnection` / 第三方网络库的域名解析。URL 正则不在 DNS 层生效。
 - URL Loading 层（`NSURLProtocol`）：在 DNS 规则之外额外覆盖 URL 正则；命中拦截返回合成 204 空响应，避免错误码重试风暴。
-- WebView 层：向 `WKWebView` 挂载 `WKContentRuleList`（子资源拦截），主框架导航命中拦截规则时直接取消；原有 CSS 选择器隐藏继续保留。
+- WebView 层：向 `WKWebView` 挂载 `WKContentRuleList`（子资源拦截），主框架导航命中拦截规则时直接取消；原有 CSS 选择器隐藏继续保留。`url-filter` 受 WebKit 语法限制（仅 ASCII 子集：不支持 `|` 分支、`\d`/`\w`/`\s`、`\b`、环视、`(?i)`、`{n,m}` 与非 ASCII 字符），域名 / 后缀 / 关键词由我们生成合规 filter，URL 正则中 WebKit 不支持的部分只跳过 WebView 层（仍由 DNS / URLProtocol 层生效）。
 - 旧实验性 `BlockAdHosts` 域名拦截保持关闭，仅保留兼容，不再与新引擎混淆。
 
 **管理界面**
@@ -689,6 +689,16 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.4：修复 WebView 网络规则编译失败（netrules.webview.compile.failed / WKErrorDomain 6）**
+
+- 现象：注入诊断出现 `netrules.webview.compile.failed 未能完成操作。（WKErrorDomain 错误 6。）`，WebView 层 `WKContentRuleList` 整份规则列表编译失败，网页子资源拦截完全不生效（诊断页「WebView 规则」显示「未编译」）。
+- 根因：`WKContentRuleList` 的 `url-filter` 并不是完整正则，而是 WebKit `URLFilterParser` 解析成确定自动机的 ASCII 受限子集：不支持 `|` 分支、`\d` / `\w` / `\s` 等内置字符类、`\b`、反向引用、环视与内联修饰符 `(?i)`、`{n,m}` 量词、非 ASCII 字符；`^` 只能在整个 filter 最开头、`$` 只能在最末尾；且不能匹配空串（`.*` / `a*` 会被判为 MatchesEverything）。只要有一条 `url-filter` 不被接受，整份列表就编译失败（WKErrorDomain 6）。我们生成的域名 / 域名后缀规则写成 `^https?://host(:[0-9]+)?([/?#]|$)` 含 `|` 分支，**每条域名规则都会让编译失败**；关键词规则含中文（非 ASCII）、URL 正则规则直接透传 ICU 正则（`|` / `\d` / 环视 / `{n,m}` 等）也会触发。
+- 修复（`Shared/FLEXingNetworkRuleModel`）：
+  - 域名 / Hosts 精确规则改为 `^https?://host([:/?#].*)?$`，域名后缀规则改为 `^https?://([^/?#:]*\.)?base([:/?#].*)?$`：用「可选分隔符 + `.*` + 行尾锚点」代替 `|` 分支，保持「精确主机 / 基域名及全部子域名」语义，且不会误匹配 `example.com.evil.com` 或跨进路径 / 查询。
+  - 关键词规则：ASCII 部分照旧转义正则元字符，非 ASCII 字符（如中文）按 URL 中的 UTF-8 百分号编码（`%XX`）写入，配合大小写不敏感匹配 URL 里实际的编码形式。
+  - URL 正则规则：新增 `FLEXingNetURLFilterSupportedByWebKit` 按 WebKit 同一套语法做保守校验，不支持的规则整条跳过（仍由 DNS / NSURLProtocol 层生效），不再一颗老鼠屎拖垮整个 WebView 规则列表；非 ASCII 域名（IDN）同样跳过。
+- `FLEXingNetworkAdBlocker`：编译失败日志补充 `domain=` / `code=` / `len=` 便于定位；失败后清掉本次 JSON 去重记录，后续 reload 会重新尝试编译，而不是被去重逻辑永久跳过；同时修正「编译失败后清空规则」时旧列表摘除被早退跳过的边界。
 
 **3.7.3：修复「拦截此域名后缀」对随机前缀子域名不生效**
 
