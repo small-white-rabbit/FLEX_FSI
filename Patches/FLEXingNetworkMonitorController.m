@@ -38,7 +38,7 @@
 @property (nonatomic, strong) UIBarButtonItem *selectAllItem;
 @property (nonatomic, strong) UIBarButtonItem *blockSelectedItem;
 @property (nonatomic, strong) UIBarButtonItem *allowSelectedItem;
-@property (nonatomic, strong) UIBarButtonItem *copyDomainsItem;
+@property (nonatomic, strong) UIBarButtonItem *clipboardItem;
 @property (nonatomic, copy) NSArray<UIBarButtonItem *> *normalRightItems;
 
 // 私有方法声明：Darwin 回调是 C 函数，位于 @implementation 之前，
@@ -163,7 +163,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     self.allowSelectedItem = [[UIBarButtonItem alloc]
         initWithTitle:@"允许" style:UIBarButtonItemStylePlain
                target:self action:@selector(allowSelectedEntries)];
-    self.copyDomainsItem = [[UIBarButtonItem alloc]
+    self.clipboardItem = [[UIBarButtonItem alloc]
         initWithTitle:@"复制" style:UIBarButtonItemStylePlain
                target:self action:@selector(copySelectedEntries)];
     UIBarButtonItem *flex1 = [[UIBarButtonItem alloc]
@@ -172,7 +172,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
     self.toolbarItems = @[
         self.selectAllItem, flex1,
-        self.blockSelectedItem, self.allowSelectedItem, self.copyDomainsItem, flex2,
+        self.blockSelectedItem, self.allowSelectedItem, self.clipboardItem, flex2,
     ];
     [self.navigationController setToolbarHidden:YES animated:NO];
 
@@ -567,7 +567,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     BOOL hasSelection = (selectedCount > 0);
     self.blockSelectedItem.enabled = hasSelection;
     self.allowSelectedItem.enabled = hasSelection;
-    self.copyDomainsItem.enabled = hasSelection;
+    self.clipboardItem.enabled = hasSelection;
 }
 
 - (void)toggleSelectAll {
