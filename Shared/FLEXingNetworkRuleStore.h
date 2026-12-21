@@ -53,7 +53,6 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 
 + (instancetype)sharedStore;
 + (NSString *)storePath;
-+ (NSArray<NSString *> *)storePathCandidates;
 /// 注入进程容器内的网络规则镜像路径；管理 App 返回空串（它必须写共享目录）。
 + (NSString *)processLocalStorePath;
 /// 本进程最近一次成功写盘的时间（CFAbsoluteTimeGetCurrent），用于忽略自身写入的 Darwin 回声。
@@ -64,6 +63,8 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 
 /// 从磁盘重新加载（只更新内存，不发通知）
 - (void)reloadFromDisk;
+/// 内存数据版本号：每次成功写盘或 reloadFromDisk 自增。UI 可据此判断是否需要重新拷贝规则 / 重建匹配器。
+- (NSUInteger)revision;
 
 // ─── 读取 ─────────────────────────────────────────────────────────────────────
 - (NSArray<FLEXingNetworkRule *> *)localRules;
@@ -71,15 +72,11 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 - (nullable FLEXingNetworkSubscription *)subscriptionWithID:(NSString *)subscriptionID;
 /// 本地规则 + 所有订阅的规则（用于展示，带 source / subscriptionName）
 - (NSArray<FLEXingNetworkRule *> *)allDisplayRules;
-- (NSArray<FLEXingNetworkRule *> *)rulesForSubscriptionID:(NSString *)subscriptionID;
 /// 实际生效规则：本地规则 + 已启用订阅的规则。本地同去重键永远覆盖订阅（即使本地已停用）。
 /// 返回副本的 enabled 已解析为该 App 的实际生效状态（含「仅此 App 启停」覆盖）。
 - (NSArray<FLEXingNetworkRule *> *)effectiveRulesForBundle:(nullable NSString *)bundleID;
-/// 测试台 / App 详情展示用：对该 App 适用的全部规则（本地规则 + 已启用订阅的规则，含停用项）。
-/// 返回副本的 enabled 已解析为该 App 的实际生效状态。
+/// 测试台 / App 详情展示用：与 effectiveRulesForBundle: 同口径（别名，保留调用点语义）。
 - (NSArray<FLEXingNetworkRule *> *)displayRulesForBundle:(nullable NSString *)bundleID;
-/// 某条规则对指定 App 当前是否生效（全局规则的「仅此 App 启停」覆盖优先于规则自身 enabled）。
-- (BOOL)isRuleEnabled:(FLEXingNetworkRule *)rule forBundle:(nullable NSString *)bundleID;
 /// 按 App 启停网络规则：
 ///   · 规则本身只作用于该 App（appScope == bundleID）或 bundleID 为空 → 直接改规则自身 enabled；
 ///   · 全局规则（appScope 为空 / *）→ 记录该 App 的独立覆盖，不影响其它 App；
@@ -95,7 +92,6 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
                   error:(NSError *__autoreleasing _Nullable *)error;
 /// 合并来自注入侧容器镜像的「仅此 App 启停」覆盖表（bundleID → dedupeKey → BOOL）。
 - (BOOL)mergeAppOverridesFromJSONObject:(nullable id)json;
-- (NSUInteger)enabledLocalRuleCount;
 - (NSUInteger)totalRuleCount;
 
 // ─── 本地规则 CRUD ────────────────────────────────────────────────────────────
@@ -127,7 +123,7 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 - (NSDictionary<NSString *, NSNumber *> *)mergeSubscriptions:(NSArray<FLEXingNetworkSubscription *> *)subscriptions;
 
 // ─── 导入导出 ─────────────────────────────────────────────────────────────────
-/// 统一导出包：{version, updatedAt, networkRules, subscriptions}
+/// 统一导出包：{version, updatedAt, networkRules, subscriptions}（导入端仍兼容旧字段 localRules）
 - (NSDictionary<NSString *, id> *)exportBundleDictionary;
 /// 从 JSON 对象里提取订阅源（数组 / {"subscriptions":[...]} / 统一导出包）
 + (NSArray<FLEXingNetworkSubscription *> *)subscriptionsFromJSONObject:(id _Nullable)json;

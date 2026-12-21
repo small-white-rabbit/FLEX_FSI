@@ -357,10 +357,6 @@ static NSString *FLEXingNetNormalizePattern(NSString *pattern, FLEXingNetworkRul
     };
 }
 
-- (NSDictionary *)compactDictionary {
-    return [self toDictionary];
-}
-
 + (instancetype)fromDictionary:(NSDictionary *)dict {
     if (![dict isKindOfClass:NSDictionary.class]) return nil;
     FLEXingNetworkRule *rule = [[FLEXingNetworkRule alloc] init];
@@ -434,15 +430,6 @@ static NSString *FLEXingNetNormalizePattern(NSString *pattern, FLEXingNetworkRul
     rule.updatedAt = [updatedAt respondsToSelector:@selector(doubleValue)]
         ? [updatedAt doubleValue] : [[NSDate date] timeIntervalSince1970];
     return rule;
-}
-
-- (NSString *)detailSummary {
-    NSString *scope = [self normalizedAppScope];
-    return [NSString stringWithFormat:@"%@ · %@ · 优先级 %ld · 范围 %@",
-            FLEXingNetworkRuleTypeDisplayName(self.type),
-            FLEXingNetworkRuleActionDisplayName(self.action),
-            (long)self.priority,
-            scope.length > 0 ? scope : @"全部 App"];
 }
 
 @end

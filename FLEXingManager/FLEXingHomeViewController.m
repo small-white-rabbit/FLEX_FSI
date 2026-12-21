@@ -288,6 +288,10 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 @property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *enabledRuleCountsByBundle;
 /// 应用图标缓存，避免每次刷新都重新取图。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *iconCache;
+/// 占位图缓存（应用名首字），真实图标后台加载完成前先显示。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *placeholderIconCache;
+/// 正在后台加载真实图标的 bundleID 集合，避免 cell 复用反复派发。
+@property (nonatomic, strong) NSMutableSet<NSString *> *loadingIconBundleIDs;
 /// bundleID → 已安装应用信息（用于图标路径和名称）。
 @property (nonatomic, copy) NSDictionary<NSString *, FLEXingAppInfo *> *appInfoByBundle;
 /// 应用信息扫描中标记，避免每次刷新重复派发后台任务。
@@ -309,6 +313,8 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     self.title = @"首页";
     self.view.backgroundColor = FLEXingDSColorBackground();
     self.iconCache = [NSMutableDictionary dictionary];
+    self.placeholderIconCache = [NSMutableDictionary dictionary];
+    self.loadingIconBundleIDs = [NSMutableSet set];
     // 不注册 class：注册后 dequeue 出来的永远是 Default 样式，detailTextLabel 为 nil。
 
     // 固定高度的状态卡片直接作为表头，不参与行刷新，避免首屏出现重排闪烁。
@@ -498,23 +504,46 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     [self pushViewController:[[FLEXingAppsViewController alloc] init]];
 }
 
-/// 统一走 FLEXingAppIconLoader：真图标取不到时用应用名首字占位图。
+/// 统一走 FLEXingAppIconLoader：先立即返回占位图，真实图标后台加载，完成后只刷新可见 cell。
+/// 避免在 cellForRow 同步读 .app 图标资源 / 调 SpringBoard 图标接口卡住主线程。
 - (UIImage *)appIconForBundleIdentifier:(NSString *)bundleIdentifier {
     if (bundleIdentifier.length == 0) return nil;
     UIImage *cached = self.iconCache[bundleIdentifier];
     if (cached) return cached;
 
-    NSString *bundlePath = self.appInfoByBundle[bundleIdentifier].bundlePath;
-    UIImage *icon = [FLEXingAppIconLoader iconForBundleIdentifier:bundleIdentifier
-                                                      bundlePath:bundlePath
-                                                            side:36.0];
-    if (!icon) {
-        NSString *name = self.appInfoByBundle[bundleIdentifier].displayName
-            ?: FLEXingHomeAppDisplayName(bundleIdentifier);
-        icon = [FLEXingAppIconLoader placeholderIconForDisplayName:name side:36.0];
+    NSString *name = self.appInfoByBundle[bundleIdentifier].displayName
+        ?: FLEXingHomeAppDisplayName(bundleIdentifier);
+    UIImage *placeholder = self.placeholderIconCache[bundleIdentifier];
+    if (!placeholder) {
+        placeholder = [FLEXingAppIconLoader placeholderIconForDisplayName:name side:36.0];
+        if (placeholder) self.placeholderIconCache[bundleIdentifier] = placeholder;
     }
-    if (icon) self.iconCache[bundleIdentifier] = icon;
-    return icon;
+    if ([self.loadingIconBundleIDs containsObject:bundleIdentifier]) return placeholder;
+
+    [self.loadingIconBundleIDs addObject:bundleIdentifier];
+    NSString *bundlePath = self.appInfoByBundle[bundleIdentifier].bundlePath;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        UIImage *icon = [FLEXingAppIconLoader iconForBundleIdentifier:bundleIdentifier
+                                                          bundlePath:bundlePath
+                                                                side:36.0];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf.loadingIconBundleIDs removeObject:bundleIdentifier];
+            if (!icon) return;
+            strongSelf.iconCache[bundleIdentifier] = icon;
+            // 只刷新对应可见行，不整表 reloadData，避免重置滚动位置。
+            for (NSIndexPath *indexPath in strongSelf.tableView.indexPathsForVisibleRows) {
+                if (indexPath.section != 0) continue;
+                if (indexPath.row >= (NSInteger)strongSelf.appBundleIdentifiers.count) continue;
+                if (![strongSelf.appBundleIdentifiers[(NSUInteger)indexPath.row] isEqualToString:bundleIdentifier]) continue;
+                UITableViewCell *cell = [strongSelf.tableView cellForRowAtIndexPath:indexPath];
+                if (cell) cell.imageView.image = icon;
+            }
+        });
+    });
+    return placeholder;
 }
 
 #pragma mark - 应用开关

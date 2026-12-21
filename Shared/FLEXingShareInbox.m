@@ -157,20 +157,31 @@ BOOL FLEXingShareInboxStoreText(NSString *text, NSString *filenameHint, NSError 
     return YES;
 }
 
-BOOL FLEXingShareInboxRemoveItemAtPath(NSString *path) {
+static BOOL FLEXingShareInboxRemoveItemInternal(NSString *path, BOOL postNotification) {
     if (path.length == 0) return NO;
-    // 只允许删收件箱里的东西，避免调用方传错路径把别处文件删了。
-    if (![path hasPrefix:FLEXingShareInboxDirectory()]) return NO;
+    // 只允许删收件箱里的东西：先做路径规范化，再要求父目录恰好是收件箱目录本身，
+    // 避免 `.../FLEXingShareInbox/../xxx` 这类含 .. 的路径靠前缀匹配绕过。
+    NSString *directory = [FLEXingShareInboxDirectory() stringByStandardizingPath];
+    NSString *standardized = [path stringByStandardizingPath];
+    NSString *parent = [standardized stringByDeletingLastPathComponent];
+    if (![parent isEqualToString:directory]) return NO;
+    if (standardized.length <= directory.length) return NO;
 
-    BOOL ok = [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-    if (ok) FLEXingShareInboxPostChangeNotification();
+    BOOL ok = [NSFileManager.defaultManager removeItemAtPath:standardized error:nil];
+    if (ok && postNotification) FLEXingShareInboxPostChangeNotification();
     return ok;
+}
+
+BOOL FLEXingShareInboxRemoveItemAtPath(NSString *path) {
+    return FLEXingShareInboxRemoveItemInternal(path, YES);
 }
 
 NSUInteger FLEXingShareInboxClearAll(void) {
     NSUInteger removed = 0;
     for (NSDictionary *item in FLEXingShareInboxItems()) {
-        if (FLEXingShareInboxRemoveItemAtPath(item[@"path"])) removed++;
+        if (FLEXingShareInboxRemoveItemInternal(item[@"path"], NO)) removed++;
     }
+    // 逐条删除只广播一次，避免收件箱条目多时通知风暴。
+    if (removed > 0) FLEXingShareInboxPostChangeNotification();
     return removed;
 }

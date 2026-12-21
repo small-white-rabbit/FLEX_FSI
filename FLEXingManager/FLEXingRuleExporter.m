@@ -50,18 +50,23 @@ NSData *FLEXingGzipCompress(NSData *data) {
         return nil;
     }
 
-    stream.next_in = (Bytef *)data.bytes;
-    stream.avail_in = (uInt)MIN(data.length, (NSUInteger)UINT_MAX);
-
+    // 分块喂输入：avail_in 是 uInt（32 位），一次性强转超过 4GB 的输入会被静默截断。
+    NSUInteger inputOffset = 0;
     NSMutableData *output = [NSMutableData dataWithLength:64 * 1024];
     int status = Z_OK;
     while (status == Z_OK) {
+        if (stream.avail_in == 0 && inputOffset < data.length) {
+            uInt chunk = (uInt)MIN(data.length - inputOffset, (NSUInteger)UINT_MAX);
+            stream.next_in = (Bytef *)data.bytes + inputOffset;
+            stream.avail_in = chunk;
+            inputOffset += chunk;
+        }
         if (stream.total_out >= output.length) {
             [output increaseLengthBy:64 * 1024];
         }
         stream.next_out = (Bytef *)output.mutableBytes + stream.total_out;
         stream.avail_out = (uInt)(output.length - stream.total_out);
-        status = deflate(&stream, stream.avail_in == 0 ? Z_FINISH : Z_NO_FLUSH);
+        status = deflate(&stream, (stream.avail_in == 0 && inputOffset >= data.length) ? Z_FINISH : Z_NO_FLUSH);
     }
     deflateEnd(&stream);
 
@@ -84,19 +89,25 @@ NSData *FLEXingGunzipIfNeeded(NSData *data, NSError **outError) {
         return nil;
     }
 
-    stream.next_in = (Bytef *)data.bytes;
-    stream.avail_in = (uInt)MIN(data.length, (NSUInteger)UINT_MAX);
-
+    // 分块喂输入（同压缩侧）；输出上限按剩余配额扩容，最后一块不会超出 128MB 上限。
+    NSUInteger inputOffset = 0;
     NSMutableData *output = [NSMutableData dataWithLength:256 * 1024];
     int status = Z_OK;
     while (status == Z_OK) {
+        if (stream.avail_in == 0 && inputOffset < data.length) {
+            uInt chunk = (uInt)MIN(data.length - inputOffset, (NSUInteger)UINT_MAX);
+            stream.next_in = (Bytef *)data.bytes + inputOffset;
+            stream.avail_in = chunk;
+            inputOffset += chunk;
+        }
         if (stream.total_out >= output.length) {
             if (output.length >= kFLEXingGunzipMaxBytes) {
                 inflateEnd(&stream);
                 if (outError) *outError = FLEXingExporterError(4, @"解压结果过大，已拒绝。");
                 return nil;
             }
-            [output increaseLengthBy:256 * 1024];
+            NSUInteger grow = MIN((NSUInteger)(256 * 1024), kFLEXingGunzipMaxBytes - output.length);
+            [output increaseLengthBy:grow];
         }
         stream.next_out = (Bytef *)output.mutableBytes + stream.total_out;
         stream.avail_out = (uInt)(output.length - stream.total_out);

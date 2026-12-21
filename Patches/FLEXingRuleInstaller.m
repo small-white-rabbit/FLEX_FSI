@@ -65,8 +65,128 @@ static void _flexpatch_image_added(const struct mach_header *mh, intptr_t slide)
 // 可疑视图入窗事件钩子（窗口结束即解除），命中一次即永久停止；命中后由探索页
 // 触发链走合成触摸 / 关闭方法 / WKWebView JS / Vision OCR / IOKit HID 系统级点击。
 // 不做常驻轮询、不改视图层状态，误触与性能风险都锁在启动窗口里。
-// watcher 启动时刻（单调时钟），文件级 static 供 33 个延迟 block 共用。
+// watcher 启动时刻（单调时钟），文件级 static 供定时器共用。
 static NSTimeInterval gFLEXingLaunchSkipWatcherMark = 0;
+static NSTimer *gFLEXingLaunchSkipPulseTimer = nil;
+static NSTimer *gFLEXingLaunchSkipPassTimer = nil;
+static NSInteger gFLEXingLaunchSkipPulseRemaining = 0;
+static NSInteger gFLEXingLaunchSkipPass = 0;
+static NSString *gFLEXingLaunchSkipBundleID = nil;
+
+static void FLEXingLaunchSkipStopTimers(void) {
+    [gFLEXingLaunchSkipPulseTimer invalidate];
+    gFLEXingLaunchSkipPulseTimer = nil;
+    [gFLEXingLaunchSkipPassTimer invalidate];
+    gFLEXingLaunchSkipPassTimer = nil;
+    gFLEXingLaunchSkipPulseRemaining = 0;
+    gFLEXingLaunchSkipPass = 0;
+    gFLEXingLaunchSkipBundleID = nil;
+}
+
+/// 记忆抢跑脉冲：0.12s 起每 0.06s 一次，共 32 次（到 1.98s）。
+static void FLEXingLaunchSkipPulseTick(NSTimer *timer) {
+    if (gFLEXingLaunchSkipPulseRemaining <= 0 || FLEXingScoutLaunchSkipDidFire()) {
+        [timer invalidate];
+        if (gFLEXingLaunchSkipPulseTimer == timer) gFLEXingLaunchSkipPulseTimer = nil;
+        gFLEXingLaunchSkipPulseRemaining = 0;
+        return;
+    }
+    gFLEXingLaunchSkipPulseRemaining -= 1;
+    FLEXingScoutTryLearnedSkipTap();
+}
+
+/// 基准观察轮：0.15s 起每 0.3s 一次共 33 轮（到 9.75s）；第 33 轮后若开屏仍在，
+/// 换成 1 秒一次的低频延长观察（第 34..43 轮，10.75 ~ 19.75s，硬上限 20 秒）。
+static void FLEXingLaunchSkipPassTick(NSTimer *timer) {
+    NSString *bundleID = gFLEXingLaunchSkipBundleID;
+    if (bundleID.length == 0) {
+        [timer invalidate];
+        if (gFLEXingLaunchSkipPassTimer == timer) gFLEXingLaunchSkipPassTimer = nil;
+        return;
+    }
+    gFLEXingLaunchSkipPass += 1;
+    NSInteger pass = gFLEXingLaunchSkipPass;
+
+    if (pass == 33) {
+        // 窗口基准轮：先复核 pending（广告常在窗口末端才撤掉），
+        // 否则最后一次触发永远等不到确认，坐标也就不会落盘。
+        FLEXingScoutFlushLaunchSkipPending();
+        if (!FLEXingScoutLaunchAdStillObservable()) {
+            FLEXingScoutDisarmLaunchSkipHooks();
+            FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+            FLEXingLaunchSkipStopTimers();
+            return;
+        }
+        FLEXingTraceLaunch(@"adskip.watcher.extend",
+            [NSString stringWithFormat:@"%@ base=10.0 cap=20.0", bundleID]);
+        [timer invalidate];
+        gFLEXingLaunchSkipPassTimer =
+            [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+                FLEXingLaunchSkipPassTick(t);
+            }];
+        return;
+    }
+    if (FLEXingScoutLaunchSkipDidFire()) {
+        // 2.3.86：不再一成功就还原钩子。有些 App 同一次冷启动有多套开屏
+        // （先自家启动页 / 占位跳过，随后 SDK 开屏）；钩子保持武装直到
+        // 基准轮 / 硬上限统一 disarm，第二套开屏的「跳过」入窗时由
+        // TrySkipHookedViewNow 的 hook.rearm 分支严格校验后继续处理。
+        // 正常首页没有确认开屏容器，注入总闸会拒绝，不会乱点。
+        return;
+    }
+    // 用 watcher 启动时的单调时钟基准。此前误用 systemUptime（设备开机
+    // 时长），开机超过 10 秒后恒 >10，导致 33 次扫描全部在扫描前 return、
+    // 功能完全空转——这是连续五轮「没用」的真正根因。
+    if (FLEXingProcessElapsedSinceLaunch() - gFLEXingLaunchSkipWatcherMark > 20.5) {
+        FLEXingScoutFlushLaunchSkipPending();
+        FLEXingScoutDisarmLaunchSkipHooks();
+        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+        FLEXingLaunchSkipStopTimers();
+        return;
+    }
+    if (pass > 33) {
+        // 延长观察期：广告已不在屏上（或只剩首页）就立即收尾，不再空转。
+        if (!FLEXingScoutLaunchAdStillObservable()) {
+            FLEXingScoutFlushLaunchSkipPending();
+            FLEXingScoutDisarmLaunchSkipHooks();
+            FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+            FLEXingLaunchSkipStopTimers();
+            return;
+        }
+        if (FLEXingScoutTrySkipVisibleLaunchAd()) {
+            FLEXingScoutMarkLaunchSkipFired();
+            FLEXingScoutDisarmLaunchSkipHooks();
+            FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+            FLEXingLaunchSkipStopTimers();
+            return;
+        }
+        // 硬上限最后一轮：先复核 pending 后必定收尾。
+        if (pass == 43) {
+            FLEXingScoutFlushLaunchSkipPending();
+            FLEXingScoutDisarmLaunchSkipHooks();
+            FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+            FLEXingLaunchSkipStopTimers();
+        }
+        return;
+    }
+    // 位置记忆抢跑：已学过跳过坐标的 App，在广告刚出现时先按记忆点一次。
+    // 只作加速、不停止 watcher；打偏时下一轮 validate 返回 NO 后识别继续兜底，
+    // 识别确认成功会自动校准坐标。函数内自带 3 秒窗口 + 2 次上限 + 误触校验。
+    BOOL learnedFired = FLEXingScoutTryLearnedSkipTap();
+    // TrySkip 返回 YES 只代表「pending 已确认成功 / 换满通道可收尾」；
+    // 本轮刚发起的触发返回 NO，由下一轮开头的 FLEXingScoutValidatePendingSkip
+    // 复核广告是否真的消失，不再「打偏一次即永久停」。
+    // 抢跑已登记 pending 时本轮不再叠加识别，避免同一帧重复点击；
+    // 2.3.80：但必须单独复核 pending，否则抢跑这一击无人验证、
+    // 坐标不落盘，下一次冷启动就没有记忆可用（表现为抢跑兜底失效）。
+    if (learnedFired) FLEXingScoutValidateLaunchSkipPendingOnly();
+    else if (FLEXingScoutTrySkipVisibleLaunchAd()) {
+        FLEXingScoutMarkLaunchSkipFired();
+        // 2.3.86：钩子保留到基准轮 / 硬上限，供多套开屏的后续一次重新武装。
+        FLEXingTraceLaunch(@"adskip.watcher.firstDone", bundleID);
+    }
+}
+
 static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
     if (bundleID.length == 0) return;
     // 备用跳过是独立的单 App 开关：只开它、关掉 FLEX 面板与去广告 / Hook 规则时
@@ -83,8 +203,8 @@ static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        // 33 次 dispatch_after 从 watcher 启动时刻起排程 0.3~9.9 秒，这里再记一次
-        // 单调时钟基准做兜底门禁：主线程卡顿导致任务延后时自动停，但不再依赖进程加载时机。
+        // 用两个主线程 NSTimer 取代原先一次性排入的约 75 个 dispatch_after block：
+        // 启动期不再让主队列塞满延时任务，命中 / 收尾时直接 invalidate，不会继续空转。
         gFLEXingLaunchSkipWatcherMark = FLEXingProcessElapsedSinceLaunch();
         // 除定时扫描外，同时武装 文字 / 入窗事件钩子：UILabel/UIButton 文字一设置、
         // 可疑视图一入窗就即时拦截，补上 0.3 秒扫描抓不到的短命跳过按钮。
@@ -92,106 +212,33 @@ static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
         FLEXingTraceLaunch(@"adskip.watcher.start",
             [NSString stringWithFormat:@"%@ processElapsed=%.2f", bundleID,
              gFLEXingLaunchSkipWatcherMark]);
-        // 位置记忆抢跑比首个 0.3 秒轮次更早试一次：部分 App 的开屏广告窗口在
-        // 0.15 秒左右就挂出来了。没有广告上下文时函数直接返回，不消耗 2 次上限。
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (FLEXingScoutLaunchSkipDidFire()) return;
-            FLEXingScoutTryLearnedSkipTap();
+        NSString *bundleCopy = [bundleID copy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gFLEXingLaunchSkipBundleID = bundleCopy;
+            // 位置记忆抢跑比首个 0.3 秒轮次更早试一次：部分 App 的开屏广告窗口在
+            // 0.15 秒左右就挂出来了；随后前 2 秒每 0.06s 做一次「仅记忆抢跑」轻量脉冲
+            // （不扫描、不识别；无记忆或已有 pending 时函数开头即返回），开屏一出现
+            // 60ms 内就能按记忆坐标点掉。
+            gFLEXingLaunchSkipPulseRemaining = 32;
+            NSTimer *pulse = [[NSTimer alloc] initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:0.12]
+                                                       interval:0.06
+                                                        repeats:YES
+                                                          block:^(NSTimer *t) {
+                FLEXingLaunchSkipPulseTick(t);
+            }];
+            gFLEXingLaunchSkipPulseTimer = pulse;
+            [[NSRunLoop mainRunLoop] addTimer:pulse forMode:NSRunLoopCommonModes];
+
+            gFLEXingLaunchSkipPass = 0;
+            NSTimer *passTimer = [[NSTimer alloc] initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:0.15]
+                                                          interval:0.3
+                                                           repeats:YES
+                                                             block:^(NSTimer *t) {
+                FLEXingLaunchSkipPassTick(t);
+            }];
+            gFLEXingLaunchSkipPassTimer = passTimer;
+            [[NSRunLoop mainRunLoop] addTimer:passTimer forMode:NSRunLoopCommonModes];
         });
-        // 2.3.85：开屏常在启动后 0.2~0.8s 才挂出。记忆抢跑此前只挂在 0.12s 与 0.3s
-        // 扫描网格上，窗口晚出现就会错过最近一拍、要等下一拍才点。这里在前 2 秒每
-        // 0.06s 做一次「仅记忆抢跑」轻量脉冲（不扫描、不识别；无记忆或已有 pending
-        // 时函数开头即返回），开屏一出现 60ms 内就能按记忆坐标点掉。
-        for (NSInteger tick = 1; tick <= 31; tick++) {
-            dispatch_after(
-                dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.12 + tick * 0.06) * NSEC_PER_SEC)),
-                dispatch_get_main_queue(), ^{
-                if (FLEXingScoutLaunchSkipDidFire()) return;
-                FLEXingScoutTryLearnedSkipTap();
-            });
-        }
-        // 2.3.81：基准 33 轮；10 秒后若已确认开屏仍在屏上（广告延迟出现 /
-        // 倒计时很长 / 跳过按钮晚出），进入 1 秒一次的低频延长观察，硬上限 20 秒。
-        // 2.3.82：启动耗时通常 <10 秒，首轮提前到 0.15s（比 0.3s 早一拍命中开屏），
-        // 其余维持 0.3s 节奏；延长阶段仍为 1 秒一次低频。
-        for (NSInteger pass = 1; pass <= 43; pass++) {
-            double delay = (pass <= 33)
-                ? (0.15 + (pass - 1) * 0.3)     // 0.15, 0.45, 0.75 ... 9.75s
-                : (9.75 + (pass - 33) * 1.0);   // 10.75 ... 19.75s 低频延长
-            dispatch_after(
-                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                dispatch_get_main_queue(), ^{
-                if (pass == 33) {
-                    // 窗口基准轮：先复核 pending（广告常在窗口末端才撤掉），
-                    // 否则最后一次触发永远等不到确认，坐标也就不会落盘。
-                    FLEXingScoutFlushLaunchSkipPending();
-                    if (!FLEXingScoutLaunchAdStillObservable()) {
-                        FLEXingScoutDisarmLaunchSkipHooks();
-                        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
-                        return;
-                    }
-                    FLEXingTraceLaunch(@"adskip.watcher.extend",
-                        [NSString stringWithFormat:@"%@ base=10.0 cap=20.0", bundleID]);
-                    return;
-                }
-                if (FLEXingScoutLaunchSkipDidFire()) {
-                    // 2.3.86：不再一成功就还原钩子。有些 App 同一次冷启动有多套开屏
-                    // （先自家启动页 / 占位跳过，随后 SDK 开屏）；钩子保持武装直到
-                    // 基准轮 / 硬上限统一 disarm，第二套开屏的「跳过」入窗时由
-                    // TrySkipHookedViewNow 的 hook.rearm 分支严格校验后继续处理。
-                    // 正常首页没有确认开屏容器，注入总闸会拒绝，不会乱点。
-                    return;
-                }
-                // 用 watcher 启动时的单调时钟基准。此前误用 systemUptime（设备开机
-                // 时长），开机超过 10 秒后恒 >10，导致 33 次扫描全部在扫描前 return、
-                // 功能完全空转——这是连续五轮「没用」的真正根因。
-                if (FLEXingProcessElapsedSinceLaunch() - gFLEXingLaunchSkipWatcherMark > 20.5) {
-                    FLEXingScoutFlushLaunchSkipPending();
-                    FLEXingScoutDisarmLaunchSkipHooks();
-                    FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
-                    return;
-                }
-                if (pass > 33) {
-                    // 延长观察期：广告已不在屏上（或只剩首页）就立即收尾，不再空转。
-                    if (!FLEXingScoutLaunchAdStillObservable()) {
-                        FLEXingScoutFlushLaunchSkipPending();
-                        FLEXingScoutDisarmLaunchSkipHooks();
-                        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
-                        return;
-                    }
-                    if (FLEXingScoutTrySkipVisibleLaunchAd()) {
-                        FLEXingScoutMarkLaunchSkipFired();
-                        FLEXingScoutDisarmLaunchSkipHooks();
-                        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
-                        return;
-                    }
-                    // 硬上限最后一轮：先复核 pending 后必定收尾。
-                    if (pass == 43) {
-                        FLEXingScoutFlushLaunchSkipPending();
-                        FLEXingScoutDisarmLaunchSkipHooks();
-                        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
-                    }
-                    return;
-                }
-                // 位置记忆抢跑：已学过跳过坐标的 App，在广告刚出现时先按记忆点一次。
-                // 只作加速、不停止 watcher；打偏时下一轮 validate 返回 NO 后识别继续兜底，
-                // 识别确认成功会自动校准坐标。函数内自带 3 秒窗口 + 2 次上限 + 误触校验。
-                BOOL learnedFired = FLEXingScoutTryLearnedSkipTap();
-                // TrySkip 返回 YES 只代表「pending 已确认成功 / 换满通道可收尾」；
-                // 本轮刚发起的触发返回 NO，由下一轮开头的 FLEXingScoutValidatePendingSkip
-                // 复核广告是否真的消失，不再「打偏一次即永久停」。
-                // 抢跑已登记 pending 时本轮不再叠加识别，避免同一帧重复点击；
-                // 2.3.80：但必须单独复核 pending，否则抢跑这一击无人验证、
-                // 坐标不落盘，下一次冷启动就没有记忆可用（表现为抢跑兜底失效）。
-                if (learnedFired) FLEXingScoutValidateLaunchSkipPendingOnly();
-                else if (FLEXingScoutTrySkipVisibleLaunchAd()) {
-                    FLEXingScoutMarkLaunchSkipFired();
-                    // 2.3.86：钩子保留到基准轮 / 硬上限，供多套开屏的后续一次重新武装。
-                    FLEXingTraceLaunch(@"adskip.watcher.firstDone", bundleID);
-                }
-            });
-        }
     });
 }
 

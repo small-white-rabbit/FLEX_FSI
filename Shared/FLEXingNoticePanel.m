@@ -17,6 +17,41 @@ static UIWindow *gFLEXingPanelPreviousKey = nil;
 static void (^gFLEXingPanelConfirm)(void) = nil;
 static UIView  *gFLEXingPanelDim = nil;
 static UIView  *gFLEXingPanelCard = nil;
+/// 面板正在收起动画中（窗口已置 nil 但动画未结束）：此时新请求也必须排队，避免叠窗。
+static BOOL gFLEXingPanelDismissing = NO;
+
+/// 排队中的面板请求：当前面板未关闭时新提示 / 确认不会丢失，关闭后按顺序继续展示。
+@interface FLEXingPanelRequest : NSObject
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *message;
+@property (nonatomic, copy) NSString *confirmTitle;
+@property (nonatomic, copy, nullable) NSString *cancelTitle;
+@property (nonatomic, assign) BOOL destructive;
+@property (nonatomic, copy, nullable) void (^onConfirm)(void);
+@end
+
+@implementation FLEXingPanelRequest
+@end
+
+static NSMutableArray<FLEXingPanelRequest *> *gFLEXingPanelQueue = nil;
+static const NSUInteger kFLEXingPanelQueueMax = 16;
+
+static void FLEXingPanelPresent(NSString *title,
+                                NSString *message,
+                                NSString *confirmTitle,
+                                NSString *cancelTitle,
+                                BOOL destructive,
+                                void (^onConfirm)(void));
+
+static void FLEXingPanelPresentNextIfIdle(void) {
+    // 逐个取出排队请求；present 因场景/尺寸不合法直接返回时继续下一个，队列每轮严格变短。
+    while (!gFLEXingPanelWindow && !gFLEXingPanelDismissing && gFLEXingPanelQueue.count > 0) {
+        FLEXingPanelRequest *request = gFLEXingPanelQueue.firstObject;
+        [gFLEXingPanelQueue removeObjectAtIndex:0];
+        FLEXingPanelPresent(request.title, request.message, request.confirmTitle,
+                            request.cancelTitle, request.destructive, request.onConfirm);
+    }
+}
 
 // ─── 根控制器：透明、参与旋转、不接管状态栏 ──────────────────────────────────
 
@@ -57,6 +92,20 @@ static UIWindowScene *FLEXingPanelTargetScene(void) {
     return nil;
 }
 
+static UIWindow *FLEXingPanelKeyWindow(void) {
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            UIWindowScene *windowScene = (UIWindowScene *)scene;
+            for (UIWindow *window in windowScene.windows) {
+                if (window.isKeyWindow) return window;
+            }
+        }
+        return nil;
+    }
+    return nil;
+}
+
 // ─── 关闭 ────────────────────────────────────────────────────────────────────
 
 static void FLEXingPanelDismiss(BOOL confirmed) {
@@ -66,12 +115,14 @@ static void FLEXingPanelDismiss(BOOL confirmed) {
         void (^cb)(void) = gFLEXingPanelConfirm;
         gFLEXingPanelConfirm = nil;
         if (confirmed && cb) cb();
+        FLEXingPanelPresentNextIfIdle();
         return;
     }
 
     void (^cb)(void) = gFLEXingPanelConfirm;
     gFLEXingPanelConfirm = nil;
     gFLEXingPanelWindow = nil;
+    gFLEXingPanelDismissing = YES;
 
     UIView *dim = gFLEXingPanelDim;
     UIView *card = gFLEXingPanelCard;
@@ -92,6 +143,9 @@ static void FLEXingPanelDismiss(BOOL confirmed) {
         gFLEXingPanelPreviousKey = nil;
         if (previous && !previous.hidden) [previous makeKeyWindow];
         if (confirmed && cb) cb();
+        gFLEXingPanelDismissing = NO;
+        // 当前面板关闭后继续展示排队中的提示 / 确认。
+        FLEXingPanelPresentNextIfIdle();
     }];
 }
 
@@ -123,13 +177,26 @@ static void FLEXingPanelPresent(NSString *title,
                                 NSString *cancelTitle,
                                 BOOL destructive,
                                 void (^onConfirm)(void)) {
-    if (gFLEXingPanelWindow != nil) return;   // 同一时刻只保留一层，避免叠窗
+    if (gFLEXingPanelWindow != nil || gFLEXingPanelDismissing) {
+        // 已有面板（或正在收起）：排队等待，避免丢弃新提示，也避免确认回调被吞掉。
+        if (!gFLEXingPanelQueue) gFLEXingPanelQueue = [NSMutableArray array];
+        if (gFLEXingPanelQueue.count >= kFLEXingPanelQueueMax) return;
+        FLEXingPanelRequest *request = [FLEXingPanelRequest new];
+        request.title = title;
+        request.message = message;
+        request.confirmTitle = confirmTitle;
+        request.cancelTitle = cancelTitle;
+        request.destructive = destructive;
+        request.onConfirm = onConfirm;
+        [gFLEXingPanelQueue addObject:request];
+        return;
+    }
 
     UIWindowScene *scene = FLEXingPanelTargetScene();
     CGRect bounds = scene ? scene.coordinateSpace.bounds : UIScreen.mainScreen.bounds;
     if (bounds.size.width < 40.0 || bounds.size.height < 40.0) return;
 
-    gFLEXingPanelPreviousKey = UIApplication.sharedApplication.keyWindow;
+    gFLEXingPanelPreviousKey = FLEXingPanelKeyWindow();
 
     UIWindow *window = nil;
     if (@available(iOS 13.0, *)) {

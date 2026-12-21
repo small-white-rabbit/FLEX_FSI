@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingAppSettingsViewController.h"
+#import "FLEXingAppLauncher.h"
 #import "FLEXingDesignSystem.h"
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
@@ -409,24 +410,12 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
     self.stateControl.selectedSegmentIndex = 2;
     [self saveCurrentSettings];
 
-    if ([self openApplicationWithBundleID:bundleIdentifier]) {
+    if ([FLEXingAppLauncher openApplicationWithBundleID:bundleIdentifier]) {
         return;
     }
 
     [self showAlertWithTitle:@"无法打开应用"
                      message:@"系统拒绝了启动请求，请手动打开目标应用。"];
-}
-
-- (BOOL)openApplicationWithBundleID:(NSString *)bundleID {
-    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-    if (!workspaceClass) return NO;
-
-    id workspace = [workspaceClass performSelector:@selector(defaultWorkspace)];
-    SEL openSelector = NSSelectorFromString(@"openApplicationWithBundleID:");
-    if (!workspace || ![workspace respondsToSelector:openSelector]) return NO;
-
-    BOOL (*openFunction)(id, SEL, id) = (BOOL (*)(id, SEL, id))[workspace methodForSelector:openSelector];
-    return openFunction(workspace, openSelector, bundleID);
 }
 
 - (void)showAlertWithTitle:(NSString *)title message:(NSString *)message {

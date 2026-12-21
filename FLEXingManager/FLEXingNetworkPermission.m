@@ -17,6 +17,26 @@ NSString * const FLEXingNetworkPermissionDidChangeNotification =
 /// 所以这里写死常量而不是读 NSBundle。
 static NSString * const FLEXingManagerBundleIDLiteral = @"com.github.devnoname120.flexing.manager";
 
+/// dlopen 结果进程内缓存：框架已随进程加载（不 dlclose，避免异步 XPC 回调悬空），
+/// 没必要每次刷新权限都重新 dlopen / dlsym。
+static void *FLEXingNetworkPermissionCoreTelephonyHandle(void) {
+    static void *handle = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        handle = dlopen("/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony", RTLD_LAZY);
+    });
+    return handle;
+}
+
+static void *FLEXingNetworkPermissionFTServicesHandle(void) {
+    static void *handle = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        handle = dlopen("/System/Library/PrivateFrameworks/FTServices.framework/FTServices", RTLD_LAZY);
+    });
+    return handle;
+}
+
 @interface FLEXingNetworkPermission ()
 @property (nonatomic, strong, nullable) CTCellularData *cellularData;
 @property (nonatomic, assign, readwrite) CTCellularDataRestrictedState restrictedState;
@@ -123,7 +143,7 @@ static NSString * const FLEXingManagerBundleIDLiteral = @"com.github.devnoname12
 
 + (void)registerAppForCellularUsagePolicy {
     void (^work)(void) = ^{
-        void *handle = dlopen("/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony", RTLD_LAZY);
+        void *handle = FLEXingNetworkPermissionCoreTelephonyHandle();
         if (!handle) {
             FLEXingTraceLaunch(@"netperm.register", @"dlopen CoreTelephony failed");
             return;
@@ -165,7 +185,7 @@ static NSString * const FLEXingManagerBundleIDLiteral = @"com.github.devnoname12
 
 + (void)requestSystemAuthorizationPrompt {
     void (^work)(void) = ^{
-        void *handle = dlopen("/System/Library/PrivateFrameworks/FTServices.framework/FTServices", RTLD_LAZY);
+        void *handle = FLEXingNetworkPermissionFTServicesHandle();
         if (!handle) return;
         Class networkSupportClass = NSClassFromString(@"FTNetworkSupport");
         SEL sharedSel = NSSelectorFromString(@"sharedInstance");

@@ -28,6 +28,9 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 
 @interface FLEXingSubscriptionDetailViewController : UITableViewController
 @property (nonatomic, copy) NSString *subscriptionID;
+/// 当前展示用的订阅快照：只在 reloadFromStore（viewWillAppear / 变更通知）时读盘刷新，
+/// 表格回调一律读快照，避免 numberOfRows / cellForRow 每次访问都触发 reloadFromDisk。
+@property (nonatomic, strong, nullable) FLEXingNetworkSubscription *subscriptionSnapshot;
 @end
 
 @implementation FLEXingSubscriptionDetailViewController
@@ -62,8 +65,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 }
 
 - (FLEXingNetworkSubscription *)subscription {
-    [[FLEXingNetworkRuleStore sharedStore] reloadFromDisk];
-    return [[FLEXingNetworkRuleStore sharedStore] subscriptionWithID:self.subscriptionID];
+    return self.subscriptionSnapshot;
 }
 
 - (void)reloadFromStore {
@@ -71,7 +73,10 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self reloadFromStore]; });
         return;
     }
-    if (![self subscription] && self.navigationController.topViewController == self) {
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    [store reloadFromDisk];
+    self.subscriptionSnapshot = [store subscriptionWithID:self.subscriptionID];
+    if (!self.subscriptionSnapshot && self.navigationController.topViewController == self) {
         [self.navigationController popViewControllerAnimated:NO];
         return;
     }
@@ -234,7 +239,10 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
         tf.keyboardType = UIKeyboardTypeNumberPad;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        FLEXingSubscriptionDetailViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
         NSString *name = alert.textFields[0].text ?: @"";
         NSString *url = [alert.textFields[1].text stringByTrimmingCharactersInSet:
                          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -259,7 +267,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
             FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");
             return;
         }
-        [self reloadFromStore];
+        [strongSelf reloadFromStore];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }

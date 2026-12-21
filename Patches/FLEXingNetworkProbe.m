@@ -17,6 +17,9 @@ static const NSUInteger kFLEXingProbeMaxSamples = 3;
 
 static NSMutableDictionary<NSString *, FLEXingNetworkProbeEntry *> *gProbeEntries;
 static NSLock *gProbeLock;
+/// 观测页引用计数（页面 viewWillAppear / viewWillDisappear 成对增减）与变化版本号。
+static volatile int32_t gProbeObserverCount = 0;
+static volatile uint64_t gProbeVersion = 0;
 
 static NSLock *FLEXingProbeLock(void) {
     static dispatch_once_t once;
@@ -54,13 +57,32 @@ static BOOL FLEXingProbeIsNoiseHost(NSString *host) {
 
 @implementation FLEXingNetworkProbe
 
++ (void)beginObserving {
+    __sync_fetch_and_add(&gProbeObserverCount, 1);
+}
+
++ (void)endObserving {
+    int32_t value = __sync_sub_and_fetch(&gProbeObserverCount, 1);
+    if (value < 0) __sync_bool_compare_and_swap(&gProbeObserverCount, value, 0);
+}
+
++ (BOOL)isObserving {
+    return __sync_fetch_and_add(&gProbeObserverCount, 0) > 0;
+}
+
++ (uint64_t)activityVersion {
+    return __sync_fetch_and_add(&gProbeVersion, 0);
+}
+
 + (void)recordHost:(NSString *)rawHost source:(NSString *)source {
+    if (![self isObserving]) return;
     NSString *host = FLEXingNetworkNormalizeHost(rawHost);
     if (host.length == 0 || FLEXingProbeIsNoiseHost(host)) return;
     [self _recordHost:host urlString:nil source:source ?: @"DNS" isURL:NO];
 }
 
 + (void)recordURL:(NSURL *)url source:(NSString *)source {
+    if (![self isObserving]) return;
     if (![url isKindOfClass:NSURL.class]) return;
     NSString *host = FLEXingNetworkNormalizeHost(url.host);
     if (host.length == 0 || FLEXingProbeIsNoiseHost(host)) return;
@@ -104,16 +126,23 @@ static BOOL FLEXingProbeIsNoiseHost(NSString *host) {
     if (isURL) {
         entry.sawURL = YES;
         if (urlString.length > 0) {
-            NSMutableArray<NSString *> *samples = [NSMutableArray arrayWithObject:urlString];
-            for (NSString *existing in entry.sampleURLs) {
-                if (samples.count >= kFLEXingProbeMaxSamples) break;
-                if (![existing isEqualToString:urlString]) [samples addObject:existing];
+            NSArray<NSString *> *existingSamples = entry.sampleURLs;
+            // 同一 URL 重复请求是最常见情况：首项已相同时不重新分配数组。
+            if (existingSamples.count == 0) {
+                entry.sampleURLs = @[urlString];
+            } else if (![existingSamples.firstObject isEqualToString:urlString]) {
+                NSMutableArray<NSString *> *samples = [NSMutableArray arrayWithObject:urlString];
+                for (NSString *existing in existingSamples) {
+                    if (samples.count >= kFLEXingProbeMaxSamples) break;
+                    if (![existing isEqualToString:urlString]) [samples addObject:existing];
+                }
+                entry.sampleURLs = samples;
             }
-            entry.sampleURLs = samples;
         }
     } else {
         entry.sawDNS = YES;
     }
+    __sync_fetch_and_add(&gProbeVersion, 1);
     [lock unlock];
 }
 
@@ -147,6 +176,7 @@ static BOOL FLEXingProbeIsNoiseHost(NSString *host) {
     NSLock *lock = FLEXingProbeLock();
     [lock lock];
     [gProbeEntries removeAllObjects];
+    __sync_fetch_and_add(&gProbeVersion, 1);
     [lock unlock];
 }
 
@@ -184,8 +214,14 @@ static NSString *FLEXingProbeRegexEscapedLiteral(NSString *literal) {
 @property (nonatomic, copy) NSString *bundleID;
 @property (nonatomic, copy) NSArray<FLEXingNetworkProbeEntry *> *entries;
 @property (nonatomic, copy) NSArray<FLEXingNetworkRule *> *effectiveRules;
+/// 规则变化时重建的缓存匹配器（避免每个 cell / 每次刷新都重新排序校验编译正则）。
+@property (nonatomic, strong, nullable) FLEXingNetworkMatcher *matcher;
+/// 上一次渲染的（entries + rules）指纹：定时器触发时没变化就不 reloadData。
+@property (nonatomic, copy) NSString *snapshotFingerprint;
+@property (nonatomic, assign) BOOL observingProbe;
 @property (nonatomic, strong, nullable) NSTimer *refreshTimer;
 - (void)reloadProbeAndRules;
+- (void)refreshSnapshotIfNeededForce:(BOOL)force;
 @end
 
 static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
@@ -244,6 +280,10 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
 
 - (void)dealloc {
     [self stopTimer];
+    if (self.observingProbe) {
+        self.observingProbe = NO;
+        [FLEXingNetworkProbe endObserving];
+    }
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                        (__bridge const void *)(self),
@@ -254,6 +294,11 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     FLEXingApplyUniformAppearance(self);
+    // 只有本页可见时才让 runtime 采集探测记录（viewWillDisappear / dealloc 成对释放）。
+    if (!self.observingProbe) {
+        self.observingProbe = YES;
+        [FLEXingNetworkProbe beginObserving];
+    }
     [self reloadProbeAndRules];
     [self startTimer];
 }
@@ -266,13 +311,18 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [self stopTimer];
+    if (self.observingProbe) {
+        self.observingProbe = NO;
+        [FLEXingNetworkProbe endObserving];
+    }
 }
 
 - (void)startTimer {
     if (self.refreshTimer) return;
     __weak typeof(self) weakSelf = self;
     self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *timer) {
-        [weakSelf reloadProbeAndRules];
+        // 定时器只比对内存快照指纹；读盘由通知 / 下拉刷新 / 本地修改驱动，不再每 1.5 秒同步读盘。
+        [weakSelf refreshSnapshotIfNeededForce:NO];
     }];
 }
 
@@ -297,8 +347,39 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
 - (void)reloadProbeAndRules {
     FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
     [store reloadFromDisk];
-    self.effectiveRules = [store effectiveRulesForBundle:self.bundleID.length > 0 ? self.bundleID : nil] ?: @[];
-    self.entries = [FLEXingNetworkProbe entries] ?: @[];
+    NSArray<FLEXingNetworkRule *> *rules =
+        [store effectiveRulesForBundle:self.bundleID.length > 0 ? self.bundleID : nil] ?: @[];
+    self.effectiveRules = rules;
+    self.matcher = [[FLEXingNetworkMatcher alloc] initWithRules:rules];
+    [self refreshSnapshotIfNeededForce:YES];
+}
+
+- (FLEXingNetworkMatcher *)currentMatcher {
+    if (!self.matcher) {
+        self.matcher = [[FLEXingNetworkMatcher alloc] initWithRules:self.effectiveRules ?: @[]];
+    }
+    return self.matcher;
+}
+
+- (NSString *)snapshotFingerprintForEntries:(NSArray<FLEXingNetworkProbeEntry *> *)entries {
+    NSMutableString *fp = [NSMutableString stringWithFormat:@"%lu|", (unsigned long)entries.count];
+    for (FLEXingNetworkProbeEntry *entry in entries) {
+        [fp appendFormat:@"%@:%lu:%ld|", entry.host, (unsigned long)entry.count, (long)entry.lastSeenAt];
+    }
+    [fp appendFormat:@"#%lu|", (unsigned long)self.effectiveRules.count];
+    for (FLEXingNetworkRule *rule in self.effectiveRules) {
+        [fp appendFormat:@"%@:%d:%ld:%d|", [rule dedupeKey], rule.enabled ? 1 : 0,
+         (long)rule.priority, rule.action];
+    }
+    return [fp copy];
+}
+
+- (void)refreshSnapshotIfNeededForce:(BOOL)force {
+    NSArray<FLEXingNetworkProbeEntry *> *entries = [FLEXingNetworkProbe entries] ?: @[];
+    NSString *fingerprint = [self snapshotFingerprintForEntries:entries];
+    if (!force && [fingerprint isEqualToString:self.snapshotFingerprint]) return;
+    self.snapshotFingerprint = fingerprint;
+    self.entries = entries;
     [self.tableView reloadData];
 }
 
@@ -412,7 +493,7 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
         cell.detailTextLabel.numberOfLines = 3;
         cell.detailTextLabel.font = FLEXingUICaptionFont();
 
-        FLEXingNetworkMatcher *matcher = [[FLEXingNetworkMatcher alloc] initWithRules:self.effectiveRules];
+        FLEXingNetworkMatcher *matcher = [self currentMatcher];
         FLEXingNetworkMatchResult *match = [self matchEntry:entry matcher:matcher];
         NSString *verdict = nil;
         UIColor *verdictColor = FLEXingUISecondaryTextColor();
@@ -563,6 +644,13 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
 - (void)addRuleWithType:(FLEXingNetworkRuleType)type
                  action:(FLEXingNetworkRuleAction)action
                 pattern:(NSString *)pattern {
+    // 这些入口承诺「只作用于当前 App」：bundleID 为空时 appScope 为空串会退化成全局规则，
+    // 可能误伤其它 App，因此直接拒绝并引导到管理端添加全局规则。
+    if (self.bundleID.length == 0) {
+        FLEXingShowNotice(@"无法添加规则",
+                          @"未识别到当前 App 的 Bundle ID，无法创建仅当前 App 生效的规则。请在 FLEXing 管理端的网络规则管理中添加全局规则。");
+        return;
+    }
     NSString *trimmed = [(pattern ?: @"") stringByTrimmingCharactersInSet:
                          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     FLEXingNetworkRule *rule = [FLEXingNetworkRule ruleWithType:type action:action pattern:trimmed];

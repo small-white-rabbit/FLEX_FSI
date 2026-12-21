@@ -200,8 +200,14 @@ static UIImage *FLEXingRoundedIcon(UIImage *image, CGFloat side) {
 
 + (UIImage *)placeholderIconForDisplayName:(nullable NSString *)displayName
                                       side:(CGFloat)side {
-    NSString *initial = displayName.length > 0
-        ? [[displayName substringToIndex:1] uppercaseString] : @"?";
+    // 按组合字符序列取首字：避免 substringToIndex:1 把 emoji / 代理对 / 组合字符从中间截断。
+    NSString *initial = @"?";
+    if (displayName.length > 0) {
+        NSRange composed = [displayName rangeOfComposedCharacterSequenceAtIndex:0];
+        if (composed.location != NSNotFound && composed.length > 0 && NSMaxRange(composed) <= displayName.length) {
+            initial = [[displayName substringWithRange:composed] uppercaseString] ?: @"?";
+        }
+    }
 
     UIGraphicsImageRenderer *renderer =
         [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)];

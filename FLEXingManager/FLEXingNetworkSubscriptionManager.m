@@ -14,6 +14,13 @@
 
 static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
 
+/// User-Agent 里的版本号从 App 的 Info.plist 读取，避免像以前那样硬编码 `FLEXing/2.4` 与真实版本脱节。
+static NSString *FLEXingSubscriptionUserAgent(void) {
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if (![version isKindOfClass:NSString.class] || version.length == 0) version = @"0";
+    return [NSString stringWithFormat:@"FLEXing/%@ SubscriptionUpdater", version];
+}
+
 @interface FLEXingManagerNetworkSubscriptionManager ()
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) NSMutableSet<NSString *> *updatingIDs;
@@ -150,7 +157,7 @@ static const NSUInteger kFLEXingSubscriptionMaxBytes = 8 * 1024 * 1024;
                                                                cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                            timeoutInterval:20.0];
         request.HTTPMethod = @"GET";
-        [request setValue:@"FLEXing/2.4 SubscriptionUpdater" forHTTPHeaderField:@"User-Agent"];
+        [request setValue:FLEXingSubscriptionUserAgent() forHTTPHeaderField:@"User-Agent"];
 
         // 纯异步：不再用信号量在串行队列上阻塞等待（原先 45s 超时后既会卡住其它订阅刷新，
         // 又会让超时后的读取与 completionHandler 的回调写入并发访问同一组 __block 变量）。

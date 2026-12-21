@@ -13,6 +13,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <stdint.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -34,9 +35,18 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface FLEXingNetworkProbe : NSObject
 
-/// 记录一次 DNS 解析（由 getaddrinfo 钩子调用，任意线程安全）。
+/// 探测采集开关：只有网络监控 / 网络规则页可见期间才记录（引用计数，页面 viewWillAppear /
+/// viewWillDisappear 成对调用）。未打开任何探测页时不采集域名与 URL，避免给目标 App 增加
+/// 无谓开销，也避免常驻采集用户网络活动。
++ (void)beginObserving;
++ (void)endObserving;
++ (BOOL)isObserving;
+/// 记录发生变化的版本号（每次新增记录 / 计数变化 / 清空都会自增），供 UI 定时刷新判断是否需要拷贝快照。
++ (uint64_t)activityVersion;
+
+/// 记录一次 DNS 解析（由 getaddrinfo 钩子调用，任意线程安全；未观测时直接返回）。
 + (void)recordHost:(nullable NSString *)host source:(nullable NSString *)source;
-/// 记录一次 HTTP(S) 请求（由 NSURLProtocol 钩子调用，任意线程安全）。
+/// 记录一次 HTTP(S) 请求（由 NSURLProtocol 钩子调用，任意线程安全；未观测时直接返回）。
 + (void)recordURL:(nullable NSURL *)url source:(nullable NSString *)source;
 /// 当前记录快照，按最近观测时间倒序。
 + (NSArray<FLEXingNetworkProbeEntry *> *)entries;

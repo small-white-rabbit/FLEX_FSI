@@ -162,6 +162,7 @@ FLEXingManager_FILES = \
 	FLEXingManager/FLEXingTabBarController.m \
 	FLEXingManager/FLEXingHomeViewController.m \
 	FLEXingManager/FLEXingAppIconLoader.m \
+	FLEXingManager/FLEXingAppLauncher.m \
 	FLEXingManager/FLEXingAppWheelView.m \
 	FLEXingManager/FLEXingPatchListViewController.m \
 	FLEXingManager/FLEXingDataViewController.m \

@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.6-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.7-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -688,6 +688,16 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.7：修复代码审查发现的性能、内存与可维护性问题**
+
+- 网络监控 / 网络规则页（`FLEXingNetworkMonitorController`、`FLEXingNetworkProbeViewController`）：缓存编译后的 `FLEXingNetworkMatcher`，规则或探测记录未变化时跳过重建与整表刷新（存储新增内存版本号 `revision`，探测新增变化版本号 `activityVersion`）；探测页定时器不再每 1.5 秒同步读盘，读盘只由通知 / 下拉刷新 / 本地修改触发，定时器仅比对快照指纹。
+- 探测采集热路径（`FLEXingNetworkProbe`）：增加观测引用计数，只有监控页 / 探测页可见期间才采集域名与 URL，离开页面即停止；同一 URL 重复请求不再重新分配样本数组；监控页 / 探测页空 Bundle ID 时拒绝新增「仅当前 App 生效」规则，避免 `appScope` 为空退化成全局规则误伤其它 App。
+- 规则导入合并（`FLEXingNetworkRuleStore`）：`importPendingRulesFromContainers` 改为全部合并完成后统一落盘一次（失败整体回滚），不再每个容器镜像各写一次磁盘；订阅详情页改为持有订阅快照，不再每次读取属性都读盘；订阅编辑弹窗保存回调改用弱引用。
+- 通知面板（`FLEXingNoticePanel`）：新通知在已有面板 / 关闭动画期间排队依次展示，不再重叠或丢帧；查找 key window 改用 connectedScenes 遍历，移除已废弃的 `UIApplication.keyWindow`。
+- 启动期备用跳过观察器（`FLEXingRuleInstaller`）：75 个 `dispatch_after` 改为 2 个主线程 `NSTimer`，逻辑与追踪输出保持不变。
+- 管理端性能与稳定性：首页图标改为占位图先显示、后台加载真实图标后局部更新 cell；占位图首字按组合字符序列截取，避免截断 emoji / 代理对；`dlopen` 句柄改为 `dispatch_once` 缓存；导出 gzip 压缩 / 解压改为分块喂输入并限制解压扩容步长不超过 128MB 上限；分享收件箱删除前做路径规范化并校验父目录，清空收件箱只广播一次通知。
+- 可维护性：`openApplicationWithBundleID:` 从设置页与测试台两处抽取为共享的 `FLEXingAppLauncher`；删除未使用的公开 API（`compactDictionary`、`detailSummary`、`rulesForSubscriptionID:`、`isRuleEnabled:forBundle:`、`enabledLocalRuleCount`、头文件中暴露的 `storePathCandidates`），`displayRulesForBundle:` 改为 `effectiveRulesForBundle:` 的别名，导出包去掉重复的 `localRules` 字段；监控页状态头只在文本变化时重建；订阅请求 User-Agent 改为读取 App 版本号。
 
 **3.6.6：修复代码审查发现的高优先级并发 / 状态一致性问题**
 

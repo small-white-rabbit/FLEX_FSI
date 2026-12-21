@@ -72,11 +72,7 @@ FOUNDATION_EXPORT NSString *FLEXingNetworkRuleActionIdentifier(FLEXingNetworkRul
 - (nullable NSString *)validationError;
 
 - (NSDictionary *)toDictionary;
-- (NSDictionary *)compactDictionary;
 + (nullable instancetype)fromDictionary:(NSDictionary *)dict;
-
-/// 列表副标题：类型 · 动作 · 优先级 · 作用域
-- (NSString *)detailSummary;
 
 @end
 
