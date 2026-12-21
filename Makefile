@@ -170,6 +170,7 @@ FLEXingManager_FILES = \
 	FLEXingManager/FLEXingSubscriptionViewController.m \
 	FLEXingManager/FLEXingNetworkRuleListViewController.m \
 	FLEXingManager/FLEXingNetworkRuleEditorViewController.m \
+	FLEXingManager/FLEXingAppNetworkRulesViewController.m \
 	FLEXingManager/FLEXingNetworkMatchTestViewController.m \
 	Shared/FLEXingNetworkRuleModel.m \
 	Shared/FLEXingNetworkRuleStore.m \

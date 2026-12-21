@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.3.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.4.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -687,6 +687,13 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.4.0：网络规则按 App 独立开关 + 测试台网络规则页 + 智能识别中心网络监控**
+
+- 存储模型（`FLEXingNetworkRuleStore`）新增「仅此 App 启停」覆盖表 `appOverrides`（`bundleID → dedupeKey → BOOL`），随网络规则文件一起持久化；注入侧容器镜像会带上覆盖表，管理端 `importPendingRulesFromContainers` 一并合并。`effectiveRulesForBundle:` / `displayRulesForBundle:` 返回的副本 `enabled` 已按该 App 解析（覆盖优先于规则自身 `enabled`），DNS / URL / WebView 引擎无需改动即可生效。新增 `setRuleEnabled:forRule:bundleID:error:`：规则本身只属于该 App 时直接改自身开关；全局规则（全部 App）与订阅规则则只写该 App 的独立覆盖，不影响其它 App。
+- 管理端「测试台」：App 滚轮下方新增「方法规则 / 网络规则」分段控件。切到「网络规则」后，下方列表（`FLEXingAppNetworkRulesViewController`）展示对当前选中 App 生效的全部网络规则（本地规则 + 已启用订阅，含全局规则与该 App 专属规则），每条可独立开关、点行编辑（订阅规则只读）、本地规则左滑删除；滚轮仍可左右滑动切换 App。概况行新增「网络 启用/总数」。作用域为具体 App 的网络规则，其 App 也会自动进入滚轮。
+- 注入侧 FLEX 面板「FlexPatch — 网络规则」：当前生效规则的开关改为按 App 独立启停（含订阅规则），全局规则 / 订阅规则切换只影响当前 App；规则详情标注「仅当前 App」或「全局规则 · 开关仅影响当前 App」。
+- FLEX「智能识别中心」新增「网络活动」分区：实时监控当前 App 的网络侧（DNS 解析 + NSURLSession / NSURLConnection 请求，1.5 秒自动刷新，只存内存），显示探测到的域名、命中状态（已拦截 / 允许 / 未命中）与 URL 样本；点域名可一键添加拦截域名 / 后缀 / 白名单 / URL 正则（默认仅当前 App 生效），点首行进入完整网络规则页查看全部活动并逐条开关。
 
 **3.2.0：FLEX 侧网络探测与双向通信**
 

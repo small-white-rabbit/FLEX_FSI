@@ -350,7 +350,7 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     if (section == 1) {
         return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求都会被记录；点一条记录可快速添加拦截 / 允许规则。WKWebView 内部子资源可能不经过本进程，因此不一定出现在这里。";
     }
-    return @"这里只列出对当前 App 生效的规则（本地规则 + 已启用订阅）。本地规则可启停、删除；订阅规则随订阅更新整体替换。";
+    return @"这里只列出对当前 App 生效的规则（本地规则 + 已启用订阅）。每条都能独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。本地规则可删除；订阅规则随订阅更新整体替换。";
 }
 
 - (UITableViewCell *)placeholderCellWithTitle:(NSString *)title detail:(NSString *)detail {
@@ -463,10 +463,13 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     NSString *sourceText = isSubscription
         ? [NSString stringWithFormat:@"订阅「%@」", rule.subscriptionName ?: rule.subscriptionID ?: @"未知"]
         : @"本地规则";
-    NSMutableString *detail = [NSMutableString stringWithFormat:@"%@ · %@ · 优先级 %ld · %@",
+    BOOL scopedToApp = rule.appScope.length > 0 && self.bundleID.length > 0 &&
+        [rule.appScope isEqualToString:self.bundleID];
+    NSString *scopeText = scopedToApp ? @"仅当前 App" : @"全局规则 · 开关仅影响当前 App";
+    NSMutableString *detail = [NSMutableString stringWithFormat:@"%@ · %@ · 优先级 %ld · %@ · %@",
                                FLEXingNetworkRuleActionDisplayName(rule.action),
                                FLEXingNetworkRuleTypeDisplayName(rule.type),
-                               (long)rule.priority, sourceText];
+                               (long)rule.priority, sourceText, scopeText];
     if (!rule.enabled) [detail appendString:@" · 已停用"];
     if (rule.note.length > 0) [detail appendFormat:@"\n%@", rule.note];
     cell.detailTextLabel.text = detail;
@@ -479,8 +482,7 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     [toggle removeTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
     toggle.tag = indexPath.row;
     toggle.on = rule.enabled;
-    // 订阅规则由管理端订阅源统一维护，注入侧只读展示；启停请到管理端订阅管理操作。
-    toggle.enabled = !isSubscription;
+    toggle.enabled = YES;
     [toggle addTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
     cell.accessoryView = toggle;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -492,19 +494,13 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
 - (void)ruleSwitchChanged:(UISwitch *)sender {
     if (sender.tag < 0 || sender.tag >= (NSInteger)self.effectiveRules.count) return;
     FLEXingNetworkRule *rule = self.effectiveRules[(NSUInteger)sender.tag];
-    NSString *subscriptionID = (rule.subscriptionID.length > 0 && ![rule.source isEqualToString:@"local"])
-        ? rule.subscriptionID : nil;
-    if (subscriptionID.length > 0) {
-        sender.on = rule.enabled;
-        FLEXingShowNotice(@"订阅规则请在管理端修改",
-                          @"订阅规则随订阅更新整体替换，请到 FLEXing 管理端「导入导出 → 订阅管理」里操作。");
-        return;
-    }
     NSError *error = nil;
+    // 按当前 App 独立启停：全局规则 / 订阅规则只写「仅当前 App」覆盖，不影响其它 App；
+    // 规则本来就只属于当前 App 时直接改规则自身开关。
     BOOL ok = [[FLEXingNetworkRuleStore sharedStore] setRuleEnabled:sender.isOn
-                                                               uuid:rule.ruleUUID
-                                                     subscriptionID:subscriptionID
-                                                              error:&error];
+                                                              forRule:rule
+                                                             bundleID:self.bundleID
+                                                                error:&error];
     if (!ok) {
         sender.on = !sender.isOn;
         FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");

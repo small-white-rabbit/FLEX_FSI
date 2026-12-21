@@ -8,7 +8,10 @@
 #import "FLEXingAppsViewController.h"
 #import "FLEXingAppWheelView.h"
 #import "FLEXingAppIconLoader.h"
+#import "FLEXingAppNetworkRulesViewController.h"
 #import "FLEXingRuleExporter.h"
+#import "../Shared/FLEXingNetworkRuleStore.h"
+#import "../Shared/FLEXingNetworkRuleModel.h"
 #import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingPathSearch.h"
 #import "../Shared/FLEXingUIStyle.h"
@@ -280,6 +283,13 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 /// 顶部 App 滚轮、滚轮数据、当前选中的 App。
 @property (nonatomic, strong) FLEXingAppWheelView *appWheel;
 @property (nonatomic, copy) NSArray<FLEXingAppWheelItem *> *wheelItems;
+/// 滚轮下方的「方法规则 / 网络规则」分段控件（0=方法规则，1=网络规则）。
+@property (nonatomic, strong) UISegmentedControl *modeControl;
+@property (nonatomic, assign) NSInteger displayMode;
+/// 网络规则模式下的子控制器（覆盖在方法列表区域上方，滚轮与分段控件仍可见）。
+@property (nonatomic, strong, nullable) FLEXingAppNetworkRulesViewController *networkRulesVC;
+/// 进入网络规则模式前保存的导航栏右侧按钮，切回方法规则时恢复。
+@property (nonatomic, copy, nullable) NSArray<UIBarButtonItem *> *normalRightItems;
 @property (nonatomic, copy) NSString *selectedBundleID;
 /// 本次运行期间出现过规则的 App：规则被全部删空后仍保留在滚轮里，
 /// 等管理 App 下次冷启动时自然消失（用户要求不要立刻从测试台消失）。
@@ -342,6 +352,11 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 @property (nonatomic, assign) NSTimeInterval lastContainerImportTime;
 - (void)setupHeaderView;
 - (void)toggleSortDescending;
+- (void)modeControlChanged:(UISegmentedControl *)sender;
+- (void)applyDisplayMode;
+- (void)layoutNetworkOverlay;
+- (void)syncNetworkRulesChild;
+- (void)networkRulesDidChange:(NSNotification *)notification;
 - (NSInteger)flexStateIndexForBundleID:(NSString *)bundleID;
 - (BOOL)saveFlexState:(NSInteger)state forBundleID:(NSString *)bundleID;
 - (void)rebuildWheel;
@@ -495,6 +510,7 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
                                                       target:self action:@selector(addTapped)],
         self.selectBarButton,
     ];
+    self.normalRightItems = self.navigationItem.rightBarButtonItems;
 
     self.refreshControl = [[UIRefreshControl alloc] init];
     [self.refreshControl addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
@@ -511,6 +527,12 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(rulesDidSync:)
                                                  name:FLEXingManagerRulesDidSyncNotification
+                                               object:nil];
+
+    // 网络规则（含 FLEX 侧探测添加 / 管理端启停 / 仅此 App 开关）变化时同步刷新滚轮与网络规则页。
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(networkRulesDidChange:)
+                                                 name:FLEXingNetworkRuleStoreDidChangeNotification
                                                object:nil];
 
     // 从别的 App 切回管理 App 时补一次：目标 App 内的规则变动不一定在后台投递
@@ -895,6 +917,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     };
     [container addSubview:self.appWheel];
 
+    // 滚轮下方：方法规则 / 网络规则 切换。放在 header 内而不是导航栏，避免遮挡与层级冲突。
+    self.modeControl = [[UISegmentedControl alloc] initWithItems:@[@"方法规则", @"网络规则"]];
+    self.modeControl.translatesAutoresizingMaskIntoConstraints = NO;
+    self.modeControl.selectedSegmentIndex = self.displayMode;
+    [self.modeControl addTarget:self action:@selector(modeControlChanged:) forControlEvents:UIControlEventValueChanged];
+    [container addSubview:self.modeControl];
+
     [NSLayoutConstraint activateConstraints:@[
         [self.summaryLabel.topAnchor constraintEqualToAnchor:container.topAnchor constant:6],
         [self.summaryLabel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:16],
@@ -904,10 +933,96 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [self.appWheel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
         [self.appWheel.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
         [self.appWheel.heightAnchor constraintEqualToConstant:100],
-        [self.appWheel.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-8],
+
+        [self.modeControl.topAnchor constraintEqualToAnchor:self.appWheel.bottomAnchor constant:6],
+        [self.modeControl.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:16],
+        [self.modeControl.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-16],
+        [self.modeControl.heightAnchor constraintEqualToConstant:32],
+        [self.modeControl.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-8],
     ]];
 
     self.tableView.tableHeaderView = container;
+}
+
+/// 滚轮下方分段控件：0 = 方法规则（原有列表），1 = 网络规则（当前 App 生效的网络规则子页）。
+- (void)modeControlChanged:(UISegmentedControl *)sender {
+    self.displayMode = sender.selectedSegmentIndex == 1 ? 1 : 0;
+    [self applyDisplayMode];
+}
+
+- (void)applyDisplayMode {
+    BOOL network = (self.displayMode == 1);
+    if (network) {
+        // 先把方法列表滚回顶部，保证滚轮 + 分段控件与网络规则覆盖层位置一致。
+        if (self.isEditing) [self exitSelectMode];
+        if (self.searchController.active) self.searchController.active = NO;
+        CGFloat top = -self.tableView.adjustedContentInset.top;
+        [self.tableView setContentOffset:CGPointMake(0, top) animated:NO];
+        [self.tableView layoutIfNeeded];
+        if (!self.networkRulesVC) {
+            self.networkRulesVC = [[FLEXingAppNetworkRulesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+            __weak typeof(self) weakSelf = self;
+            self.networkRulesVC.onCountsChanged = ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf) [strongSelf updateSummary];
+            };
+            [self addChildViewController:self.networkRulesVC];
+            [self.networkRulesVC didMoveToParentViewController:self];
+        }
+        self.networkRulesVC.bundleID = self.selectedBundleID;
+        self.networkRulesVC.appName = self.selectedBundleID.length > 0
+            ? [self displayNameForBundle:self.selectedBundleID] : nil;
+        // 网络规则模式隐藏方法规则的搜索与导航按钮，避免误操作。
+        if (self.navigationItem.searchController) self.navigationItem.searchController = nil;
+        self.navigationItem.rightBarButtonItems = @[];
+        if (self.networkRulesVC.view.superview != self.view) {
+            [self.view addSubview:self.networkRulesVC.view];
+        }
+        [self layoutNetworkOverlay];
+        [self.networkRulesVC reloadFromStore];
+    } else {
+        [self.networkRulesVC.view removeFromSuperview];
+        if (!self.navigationItem.searchController) self.navigationItem.searchController = self.searchController;
+        if (self.normalRightItems.count > 0) self.navigationItem.rightBarButtonItems = self.normalRightItems;
+        [self.tableView reloadData];
+    }
+    [self updateSummary];
+}
+
+/// 网络规则覆盖层：从 header（滚轮 + 分段控件）底部铺到屏幕底部，滚轮仍可滑动切换 App。
+- (void)layoutNetworkOverlay {
+    if (!self.networkRulesVC || self.networkRulesVC.view.superview != self.view) return;
+    CGRect bounds = self.view.bounds;
+    CGFloat top = self.view.safeAreaInsets.top;
+    UIView *header = self.tableView.tableHeaderView;
+    if (header) {
+        CGRect headerRect = [header convertRect:header.bounds toView:self.view];
+        top = CGRectGetMaxY(headerRect);
+    }
+    top = MAX(0, MIN(top, CGRectGetHeight(bounds)));
+    self.networkRulesVC.view.frame = CGRectMake(0, top, CGRectGetWidth(bounds), CGRectGetHeight(bounds) - top);
+}
+
+/// 选中 App 变化后同步网络规则子页。
+- (void)syncNetworkRulesChild {
+    if (!self.networkRulesVC) return;
+    self.networkRulesVC.bundleID = self.selectedBundleID;
+    self.networkRulesVC.appName = self.selectedBundleID.length > 0
+        ? [self displayNameForBundle:self.selectedBundleID] : nil;
+    if (self.networkRulesVC.view.superview == self.view) {
+        [self layoutNetworkOverlay];
+        [self.networkRulesVC reloadFromStore];
+    }
+}
+
+- (void)networkRulesDidChange:(NSNotification *)notification {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self networkRulesDidChange:nil]; });
+        return;
+    }
+    [self rebuildWheel];
+    [self rebuildSections];
+    if (self.displayMode == 1) [self syncNetworkRulesChild];
 }
 
 /// 分组头「…」菜单的「倒序」项：切换后立即重排规则行并自动记忆。
@@ -1113,6 +1228,17 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             [ruleOrder addObject:bundleID];
         }
     }
+    // 作用域为具体 App 的网络规则，其 App 也进入滚轮（否则只有网络规则的 App 无法在此切换查看）。
+    FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
+    for (FLEXingNetworkRule *rule in [networkStore allDisplayRules] ?: @[]) {
+        NSString *scope = [(rule.appScope ?: @"") stringByTrimmingCharactersInSet:
+                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (scope.length == 0 || [scope isEqualToString:@"*"] || [scope isEqualToString:@"all"]) continue;
+        if (![ruleBundles containsObject:scope]) {
+            [ruleBundles addObject:scope];
+            [ruleOrder addObject:scope];
+        }
+    }
 
     NSMutableSet<NSString *> *candidates = [NSMutableSet setWithSet:ruleBundles];
     [candidates addObjectsFromArray:self.sessionRetainedBundleIDs.allObjects];
@@ -1213,6 +1339,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 从规则详情返回：尽量只刷新可见行；确实要重建时也保持滚动位置。
     [self reloadRulesFromStorePreservingScroll:YES];
     [self scheduleContainerImportIfNeeded];
+    if (self.displayMode == 1) [self syncNetworkRulesChild];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1235,6 +1362,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         self.tableView.tableHeaderView = header; // 触发 tableView 更新布局
         self.tableView.contentOffset = offset;
     }
+    [self layoutNetworkOverlay];
 }
 
 - (void)pullToRefresh {
@@ -1643,6 +1771,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     self.lastBuiltSelectedBundleID = self.selectedBundleID;
     self.lastBuiltQuery = self.query;
     [self updateSummary];
+    [self syncNetworkRulesChild];
 }
 
 - (NSUInteger)enabledCountInRules:(NSArray<FLEXingRule *> *)rules {
@@ -1676,8 +1805,16 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         ruleCount += 1;
         if (rule.enabled) effective += 1;
     }
+    NSArray<FLEXingNetworkRule *> *networkRules = [[FLEXingNetworkRuleStore sharedStore] displayRulesForBundle:bundleID];
+    NSUInteger networkEnabled = 0;
+    for (FLEXingNetworkRule *rule in networkRules) {
+        if (rule.enabled) networkEnabled += 1;
+    }
     NSArray *visibleRules = self.sections.firstObject[FLEXingRulesKey] ?: @[];
     NSString *secondLine = @"  左右滑动切换 App · 在目标 App 下次启动时生效";
+    if (self.displayMode == 1) {
+        secondLine = @"  下方为当前 App 的网络规则 · 可逐条独立开关（全局规则仅影响此 App）";
+    }
     if ([self hasActiveFilter]) {
         if (self.appSearchHits.count > 0) {
             secondLine = [NSString stringWithFormat:
@@ -1709,10 +1846,12 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         secondLine = @"  已自动切到本 App · 它的规则刚刚变动过";
     }
     self.summaryLabel.text = [NSString stringWithFormat:
-                              @"  %@ · 规则 %lu · 生效 %lu\n%@",
+                              @"  %@ · 规则 %lu · 生效 %lu · 网络 %lu/%lu\n%@",
                               [self displayNameForBundle:bundleID],
                               (unsigned long)ruleCount,
-                              (unsigned long)effective, secondLine];
+                              (unsigned long)effective,
+                              (unsigned long)networkEnabled,
+                              (unsigned long)networkRules.count, secondLine];
 }
 
 /// 搜索词开启时，空列表提示应指向「筛选」而不是「没有规则」。

@@ -73,7 +73,23 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 - (NSArray<FLEXingNetworkRule *> *)allDisplayRules;
 - (NSArray<FLEXingNetworkRule *> *)rulesForSubscriptionID:(NSString *)subscriptionID;
 /// 实际生效规则：本地规则 + 已启用订阅的规则。本地同去重键永远覆盖订阅（即使本地已停用）。
+/// 返回副本的 enabled 已解析为该 App 的实际生效状态（含「仅此 App 启停」覆盖）。
 - (NSArray<FLEXingNetworkRule *> *)effectiveRulesForBundle:(nullable NSString *)bundleID;
+/// 测试台 / App 详情展示用：对该 App 适用的全部规则（本地规则 + 已启用订阅的规则，含停用项）。
+/// 返回副本的 enabled 已解析为该 App 的实际生效状态。
+- (NSArray<FLEXingNetworkRule *> *)displayRulesForBundle:(nullable NSString *)bundleID;
+/// 某条规则对指定 App 当前是否生效（全局规则的「仅此 App 启停」覆盖优先于规则自身 enabled）。
+- (BOOL)isRuleEnabled:(FLEXingNetworkRule *)rule forBundle:(nullable NSString *)bundleID;
+/// 按 App 启停网络规则：
+///   · 规则本身只作用于该 App（appScope == bundleID）或 bundleID 为空 → 直接改规则自身 enabled；
+///   · 全局规则（appScope 为空 / *）→ 记录该 App 的独立覆盖，不影响其它 App；
+/// 持久化并广播通知。调用方需自行让注入进程热重载（Darwin 通知会触发）。
+- (BOOL)setRuleEnabled:(BOOL)enabled
+               forRule:(FLEXingNetworkRule *)rule
+              bundleID:(nullable NSString *)bundleID
+                 error:(NSError *__autoreleasing _Nullable *)error;
+/// 合并来自注入侧容器镜像的「仅此 App 启停」覆盖表（bundleID → dedupeKey → BOOL）。
+- (BOOL)mergeAppOverridesFromJSONObject:(nullable id)json;
 - (NSUInteger)enabledLocalRuleCount;
 - (NSUInteger)totalRuleCount;
 
