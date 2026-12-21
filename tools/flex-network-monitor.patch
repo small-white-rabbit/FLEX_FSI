@@ -1,0 +1,99 @@
+--- a/Classes/Toolbar/FLEXExplorerToolbar.h
++++ b/Classes/Toolbar/FLEXExplorerToolbar.h
+@@ -30,6 +30,10 @@
+ /// Sits right after the hierarchy item; provided by the FlexPatch injection layer.
+ @property (nonatomic, readonly) FLEXExplorerToolbarItem *globalAdsItem;
+ 
++/// Toolbar item for the network monitor (FlexPatch).
++/// Sits right after the global ads item; provided by the FlexPatch injection layer.
++@property (nonatomic, readonly) FLEXExplorerToolbarItem *globalNetItem;
++
+ /// Toolbar item for moving views.
+ /// Its \c sibling is the \c lastTabItem
+ @property (nonatomic, readonly) FLEXExplorerToolbarItem *moveItem;
+--- a/Classes/Toolbar/FLEXExplorerToolbar.m
++++ b/Classes/Toolbar/FLEXExplorerToolbar.m
+@@ -23,6 +23,7 @@
+ @property (nonatomic, readwrite) FLEXExplorerToolbarItem *globalsItem;
+ @property (nonatomic, readwrite) FLEXExplorerToolbarItem *hierarchyItem;
+ @property (nonatomic, readwrite) FLEXExplorerToolbarItem *globalAdsItem;
++@property (nonatomic, readwrite) FLEXExplorerToolbarItem *globalNetItem;
+ @property (nonatomic, readwrite) FLEXExplorerToolbarItem *selectItem;
+ @property (nonatomic, readwrite) FLEXExplorerToolbarItem *recentItem;
+ @property (nonatomic, readwrite) FLEXExplorerToolbarItem *moveItem;
+@@ -75,6 +76,7 @@
+             self.globalsItem   = [FLEXExplorerToolbarItem itemWithTitle:@"menu" image:[UIImage systemImageNamed:@"wrench.fill" withConfiguration:config]];
+             self.hierarchyItem = [FLEXExplorerToolbarItem itemWithTitle:@"views" image:[UIImage systemImageNamed:@"square.3.layers.3d.top.filled" withConfiguration:config]];
+             self.globalAdsItem = [FLEXExplorerToolbarItem itemWithTitle:@"ads" image:[UIImage systemImageNamed:@"shield.lefthalf.filled" withConfiguration:config]];
++            self.globalNetItem = [FLEXExplorerToolbarItem itemWithTitle:@"net" image:[UIImage systemImageNamed:@"network" withConfiguration:config]];
+             self.selectItem    = [FLEXExplorerToolbarItem itemWithTitle:@"select" image:[UIImage systemImageNamed:@"rectangle.and.hand.point.up.left.filled" withConfiguration:config]];
+             self.recentItem    = [FLEXExplorerToolbarItem itemWithTitle:@"recent" image:[UIImage systemImageNamed:@"clock.fill" withConfiguration:config]];
+             self.moveItem      = [FLEXExplorerToolbarItem itemWithTitle:@"move" image:[UIImage systemImageNamed:@"arrow.up.and.down.and.arrow.left.and.right" withConfiguration:config] sibling:self.recentItem];
+@@ -86,6 +88,10 @@
+             UIImage *globalAdsIcon = [UIImage systemImageNamed:@"shield.lefthalf.filled"];
+             self.globalAdsItem = [FLEXExplorerToolbarItem itemWithTitle:@"ads"
+                                                                   image:globalAdsIcon ?: FLEXResources.globalsIcon];
++            // FlexPatch 网络监控：ads 之后新增入口，图标优先用 SF Symbol。
++            UIImage *globalNetIcon = [UIImage systemImageNamed:@"network"];
++            self.globalNetItem = [FLEXExplorerToolbarItem itemWithTitle:@"net"
++                                                                  image:globalNetIcon ?: FLEXResources.globalsIcon];
+             self.selectItem    = [FLEXExplorerToolbarItem itemWithTitle:@"select" image:FLEXResources.selectIcon];
+             self.recentItem    = [FLEXExplorerToolbarItem itemWithTitle:@"recent" image:FLEXResources.recentIcon];
+             self.moveItem      = [FLEXExplorerToolbarItem itemWithTitle:@"move" image:FLEXResources.moveIcon sibling:self.recentItem];
+@@ -127,7 +133,7 @@
+         [self.selectedViewDescriptionSafeAreaContainer addSubview:self.selectedViewDescriptionLabel];
+         
+         // toolbarItems
+-        self.toolbarItems = @[_globalsItem, _hierarchyItem, _globalAdsItem, _selectItem, _moveItem, _closeItem];
++        self.toolbarItems = @[_globalsItem, _hierarchyItem, _globalAdsItem, _globalNetItem, _selectItem, _moveItem, _closeItem];
+     }
+ 
+     return self;
+@@ -245,9 +251,9 @@
+         [item.currentItem removeFromSuperview];
+     }
+     
+-    // Trim to 6 items if necessary (menu / views / ads / select / move / close)
+-    if (toolbarItems.count > 6) {
+-        toolbarItems = [toolbarItems subarrayWithRange:NSMakeRange(0, 6)];
++    // Trim to 7 items if necessary (menu / views / ads / net / select / move / close)
++    if (toolbarItems.count > 7) {
++        toolbarItems = [toolbarItems subarrayWithRange:NSMakeRange(0, 7)];
+     }
+ 
+     for (FLEXExplorerToolbarItem *item in toolbarItems) {
+--- a/Classes/ExplorerInterface/FLEXExplorerViewController.m
++++ b/Classes/ExplorerInterface/FLEXExplorerViewController.m
+@@ -423,6 +423,7 @@
+         NSStringFromSelector(@selector(selectButtonTapped:)):        toolbar.selectItem,
+         NSStringFromSelector(@selector(hierarchyButtonTapped:)):     toolbar.hierarchyItem,
+         NSStringFromSelector(@selector(globalAdsButtonTapped:)):     toolbar.globalAdsItem,
++        NSStringFromSelector(@selector(globalNetButtonTapped:)):     toolbar.globalNetItem,
+         NSStringFromSelector(@selector(recentButtonTapped:)):        toolbar.recentItem,
+         NSStringFromSelector(@selector(moveButtonTapped:)):          toolbar.moveItem,
+         NSStringFromSelector(@selector(globalsButtonTapped:)):       toolbar.globalsItem,
+@@ -457,6 +458,24 @@
+                          message:@"未检测到 FlexPatch 注入模块，请确认已启用 FLEXing 后重试。"
+                   preferredStyle:UIAlertControllerStyleAlert];
+     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
++    [self presentViewController:alert animated:YES completion:nil];
++}
++
++/// FlexPatch 网络监控：运行时桥接注入侧的网络监控页。
++- (void)globalNetButtonTapped:(FLEXExplorerToolbarItem *)sender {
++    Class bridgeClass = NSClassFromString(@"FLEXingRuleBridge");
++    SEL bridgeSelector = NSSelectorFromString(@"presentNetworkMonitorFromHost:");
++    if (bridgeClass && [bridgeClass respondsToSelector:bridgeSelector]) {
++        ((void (*)(id, SEL, UIViewController *))
++            [bridgeClass methodForSelector:bridgeSelector])(bridgeClass, bridgeSelector, self);
++        return;
++    }
++
++    UIAlertController *alert = [UIAlertController
++        alertControllerWithTitle:@"网络监控"
++                         message:@"未检测到 FlexPatch 注入模块，请确认已启用 FLEXing 后重试。"
++                  preferredStyle:UIAlertControllerStyleAlert];
++    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+     [self presentViewController:alert animated:YES completion:nil];
+ }
+ 

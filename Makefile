@@ -50,6 +50,13 @@ ifneq ($(wildcard $(FLEX_GLOBAL_AD_PATCH)),)
 $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_GLOBAL_AD_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_GLOBAL_AD_PATCH) >/dev/null 2>&1 || true)
 endif
 
+# 网络监控入口：在 FLEX 底部工具栏 ads 后插入「net」按钮（第七个 item，
+# 重新均分宽度），点击后桥接注入侧的 FLEXingNetworkMonitorController。
+FLEX_NETWORK_MONITOR_PATCH := $(CURDIR)/tools/flex-network-monitor.patch
+ifneq ($(wildcard $(FLEX_NETWORK_MONITOR_PATCH)),)
+$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_NETWORK_MONITOR_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_NETWORK_MONITOR_PATCH) >/dev/null 2>&1 || true)
+endif
+
 # 多级页面手势：左缘右滑返回（对象浏览器原本的左右滑切类层级会抢走边缘手势）
 # + 导航栏下滑直接关闭 FLEX 弹窗（sheet 有中/大两档时系统下滑只会先收窄）。
 FLEX_SWIPE_BACK_PATCH := $(CURDIR)/tools/flex-swipe-back.patch
@@ -126,6 +133,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Patches/FLEXingNetworkAdBlocker.m \
 	Patches/FLEXingNetworkFilterRuntime.m \
 	Patches/FLEXingNetworkProbe.m \
+	Patches/FLEXingNetworkMonitorController.m \
 	Shared/FLEXingNetworkRuleModel.m \
 	Shared/FLEXingNetworkRuleStore.m \
 	Patches/FLEXingAdConfigRewriter.m \

@@ -60,6 +60,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// 由 FLEX 底部工具栏的「ads」入口调用（libFLEX 与注入侧分属两个 dylib，运行时桥接）。
 + (void)presentGlobalAdScoutFromHost:(UIViewController *)host;
 
+/// 网络监控：实时展示当前 App 的 DNS / URL 探测记录与命中状态，支持一键添加拦截 / 允许规则。
+/// 由 FLEX 底部工具栏的「net」入口调用。
++ (void)presentNetworkMonitorFromHost:(UIViewController *)host;
+
 @end
 
 NS_ASSUME_NONNULL_END

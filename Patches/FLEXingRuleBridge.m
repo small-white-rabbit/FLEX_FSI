@@ -24,6 +24,7 @@
 #import "FLEXingAdDiagnostics.h"
 #import "FLEXingRuleAudit.h"
 #import "FLEXingNetworkProbe.h"
+#import "FLEXingNetworkMonitorController.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -2652,6 +2653,27 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
     // 直接引用同 dylib 内已声明的类方法；NSClassFromString 仅用于给出友好提示。
     UIViewController *scout = [FLEXingGlobalAdScoutController scoutController];
     UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:scout];
+    nav.modalPresentationStyle = UIModalPresentationFormSheet;
+    [host presentViewController:nav animated:YES completion:nil];
+}
+
+// ─── 网络监控入口（FLEX 底部工具栏「net」）────────────────────────────────────
+
++ (void)presentNetworkMonitorFromHost:(UIViewController *)host {
+    if (!host) return;
+    Class monitorClass = NSClassFromString(@"FLEXingNetworkMonitorController");
+    if (!monitorClass) {
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:@"网络监控"
+                             message:@"当前版本未包含网络监控模块，请更新 FLEXing 后重试。"
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [host presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    FLEXingNetworkMonitorController *monitor =
+        [[FLEXingNetworkMonitorController alloc] initForCurrentBundle];
+    UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:monitor];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
     [host presentViewController:nav animated:YES completion:nil];
 }

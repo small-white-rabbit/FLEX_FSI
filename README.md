@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.5.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -33,7 +33,7 @@ Reverse engineers and app developers who need to inspect UI they own or are auth
 
 | Area | What you get |
 | --- | --- |
-| FLEX integration | Three-finger long press (~0.5 s) to open, optional auto-show, four `FlexPatch` entries in FLEX Globals plus an `ads` button in the FLEX toolbar. Panel text, tint and bar appearance are normalised so the host app's `UIAppearance` cannot make the panel unreadable. |
+| FLEX integration | Three-finger long press (~0.5 s) to open, optional auto-show, four `FlexPatch` entries in FLEX Globals plus `ads` and `net` buttons in the FLEX toolbar. Panel text, tint and bar appearance are normalised so the host app's `UIAppearance` cannot make the panel unreadable. |
 | Rule engine | **21 actions across 3 layers** — method (skip / return value / set argument / call-orig-then-override), view (hide / alpha / disable interaction / remove / countdown to zero / activate skip control / collapse `contentView`), data (ad-array filtering / subview sweep / persistent hidden / WKWebView CSS hiding). Legacy layout actions are kept for compatibility only. |
 | Conditions | Any rule can be gated on up to **8 conditions** (all-of / any-of): key paths on `self`, or the Nth argument itself or its properties, with equals / contains / prefix / suffix / greater / less / truthy / falsy / empty / non-empty / is-kind-of. |
 | Global ad scout | One pass over every window, **14 weighted dimensions**, thresholds 30 / 60 / 80, optional 45-second deep observation window, one-tap clean-up persisted as per-app rules. |
@@ -93,7 +93,7 @@ make clean package FINALPACKAGE=1                                           # ro
 make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64  # roothide
 ```
 
-The Makefile applies three text patches to the vendored FLEX submodule (batch selection, snapshot nil guard, `ads` toolbar entry) and regenerates `FLEXing.plist` before packaging. If you change either, read the maintenance rules in [从源码构建](#从源码构建) first.
+The Makefile applies four text patches to the vendored FLEX submodule (batch selection, snapshot nil guard, `ads` and `net` toolbar entries) and regenerates `FLEXing.plist` before packaging. If you change either, read the maintenance rules in [从源码构建](#从源码构建) first.
 
 ### Repository
 
@@ -119,7 +119,7 @@ FlexPatch 是面向 iOS 15 及以上越狱设备的插件：**按 App 授权注�
 
 | 分区 | 内容 |
 | --- | --- |
-| FLEX 集成 | 三指长按约 0.5 秒呼出，可配置进入即开；Globals 并列四个 `FlexPatch` 入口，工具栏新增 `ads`。面板字体、tint、导航栏外观统一写死，宿主 App 的 `UIAppearance` 改不动它。 |
+| FLEX 集成 | 三指长按约 0.5 秒呼出，可配置进入即开；Globals 并列四个 `FlexPatch` 入口，工具栏新增 `ads`（全局广告探索）与 `net`（网络监控）。面板字体、tint、导航栏外观统一写死，宿主 App 的 `UIAppearance` 改不动它。 |
 | 规则引擎 | **三层 21 个动作**：方法层（跳过 / 覆盖返回值 / 改参数 / 先调原实现再覆盖）、视图层（隐藏 / 透明 / 禁交互 / 移出视图树 / 倒计时归零 / 触发跳过控件 / 坍陷 `contentView`）、数据层（广告数组过滤 / 子视图清扫 / 持久隐藏 / 网页 CSS 隐藏）。旧布局动作仅兼容保留。 |
 | 命中条件 | 单条规则最多 **8 条条件**（全部满足 / 任一满足），可看 `self` 的键路径，也可看第 N 个参数本身或它的属性：等于 / 包含 / 开头 / 结尾 / 大于 / 小于 / 为真 / 为假 / 为空 / 非空 / 类型是。 |
 | 全局广告探索 | 一次扫描全部窗口，**14 维组权重评分**，分档 30 / 60 / 80，可选 45 秒深度观察窗，一键清扫并落盘为按 App 隔离的持久规则。 |
@@ -200,7 +200,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 - 内置 FLEX4（基于 [FLEXTool/FLEX](https://github.com/FLEXTool/FLEX)），按 App 决定是否加载，支持窗口就绪 / 首次手势两种 UI 加载时机。
 - 三指长按屏幕约 0.5 秒呼出 FLEX 面板；也可以配置为进入 App 自动打开。
 - 可直接在 FLEX 面板中查看视图层级、选取元素、创建规则；视图树选中高亮与快照空窗口崩溃修复由构建期补丁提供。
-- FLEX Globals 里并列注册四个入口：`FlexPatch 规则`、`FlexPatch — 导出AI分析包`、`FlexPatch — 识别诊断`、`FlexPatch — 规则检查`；FLEX 底部工具栏新增 `ads` 按钮进入全局广告探索。
+- FLEX Globals 里并列注册四个入口：`FlexPatch 规则`、`FlexPatch — 导出AI分析包`、`FlexPatch — 识别诊断`、`FlexPatch — 规则检查`；FLEX 底部工具栏新增 `ads` 按钮进入全局广告探索，`net` 按钮进入当前 App 的网络监控 / 状态页（实时 DNS / URL 探测、命中状态、一键加规则）。
 - **统一外观（与宿主 App 解耦）**：FLEX 是注入进目标 App 的，宿主进程里的 `UIAppearance` 全局设置（`UILabel` 字体、`UIBarButtonItem` 前景色、全局 `tintColor`、透明导航栏 appearance）会把 FLEX 面板里的文字换成 App 的自定义字体，甚至让「全选 / 批量 / 全部 / 添加所选」这类按钮变成透明。现在这些按钮统一为固定系统字体（普通 15 medium / Done 15 semibold）+ 统一色板（与 `FLEXColor` 一致的系统蓝 / labelColor），并显式写死 normal / highlighted / disabled 等全状态 `titleTextAttributes`；导航栏与工具栏使用独立的 iOS 13+ `UINavigationBarAppearance` / `UIToolbarAppearance`（明确不透明底色），FLEX 窗口内文本再做字体族归一与透明色兜底，宿主 App 自身的 UI 一律不改动。实现集中在 `Shared/FLEXingUIStyle.h`（纯 `static inline` 头文件，零编译单元 / 零链接符号）；新增按钮时调用 `FLEXingStyleBarButtonItem(item, nil)`，新增页面时在 `viewDidLoad` / `viewWillAppear` 调用 `FLEXingApplyUniformAppearance(self)`。
 - **提示与二次确认**：`Shared/FLEXingNoticePanel`（`FLEXingShowNotice` / `FLEXingShowConfirm`）用自绘不透明卡片 + 独立 `UIWindowLevelAlert + 100` 窗口，绕开「系统 `UIAlertController` 在 FLEX 透明窗口上只剩几个字」和「广告 SDK 悬浮窗层级更高盖住弹窗」两个问题；需要输入框的场景仍用系统 alert。
 
@@ -322,6 +322,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 | `FlexPatch — 识别诊断` | FLEX → Globals | 几 KB 的判定证据（漏判排查） |
 | `FlexPatch — 规则检查` | FLEX → Globals | 看每条规则命中后广告是否真的消失 |
 | `ads` | FLEX 底部工具栏（views 之后） | 全局广告探索 |
+| `net` | FLEX 底部工具栏（ads 之后） | 网络监控：当前 App 的实时网络活动、命中状态、一键添加拦截 / 允许规则 |
 | 智能识别中心 | 选中元素后 | 概览 / 元素地图 / 广告控制链（仅有识别结果时显示） / 方法候选（含规则联动） / 全局类 / 广告 SDK 一站式识别（另有 45 秒深度行为观察；列表与数据证据分区已移除） |
 | 启动广告备用跳过 | 探索页右上 / 单 App 设置 | 无需手动操作，冷启动自动生效 |
 
@@ -687,6 +688,14 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.0：FLEX 工具栏「net」网络监控 + ads 页头精简与规则同步修复**
+
+- FLEX 底部工具栏在 `ads` 后新增第 7 个入口 `net`（`Patches/FLEXingNetworkMonitorController`，经 `FLEXingRuleBridge presentNetworkMonitorFromHost:` 运行时桥接，构建期由 `tools/flex-network-monitor.patch` 注入 FLEX 子模块，工具栏按 7 项重新均分宽度）。页面展示当前 App 的实时网络活动（DNS 解析 + URL 请求，1.5 秒自动刷新，只存内存）、每条域名的命中状态（已拦截（类型 pattern）/ 允许 / 未命中）与统计（已探测域名数、生效规则数、启用数、拦截 / 允许 / 未命中条数），点记录可一键添加拦截域名、拦截域名后缀、白名单、URL 正则拦截或复制域名 / URL（默认 `appScope = 当前 App`，保存后立即热重载并同步到管理端），右上角「规则」进入完整网络规则页（逐条独立开关 / 编辑 / 新增）。
+- 「智能识别中心」移除原「网络活动」分区及其定时器 / 通知监听，网络侧能力统一收敛到 FLEX 工具栏 `net` 入口。
+- 全局广告探索（`ads`）页头大幅精简：只保留扫描状态、耗时、已扫描视图数与「广告类 N 个（视图 X · 方法 Y）· 潜在广告类 Z 个（已加入 W）」；扫描中 / 深度观察中的进度文案同样压缩为一行状态，不再拼接外部情报长说明。
+- 修复 `ads` 清单与规则不同步、不体现「是否已加入规则」：已加入 / 已停用状态改为基于含停用项的完整本地规则列表（`localRulesForBundle:`）计算，潜在广告类分区标题显示「已加入 N / 已停用 M」，方法组显示「已添加 a/b（停用 c）」，视图 / 潜在广告类行标题前缀 `【已加入】` / `【已加入·仅此位置】` / `【已停用】` 并同步 `editingAccessoryType`（本页常驻多选编辑态，此前勾选标记不显示）；回到前台与规则热重载后自动补同步；外部情报草稿与清扫也改用完整规则列表，避免把停用规则当作不存在而重复生成。同源项目 Flex_4 同步修复本项。
+- 管理端使用说明同步更新 `net` 入口与 `ads` 页头说明。
 
 **3.5.0：测试台网络规则支持搜索与多选批量操作**
 

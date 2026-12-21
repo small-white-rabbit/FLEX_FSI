@@ -14,11 +14,6 @@
 #import "FLEXingAdCaseStore.h"
 #import "FLEXingAdEvidenceModel.h"
 #import "FLEXingAdControlChainAnalyzer.h"
-#import "FLEXingNetworkProbe.h"
-#import "FLEXingNetworkFilterRuntime.h"
-#import "FLEXingNoticePanel.h"
-#import "Shared/FLEXingNetworkRuleStore.h"
-#import "Shared/FLEXingNetworkRuleModel.h"
 
 typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     FLEXingSmartCenterSectionOverview = 0,
@@ -27,7 +22,6 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     FLEXingSmartCenterSectionMethods,
     FLEXingSmartCenterSectionGlobalClasses,
     FLEXingSmartCenterSectionSDK,
-    FLEXingSmartCenterSectionNetwork,
     FLEXingSmartCenterSectionCount,
 };
 
@@ -44,25 +38,8 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
 @property (nonatomic, strong, nullable) FLEXingNavigationObservationSession *behaviorSession;
 @property (nonatomic, strong, nullable) UIBarButtonItem *behaviorScanItem;
 @property (nonatomic) BOOL pageDismissed;
-/// 当前 App 的网络侧实时探测（只读内存快照）：探测到的域名 / URL 与当前生效网络规则。
-@property (nonatomic, copy) NSArray<FLEXingNetworkProbeEntry *> *networkEntries;
-@property (nonatomic, copy) NSArray<FLEXingNetworkRule *> *networkRules;
-@property (nonatomic, strong, nullable) NSTimer *networkTimer;
-@property (nonatomic, copy) NSString *networkFingerprint;
 - (void)_startBehaviorObservation;
 - (void)_reloadReusableCase;
-- (void)_reloadNetworkSnapshot;
-- (void)_networkDidChange:(nullable NSNotification *)notification;
-- (void)_startNetworkTimer;
-- (void)_stopNetworkTimer;
-- (void)_configureNetworkCell:(UITableViewCell *)cell row:(NSInteger)row;
-- (void)_handleNetworkSelectionAtIndexPath:(NSIndexPath *)indexPath;
-- (nullable NSString *)_networkVerdictForEntry:(FLEXingNetworkProbeEntry *)entry
-                                        matcher:(FLEXingNetworkMatcher *)matcher
-                                      outColor:(UIColor * _Nullable * _Nullable)outColor;
-- (void)_addNetworkRuleWithType:(FLEXingNetworkRuleType)type
-                         action:(FLEXingNetworkRuleAction)action
-                        pattern:(NSString *)pattern;
 - (void)_confirmFalsePositiveForNode:(FLEXingElementMapNode *)node;
 - (nullable FLEXingAdCase *)_recordCaseForRule:(FLEXingRule *)rule
                                           view:(UIView *)view
@@ -101,97 +78,21 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
                                              selector:@selector(_rulesDidChange)
                                                  name:FLEXingRulesChangedNotification
                                                object:nil];
-    // 网络规则变化（FLEX 面板添加 / 开关 / 管理端同步）时刷新网络分区。
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(_networkDidChange:)
-                                                 name:FLEXingNetworkRuleStoreDidChangeNotification
-                                               object:nil];
-
-    [self _reloadNetworkSnapshot];
     [self _startBuild];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.pageDismissed = NO;
-    [self _reloadNetworkSnapshot];
-    [self _startNetworkTimer];
-    if (self.isViewLoaded && self.tableView.numberOfSections > FLEXingSmartCenterSectionNetwork) {
-        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:FLEXingSmartCenterSectionNetwork]
-                      withRowAnimation:UITableViewRowAnimationNone];
-    }
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    [self _stopNetworkTimer];
     if (self.isMovingFromParentViewController || self.isBeingDismissed ||
         self.navigationController.isBeingDismissed) {
         self.pageDismissed = YES;
         [self.behaviorSession stop];
     }
-}
-
-- (void)_startNetworkTimer {
-    if (self.networkTimer) return;
-    __weak typeof(self) weakSelf = self;
-    self.networkTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *timer) {
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self || self.pageDismissed) {
-            [timer invalidate];
-            return;
-        }
-        [self _networkDidChange:nil];
-    }];
-}
-
-- (void)_stopNetworkTimer {
-    [self.networkTimer invalidate];
-    self.networkTimer = nil;
-}
-
-- (NSString *)_networkFingerprintForEntries:(NSArray<FLEXingNetworkProbeEntry *> *)entries
-                                      rules:(NSArray<FLEXingNetworkRule *> *)rules {
-    NSMutableString *fp = [NSMutableString stringWithFormat:@"%lu|", (unsigned long)entries.count];
-    NSUInteger limit = MIN(entries.count, (NSUInteger)8);
-    for (NSUInteger i = 0; i < limit; i++) {
-        FLEXingNetworkProbeEntry *entry = entries[i];
-        [fp appendFormat:@"%@:%lu:%ld|", entry.host, (unsigned long)entry.count, (long)entry.lastSeenAt];
-    }
-    [fp appendFormat:@"#%lu|", (unsigned long)rules.count];
-    for (FLEXingNetworkRule *rule in rules) {
-        [fp appendFormat:@"%@:%d:%d|", [rule dedupeKey], rule.enabled ? 1 : 0, rule.action];
-    }
-    return fp;
-}
-
-- (void)_reloadNetworkSnapshot {
-    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
-    [store reloadFromDisk];
-    NSString *bundle = self.bundleID.length > 0 ? self.bundleID : nil;
-    self.networkRules = [store effectiveRulesForBundle:bundle] ?: @[];
-    self.networkEntries = [FLEXingNetworkProbe entries] ?: @[];
-    self.networkFingerprint = [self _networkFingerprintForEntries:self.networkEntries rules:self.networkRules];
-}
-
-- (void)_networkDidChange:(NSNotification *)notification {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self _networkDidChange:nil]; });
-        return;
-    }
-    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
-    NSString *bundle = self.bundleID.length > 0 ? self.bundleID : nil;
-    NSArray<FLEXingNetworkRule *> *rules = [store effectiveRulesForBundle:bundle] ?: @[];
-    NSArray<FLEXingNetworkProbeEntry *> *entries = [FLEXingNetworkProbe entries] ?: @[];
-    NSString *fingerprint = [self _networkFingerprintForEntries:entries rules:rules];
-    if ([fingerprint isEqualToString:self.networkFingerprint]) return;
-    self.networkRules = rules;
-    self.networkEntries = entries;
-    self.networkFingerprint = fingerprint;
-    if (!self.isViewLoaded || !self.view.window) return;
-    if (self.loading || !self.report) return;
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:FLEXingSmartCenterSectionNetwork]
-                  withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)_startBehaviorObservation {
@@ -230,8 +131,6 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
 }
 
 - (void)dealloc {
-    [self.networkTimer invalidate];
-    self.networkTimer = nil;
     [self.behaviorSession stop];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
@@ -688,11 +587,6 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
         case FLEXingSmartCenterSectionMethods:  return @"方法候选";
         case FLEXingSmartCenterSectionGlobalClasses: return @"全局类";
         case FLEXingSmartCenterSectionSDK:      return [self _integratedPresences].count > 0 ? @"广告 SDK" : nil;
-        case FLEXingSmartCenterSectionNetwork:
-            if (self.loading || !self.report) return nil;
-            return [NSString stringWithFormat:@"网络活动（探测 %lu · 生效规则 %lu）",
-                    (unsigned long)self.networkEntries.count,
-                    (unsigned long)self.networkRules.count];
         default: return nil;
     }
 }
@@ -708,9 +602,6 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
         return [NSString stringWithFormat:
             @"按相关度排序，只展示前 8 条；「查看全部」是同一份完整候选（共 %lu 条），前 8 条排在最前。",
             (unsigned long)self.report.methodCandidates.count];
-    }
-    if (section == FLEXingSmartCenterSectionNetwork) {
-        return @"实时监控当前 App 的网络侧（DNS 解析 + NSURLSession / NSURLConnection 请求，1.5 秒自动刷新），只保存在本进程内存，不写盘、不上传。点域名可一键添加拦截 / 允许规则（默认仅当前 App 生效）；在完整页面里可查看 URL 样本并独立开关每条规则。";
     }
     return nil;
 }
@@ -734,8 +625,6 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
         case FLEXingSmartCenterSectionSDK: {
             return (NSInteger)[self _integratedPresences].count;
         }
-        case FLEXingSmartCenterSectionNetwork:
-            return 1 + (self.networkEntries.count > 0 ? (NSInteger)MIN((NSUInteger)8, self.networkEntries.count) : 1);
         default:
             return 0;
     }
@@ -789,9 +678,6 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
             break;
         case FLEXingSmartCenterSectionSDK:
             [self _configureSDKCell:cell row:indexPath.row];
-            break;
-        case FLEXingSmartCenterSectionNetwork:
-            [self _configureNetworkCell:cell row:indexPath.row];
             break;
         default:
             break;
@@ -1081,9 +967,6 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
             break;
         case FLEXingSmartCenterSectionSDK:
             [self _handleSDKSelectionAtIndexPath:indexPath];
-            break;
-        case FLEXingSmartCenterSectionNetwork:
-            [self _handleNetworkSelectionAtIndexPath:indexPath];
             break;
         default:
             break;
@@ -1410,210 +1293,6 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
         sheet.popoverPresentationController.sourceRect = [self.tableView rectForRowAtIndexPath:indexPath];
     }
     [self presentViewController:sheet animated:YES completion:nil];
-}
-
-#pragma mark - 网络活动（当前 App 网络侧探测监控 + 快速加规则）
-
-- (void)_configureNetworkCell:(UITableViewCell *)cell row:(NSInteger)row {
-    if (row == 0) {
-        NSUInteger enabled = 0;
-        for (FLEXingNetworkRule *rule in self.networkRules) {
-            if (rule.enabled) enabled += 1;
-        }
-        cell.textLabel.text = @"查看全部网络活动与规则";
-        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-        cell.detailTextLabel.numberOfLines = 2;
-        cell.detailTextLabel.text = [NSString stringWithFormat:
-            @"已探测 %lu 个域名 · 当前 App 生效网络规则 %lu 条（启用 %lu）\n可查看 URL 样本、逐条独立开关（仅影响当前 App）",
-            (unsigned long)self.networkEntries.count,
-            (unsigned long)self.networkRules.count,
-            (unsigned long)enabled];
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return;
-    }
-    if (self.networkEntries.count == 0) {
-        cell.textLabel.text = @"还没有探测到网络活动";
-        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-        cell.textLabel.textColor = UIColor.secondaryLabelColor;
-        cell.detailTextLabel.text = @"在目标 App 里刷新页面 / 滚动内容触发网络请求后会自动出现";
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        cell.accessoryType = UITableViewCellAccessoryNone;
-        return;
-    }
-    NSUInteger index = (NSUInteger)(row - 1);
-    if (index >= self.networkEntries.count) return;
-    FLEXingNetworkProbeEntry *entry = self.networkEntries[index];
-    FLEXingNetworkMatcher *matcher = [[FLEXingNetworkMatcher alloc] initWithRules:self.networkRules];
-    UIColor *verdictColor = nil;
-    NSString *verdict = [self _networkVerdictForEntry:entry matcher:matcher outColor:&verdictColor];
-    cell.textLabel.text = entry.host;
-    cell.textLabel.font = [UIFont monospacedSystemFontOfSize:14.0 weight:UIFontWeightMedium];
-    cell.textLabel.textColor = UIColor.labelColor;
-    cell.textLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    cell.detailTextLabel.numberOfLines = 2;
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · 次数 %lu\n%@",
-                                 verdict ?: @"", (unsigned long)entry.count,
-                                 entry.sampleURLs.firstObject ?: @"仅观测到 DNS 解析"];
-    cell.detailTextLabel.textColor = verdictColor ?: UIColor.secondaryLabelColor;
-    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-}
-
-- (NSString *)_networkVerdictForEntry:(FLEXingNetworkProbeEntry *)entry
-                               matcher:(FLEXingNetworkMatcher *)matcher
-                             outColor:(UIColor **)outColor {
-    NSString *bundle = self.bundleID.length > 0 ? self.bundleID : nil;
-    FLEXingNetworkMatchResult *result = nil;
-    if (entry.sampleURLs.count == 0) {
-        result = [matcher matchHost:entry.host URLString:nil resolvedIP:nil
-                    includeURLRules:NO bundleID:bundle];
-    } else {
-        for (NSString *sample in entry.sampleURLs) {
-            FLEXingNetworkMatchResult *candidate =
-                [matcher matchHost:entry.host URLString:sample resolvedIP:nil
-                  includeURLRules:YES bundleID:bundle];
-            if (candidate.matched) { result = candidate; break; }
-            if (!result) result = candidate;
-        }
-        if (!result) {
-            result = [matcher matchHost:entry.host URLString:nil resolvedIP:nil
-                        includeURLRules:NO bundleID:bundle];
-        }
-    }
-    if (result.matched && result.rule) {
-        FLEXingNetworkRule *hit = result.rule;
-        if (result.action == FLEXingNetworkRuleActionBlock) {
-            if (outColor) *outColor = UIColor.systemRedColor;
-            return [NSString stringWithFormat:@"已拦截（%@ %@）",
-                    FLEXingNetworkRuleTypeDisplayName(hit.type), hit.pattern ?: @""];
-        }
-        if (outColor) *outColor = UIColor.systemGreenColor;
-        return [NSString stringWithFormat:@"允许（%@ %@）",
-                FLEXingNetworkRuleTypeDisplayName(hit.type), hit.pattern ?: @""];
-    }
-    if (outColor) *outColor = UIColor.secondaryLabelColor;
-    return @"未命中规则（放行）";
-}
-
-- (void)_handleNetworkSelectionAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.row == 0) {
-        FLEXingNetworkProbeViewController *probe = [[FLEXingNetworkProbeViewController alloc] initForCurrentBundle];
-        if (self.navigationController) {
-            [self.navigationController pushViewController:probe animated:YES];
-        } else {
-            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:probe];
-            nav.modalPresentationStyle = UIModalPresentationFormSheet;
-            [self presentViewController:nav animated:YES completion:nil];
-        }
-        return;
-    }
-    NSUInteger index = (NSUInteger)(indexPath.row - 1);
-    if (index >= self.networkEntries.count) return;
-    FLEXingNetworkProbeEntry *entry = self.networkEntries[index];
-    NSString *sampleURL = entry.sampleURLs.firstObject;
-    __weak typeof(self) weakSelf = self;
-    UIAlertController *sheet = [UIAlertController
-        alertControllerWithTitle:entry.host
-                         message:sampleURL.length > 0 ? sampleURL : @"仅观测到 DNS 解析"
-                  preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"拦截此域名（仅当前 App）"
-                                              style:UIAlertActionStyleDestructive
-                                            handler:^(UIAlertAction *action) {
-        [weakSelf _addNetworkRuleWithType:FLEXingNetworkRuleTypeDomain
-                                   action:FLEXingNetworkRuleActionBlock pattern:entry.host];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"拦截此域名后缀（含子域名，仅当前 App）"
-                                              style:UIAlertActionStyleDestructive
-                                            handler:^(UIAlertAction *action) {
-        [weakSelf _addNetworkRuleWithType:FLEXingNetworkRuleTypeDomainSuffix
-                                   action:FLEXingNetworkRuleActionBlock pattern:entry.host];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"允许此域名（白名单，仅当前 App）"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) {
-        [weakSelf _addNetworkRuleWithType:FLEXingNetworkRuleTypeDomain
-                                   action:FLEXingNetworkRuleActionAllow pattern:entry.host];
-    }]];
-    if (sampleURL.length > 0) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"用 URL 正则拦截该请求（仅当前 App）"
-                                                  style:UIAlertActionStyleDestructive
-                                                handler:^(UIAlertAction *action) {
-            NSCharacterSet *meta = [NSCharacterSet characterSetWithCharactersInString:@"\\^$.|?*+()[]{}"];
-            NSMutableString *escaped = [NSMutableString stringWithCapacity:sampleURL.length + 8];
-            for (NSUInteger i = 0; i < sampleURL.length; i++) {
-                unichar c = [sampleURL characterAtIndex:i];
-                if ([meta characterIsMember:c]) [escaped appendString:@"\\"];
-                [escaped appendFormat:@"%C", c];
-            }
-            [weakSelf _addNetworkRuleWithType:FLEXingNetworkRuleTypeURLRegex
-                                       action:FLEXingNetworkRuleActionBlock pattern:escaped];
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"复制域名" style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) {
-        UIPasteboard.generalPasteboard.string = entry.host ?: @"";
-        FLEXingShowNotice(@"已复制域名", entry.host ?: @"");
-    }]];
-    if (sampleURL.length > 0) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"复制 URL" style:UIAlertActionStyleDefault
-                                                handler:^(UIAlertAction *action) {
-            UIPasteboard.generalPasteboard.string = sampleURL;
-            FLEXingShowNotice(@"已复制 URL", sampleURL);
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    if (sheet.popoverPresentationController) {
-        sheet.popoverPresentationController.sourceView = self.view;
-        sheet.popoverPresentationController.sourceRect = [self.tableView rectForRowAtIndexPath:indexPath];
-    }
-    [self presentViewController:sheet animated:YES completion:nil];
-}
-
-- (void)_addNetworkRuleWithType:(FLEXingNetworkRuleType)type
-                         action:(FLEXingNetworkRuleAction)action
-                        pattern:(NSString *)pattern {
-    NSString *trimmed = [(pattern ?: @"") stringByTrimmingCharactersInSet:
-                         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (trimmed.length == 0) return;
-    FLEXingNetworkRule *rule = [FLEXingNetworkRule ruleWithType:type action:action pattern:trimmed];
-    // 只作用于当前 App，避免误伤其它 App；管理端可再改成全部 App。
-    rule.appScope = self.bundleID ?: @"";
-    rule.priority = 100;
-    rule.enabled = YES;
-    rule.note = @"智能识别中心网络探测添加";
-    NSString *validation = [rule validationError];
-    if (validation.length > 0) {
-        FLEXingShowNotice(@"规则无效", validation);
-        return;
-    }
-    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
-    [store reloadFromDisk];
-    FLEXingNetworkRule *toSave = [rule copy];
-    toSave.source = @"local";
-    toSave.subscriptionID = nil;
-    toSave.subscriptionName = nil;
-    NSString *key = [toSave dedupeKey];
-    for (FLEXingNetworkRule *existing in [store localRules]) {
-        if ([[existing dedupeKey] isEqualToString:key]) {
-            toSave.ruleUUID = existing.ruleUUID;
-            break;
-        }
-    }
-    NSError *error = nil;
-    if (![store saveLocalRule:toSave error:&error]) {
-        FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");
-        return;
-    }
-    [FLEXingNetworkFilterRuntime reload];
-    [self _reloadNetworkSnapshot];
-    if (self.isViewLoaded && self.view.window && !self.loading && self.report) {
-        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:FLEXingSmartCenterSectionNetwork]
-                      withRowAnimation:UITableViewRowAnimationNone];
-    }
-    FLEXingShowNotice(@"已添加网络规则",
-        [NSString stringWithFormat:@"%@ · %@（仅当前 App）\n已立即生效，并同步到 FLEXing 管理端。",
-         FLEXingNetworkRuleActionDisplayName(toSave.action), toSave.pattern ?: @""]);
 }
 
 @end
