@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.8-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.9-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -688,6 +688,12 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.9：方法规则左滑移除「副本」；订阅网络规则支持删除**
+
+- 测试台方法规则左滑操作只保留「删除」「置顶 / 取消置顶」，移除「副本」（长按菜单里的「创建副本」保留）；同步更新页脚与使用说明文案。
+- 订阅网络规则支持删除：`FLEXingNetworkSubscription` 新增 `deletedRuleKeys`（按去重键记录用户删除过的订阅规则，随订阅持久化）；订阅更新、合并导入与重新加载都会跳过这些键，删掉的域名 / IP 规则不会被下次更新带回来。存储新增 `deleteSubscriptionRuleWithUUID:subscriptionID:error:`、`deleteSubscriptionRulesWithUUIDs:subscriptionID:error:` 与 `restoreDeletedRulesForSubscriptionID:error:`。
+- 测试台「网络规则」、网络规则管理页、订阅规则列表与 FLEX 面板「网络规则」页均支持删除订阅规则（左滑 / 详情页删除 / 多选批量删除，批量按订阅合并落盘）；订阅详情新增「清除已删除记录（N 条）」，清除后下次订阅更新会重新加入这些规则。
 
 **3.6.8：测试台网络规则支持手势批量选择；精简设置页网络权限入口**
 

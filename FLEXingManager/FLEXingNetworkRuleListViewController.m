@@ -158,7 +158,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section != (NSInteger)self.groups.count - 1) return nil;
-    return @"本页与方法规则完全独立：域名 / 后缀 / 关键词 / Hosts 规则由 DNS 层与 URL 加载层共同拦截；URL 正则只作用于 URL 加载层与 WebView；IP/CIDR 用于直连 IP。左滑可删除本地规则；订阅规则随订阅更新整体替换。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则，会通过容器镜像与 Darwin 通知自动同步到这里。";
+    return @"本页与方法规则完全独立：域名 / 后缀 / 关键词 / Hosts 规则由 DNS 层与 URL 加载层共同拦截；URL 正则只作用于 URL 加载层与 WebView；IP/CIDR 用于直连 IP。左滑可删除本地规则或订阅规则（删除的订阅规则在后续订阅更新中保持隐藏，可在订阅详情里清除删除记录）；订阅规则本身不可编辑。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则，会通过容器镜像与 Darwin 通知自动同步到这里。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -251,21 +251,31 @@
     trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section >= (NSInteger)self.groups.count) return nil;
     NSDictionary *group = self.groups[(NSUInteger)indexPath.section];
-    if (![self isLocalGroup:group]) return nil;
     NSArray<FLEXingNetworkRule *> *rules = group[@"rules"];
     if (indexPath.row >= (NSInteger)rules.count) return nil;
     FLEXingNetworkRule *rule = rules[(NSUInteger)indexPath.row];
+    BOOL localGroup = [self isLocalGroup:group];
+    NSString *subscriptionID = localGroup ? nil : (id)group[@"sid"];
     __weak typeof(self) weakSelf = self;
     UIContextualAction *delete = [UIContextualAction
         contextualActionWithStyle:UIContextualActionStyleDestructive
                             title:@"删除"
                           handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
         NSError *error = nil;
-        BOOL ok = [[FLEXingNetworkRuleStore sharedStore] deleteLocalRuleWithUUID:rule.ruleUUID error:&error];
+        FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+        BOOL ok = localGroup
+            ? [store deleteLocalRuleWithUUID:rule.ruleUUID error:&error]
+            : [store deleteSubscriptionRuleWithUUID:rule.ruleUUID
+                                     subscriptionID:subscriptionID
+                                              error:&error];
         if (!ok) {
             FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法写入网络规则文件");
             completionHandler(NO);
             return;
+        }
+        if (!localGroup) {
+            FLEXingShowNotice(@"已删除订阅规则",
+                              @"后续订阅更新不会恢复这条规则；可在订阅详情里清除删除记录。");
         }
         [weakSelf reloadFromStore];
         completionHandler(YES);

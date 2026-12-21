@@ -110,7 +110,8 @@
 #pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return (!self.readOnly && !self.isNew) ? 3 : 2;
+    // 新建规则没有删除入口；已有规则（含只读的订阅规则）都提供删除。
+    return self.isNew ? 2 : 3;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -221,6 +222,10 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 2) {
+        [self deleteTapped];
+        return;
+    }
     if (self.readOnly) return;
     if (indexPath.section == 0 && indexPath.row == 0) {
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择规则类型"
@@ -241,9 +246,6 @@
             : CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
         [self presentViewController:sheet animated:YES completion:nil];
         return;
-    }
-    if (indexPath.section == 2) {
-        [self deleteTapped];
     }
 }
 
@@ -292,12 +294,22 @@
 }
 
 - (void)deleteTapped {
+    BOOL isLocal = self.rule.subscriptionID.length == 0 || [self.rule.source isEqualToString:@"local"];
+    NSString *message = isLocal
+        ? @"这条本地规则会被永久删除。"
+        : @"这条订阅规则会从订阅中移除，后续订阅更新不会恢复（可在订阅详情里清除删除记录）。";
     __weak typeof(self) weakSelf = self;
-    FLEXingShowConfirm(@"删除网络规则", @"这条本地规则会被永久删除。", @"删除", @"取消", YES, ^{
+    FLEXingShowConfirm(@"删除网络规则", message, @"删除", @"取消", YES, ^{
         FLEXingNetworkRuleEditorViewController *strongSelf = weakSelf;
         if (!strongSelf) return;
         NSError *error = nil;
-        if (![[FLEXingNetworkRuleStore sharedStore] deleteLocalRuleWithUUID:strongSelf.rule.ruleUUID error:&error]) {
+        FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+        BOOL ok = isLocal
+            ? [store deleteLocalRuleWithUUID:strongSelf.rule.ruleUUID error:&error]
+            : [store deleteSubscriptionRuleWithUUID:strongSelf.rule.ruleUUID
+                                     subscriptionID:strongSelf.rule.subscriptionID
+                                              error:&error];
+        if (!ok) {
             FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法写入网络规则文件");
             return;
         }

@@ -2,7 +2,7 @@
 //  FLEXingNetworkRuleEditorViewController.h
 //  FLEXingManager
 //
-//  本地网络规则编辑 / 订阅规则只读查看。
+//  本地网络规则编辑 / 订阅规则只读查看（可删除）。
 //
 
 #import <UIKit/UIKit.h>
@@ -16,7 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithRule:(nullable FLEXingNetworkRule *)rule;
 /// 新建本地规则，并预填 App 作用域（测试台网络规则页右上角 + 使用）。
 - (instancetype)initWithDefaultAppScope:(nullable NSString *)appScope;
-/// readOnly=YES 时仅查看（订阅规则），不显示保存 / 删除。
+/// readOnly=YES 时仅查看不可编辑（订阅规则），仍可删除。
 - (instancetype)initWithRule:(FLEXingNetworkRule *)rule readOnly:(BOOL)readOnly;
 
 @property (nonatomic, copy, nullable) void (^onSaved)(void);

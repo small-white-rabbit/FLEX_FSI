@@ -276,7 +276,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section != [self rulesSectionIndex]) return nil;
-    return @"这里列出对当前 App 生效的全部网络规则（本地规则 + 已启用订阅，含全局规则与该 App 专属规则）。每条可像方法规则一样独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。点行可编辑（订阅规则只读），本地规则左滑可删除；右上角「选择」可批量启用 / 停用 / 删除。";
+    return @"这里列出对当前 App 生效的全部网络规则（本地规则 + 已启用订阅，含全局规则与该 App 专属规则）。每条可像方法规则一样独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。点行可编辑（订阅规则只读但可删除），本地规则与订阅规则都支持左滑删除，右上角「选择」可批量启用 / 停用 / 删除；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。";
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -548,45 +548,71 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<FLEXingNetworkRule *> *targets = [self selectedRules];
     if (targets.count == 0) return;
     NSMutableArray<FLEXingNetworkRule *> *localRules = [NSMutableArray array];
-    NSUInteger subscriptionCount = 0;
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *subUUIDs = [NSMutableDictionary dictionary];
     for (FLEXingNetworkRule *rule in targets) {
+        if (rule.ruleUUID.length == 0) continue;
         BOOL isLocal = rule.subscriptionID.length == 0 || [rule.source isEqualToString:@"local"];
-        if (isLocal && rule.ruleUUID.length > 0) [localRules addObject:rule];
-        else subscriptionCount += 1;
+        if (isLocal) {
+            [localRules addObject:rule];
+        } else if (rule.subscriptionID.length > 0) {
+            NSMutableArray<NSString *> *list = subUUIDs[rule.subscriptionID];
+            if (!list) {
+                list = [NSMutableArray array];
+                subUUIDs[rule.subscriptionID] = list;
+            }
+            [list addObject:rule.ruleUUID];
+        }
     }
-    if (localRules.count == 0) {
-        FLEXingShowNotice(@"无法删除订阅规则",
-                          @"所选规则都来自订阅源，订阅规则随订阅更新整体替换；可在「订阅管理」里停用或删除整个订阅。");
-        return;
+    NSUInteger subscriptionCount = 0;
+    for (NSArray<NSString *> *list in subUUIDs.allValues) subscriptionCount += list.count;
+    if (localRules.count == 0 && subscriptionCount == 0) return;
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (localRules.count > 0) {
+        [parts addObject:[NSString stringWithFormat:@"%lu 条本地规则（不可恢复）",
+                          (unsigned long)localRules.count]];
     }
-    NSString *message = [NSString stringWithFormat:@"将删除 %lu 条本地网络规则（不可恢复）。%@",
-                         (unsigned long)localRules.count,
-                         subscriptionCount > 0
-                             ? [NSString stringWithFormat:@"另有 %lu 条订阅规则会被跳过。", (unsigned long)subscriptionCount]
-                             : @""];
+    if (subscriptionCount > 0) {
+        [parts addObject:[NSString stringWithFormat:@"%lu 条订阅规则（后续订阅更新不会恢复）",
+                          (unsigned long)subscriptionCount]];
+    }
+    NSString *message = [NSString stringWithFormat:@"将删除 %@。", [parts componentsJoinedByString:@"、"]];
     __weak typeof(self) weakSelf = self;
     FLEXingShowConfirm(@"删除所选网络规则", message, @"删除", @"取消", YES, ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
         NSError *lastError = nil;
-        NSUInteger deleted = 0;
+        NSUInteger deletedLocal = 0, deletedSub = 0;
         for (FLEXingNetworkRule *rule in localRules) {
             NSError *error = nil;
-            if ([store deleteLocalRuleWithUUID:rule.ruleUUID error:&error]) deleted += 1;
+            if ([store deleteLocalRuleWithUUID:rule.ruleUUID error:&error]) deletedLocal += 1;
             else lastError = error;
+        }
+        for (NSString *sid in subUUIDs) {
+            NSArray<NSString *> *uuids = subUUIDs[sid];
+            NSError *error = nil;
+            if ([store deleteSubscriptionRulesWithUUIDs:uuids subscriptionID:sid error:&error]) {
+                deletedSub += uuids.count;
+            } else {
+                lastError = error;
+            }
         }
         [strongSelf exitSelectionMode];
         [strongSelf reloadFromStore];
-        if (deleted == 0 && lastError) {
+        NSUInteger totalDeleted = deletedLocal + deletedSub;
+        if (totalDeleted == 0 && lastError) {
             FLEXingShowNotice(@"删除失败", lastError.localizedDescription ?: @"无法写入网络规则文件");
             return;
         }
-        FLEXingShowNotice(@"已删除网络规则",
-            [NSString stringWithFormat:@"已删除 %lu 条%@", (unsigned long)deleted,
-             subscriptionCount > 0
-                 ? [NSString stringWithFormat:@"，跳过 %lu 条订阅规则", (unsigned long)subscriptionCount]
-                 : @""]);
+        NSMutableString *detail = [NSMutableString stringWithFormat:@"共 %lu 条",
+                                   (unsigned long)totalDeleted];
+        if (deletedLocal > 0 && deletedSub > 0) {
+            [detail appendFormat:@"（本地 %lu · 订阅 %lu）",
+             (unsigned long)deletedLocal, (unsigned long)deletedSub];
+        }
+        if (deletedSub > 0) [detail appendString:@"；订阅规则后续更新不会恢复"];
+        FLEXingShowNotice(@"已删除网络规则", detail);
     });
 }
 
@@ -596,19 +622,29 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     if ([self isAppHitsSection:indexPath.section]) return nil;
     if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.rules.count) return nil;
     FLEXingNetworkRule *rule = self.rules[(NSUInteger)indexPath.row];
+    if (rule.ruleUUID.length == 0) return nil;
     BOOL isLocal = rule.subscriptionID.length == 0 || [rule.source isEqualToString:@"local"];
-    if (!isLocal) return nil;
+    if (!isLocal && rule.subscriptionID.length == 0) return nil;
     __weak typeof(self) weakSelf = self;
     UIContextualAction *delete = [UIContextualAction
         contextualActionWithStyle:UIContextualActionStyleDestructive
                             title:@"删除"
                           handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
         NSError *error = nil;
-        BOOL ok = [[FLEXingNetworkRuleStore sharedStore] deleteLocalRuleWithUUID:rule.ruleUUID error:&error];
+        FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+        BOOL ok = isLocal
+            ? [store deleteLocalRuleWithUUID:rule.ruleUUID error:&error]
+            : [store deleteSubscriptionRuleWithUUID:rule.ruleUUID
+                                     subscriptionID:rule.subscriptionID
+                                              error:&error];
         if (!ok) {
             FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法写入网络规则文件");
             completionHandler(NO);
             return;
+        }
+        if (!isLocal) {
+            FLEXingShowNotice(@"已删除订阅规则",
+                              @"后续订阅更新不会恢复这条规则；可在订阅详情里清除删除记录。");
         }
         [weakSelf reloadFromStore];
         completionHandler(YES);

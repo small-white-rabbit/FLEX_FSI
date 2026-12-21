@@ -89,8 +89,10 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 8;
-    if (section == 1) return [self subscription].lastError.length > 0 ? 1 : 4;
-    return 4;
+    FLEXingNetworkSubscription *sub = [self subscription];
+    BOOL hasDeleted = sub.deletedRuleKeys.count > 0;
+    if (section == 1) return sub.lastError.length > 0 ? 1 : (4 + (hasDeleted ? 1 : 0));
+    return 4 + (hasDeleted ? 1 : 0);
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -134,11 +136,14 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
                     : ([sub.lastStatus isEqualToString:@"error"] ? FLEXingDSColorDanger() : FLEXingDSColorTextSecondary());
                 return [self valueCellWithTitle:@"状态" detail:sub.statusDisplayText color:color];
             }
-            case 3:
-                return [self valueCellWithTitle:@"规则数量"
-                                          detail:[NSString stringWithFormat:@"%lu 条（启用 %lu）",
-                                                  (unsigned long)sub.ruleCount, (unsigned long)sub.enabledRuleCount]
-                                           color:nil];
+            case 3: {
+                NSMutableString *detail = [NSMutableString stringWithFormat:@"%lu 条（启用 %lu）",
+                                           (unsigned long)sub.ruleCount, (unsigned long)sub.enabledRuleCount];
+                if (sub.deletedRuleKeys.count > 0) {
+                    [detail appendFormat:@" · 已删除 %lu", (unsigned long)sub.deletedRuleKeys.count];
+                }
+                return [self valueCellWithTitle:@"规则数量" detail:detail color:nil];
+            }
             case 4: return [self valueCellWithTitle:@"上次尝试" detail:FLEXingSubscriptionFormatTime(sub.lastAttemptAt) color:nil];
             case 5: return [self valueCellWithTitle:@"上次成功" detail:FLEXingSubscriptionFormatTime(sub.lastUpdatedAt) color:nil];
             case 6: return [self valueCellWithTitle:@"下次更新" detail:FLEXingSubscriptionFormatTime(sub.nextUpdateAt) color:nil];
@@ -149,6 +154,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
         }
     }
     BOOL hasError = sub.lastError.length > 0;
+    NSInteger actionRow = -1;
     if (hasError) {
         if (indexPath.section == 1) {
             UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
@@ -160,18 +166,20 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
             cell.textLabel.textColor = FLEXingDSColorDanger();
             return cell;
         }
-        indexPath = [NSIndexPath indexPathForRow:indexPath.row inSection:1];
-        if (indexPath.row == 0) {
-            return [self actionCellWithTitle:@"立即更新" color:FLEXingDSColorAccent()];
-        }
-        if (indexPath.row == 1) return [self actionCellWithTitle:@"查看规则" color:FLEXingDSColorAccent()];
-        if (indexPath.row == 2) return [self actionCellWithTitle:@"编辑订阅" color:FLEXingDSColorAccent()];
-        return [self actionCellWithTitle:@"删除订阅" color:FLEXingDSColorDanger()];
+        if (indexPath.section == 2) actionRow = indexPath.row;
+    } else if (indexPath.section == 1) {
+        actionRow = indexPath.row;
     }
-    if (indexPath.row == 0) return [self actionCellWithTitle:@"立即更新" color:FLEXingDSColorAccent()];
-    if (indexPath.row == 1) return [self actionCellWithTitle:@"查看规则" color:FLEXingDSColorAccent()];
-    if (indexPath.row == 2) return [self actionCellWithTitle:@"编辑订阅" color:FLEXingDSColorAccent()];
-    return [self actionCellWithTitle:@"删除订阅" color:FLEXingDSColorDanger()];
+    if (actionRow == 0) return [self actionCellWithTitle:@"立即更新" color:FLEXingDSColorAccent()];
+    if (actionRow == 1) return [self actionCellWithTitle:@"查看规则" color:FLEXingDSColorAccent()];
+    if (actionRow == 2) return [self actionCellWithTitle:@"编辑订阅" color:FLEXingDSColorAccent()];
+    if (actionRow == 3) return [self actionCellWithTitle:@"删除订阅" color:FLEXingDSColorDanger()];
+    if (actionRow == 4) {
+        return [self actionCellWithTitle:[NSString stringWithFormat:@"清除已删除记录（%lu 条）",
+                                          (unsigned long)sub.deletedRuleKeys.count]
+                                   color:FLEXingDSColorAccent()];
+    }
+    return [UITableViewCell new];
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -179,12 +187,14 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     FLEXingNetworkSubscription *sub = [self subscription];
     if (!sub) return;
     BOOL hasError = sub.lastError.length > 0;
-    NSInteger section = indexPath.section;
-    NSInteger row = indexPath.row;
-    if (hasError && section == 1) return; // 错误信息行
-    if (hasError && section == 2) { /* 操作区 */ }
-    else if (!hasError && section == 1) { /* 操作区 */ }
-    else return;
+    NSInteger row = -1;
+    if (hasError) {
+        if (indexPath.section == 1) return; // 错误信息行
+        if (indexPath.section == 2) row = indexPath.row;
+    } else if (indexPath.section == 1) {
+        row = indexPath.row;
+    }
+    if (row < 0) return;
 
     if (row == 0) {
         FLEXingManagerNetworkSubscriptionManager *manager = [FLEXingManagerNetworkSubscriptionManager sharedManager];
@@ -202,7 +212,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
         [self.navigationController pushViewController:list animated:YES];
     } else if (row == 2) {
         [self presentEditAlertForSubscription:sub];
-    } else {
+    } else if (row == 3) {
         __weak typeof(self) weakSelf = self;
         FLEXingShowConfirm(@"删除订阅", @"该订阅源及其规则会被删除，本地规则不受影响。", @"删除", @"取消", YES, ^{
             FLEXingSubscriptionDetailViewController *strongSelf = weakSelf;
@@ -213,6 +223,22 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
                 return;
             }
             [strongSelf.navigationController popViewControllerAnimated:YES];
+        });
+    } else if (row == 4) {
+        __weak typeof(self) weakSelf = self;
+        NSUInteger count = sub.deletedRuleKeys.count;
+        FLEXingShowConfirm(@"清除已删除记录",
+                           [NSString stringWithFormat:@"将允许后续订阅更新重新加入这 %lu 条已删除规则。", (unsigned long)count],
+                           @"清除", @"取消", NO, ^{
+            FLEXingSubscriptionDetailViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            NSError *error = nil;
+            if (![[FLEXingNetworkRuleStore sharedStore] restoreDeletedRulesForSubscriptionID:strongSelf.subscriptionID error:&error]) {
+                FLEXingShowNotice(@"清除失败", error.localizedDescription ?: @"无法写入网络规则文件");
+                return;
+            }
+            [strongSelf reloadFromStore];
+            FLEXingShowNotice(@"已清除删除记录", @"下次更新订阅时会重新加入这些规则。");
         });
     }
 }
@@ -418,7 +444,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"订阅独立联网下载与更新：支持手动刷新、到期自动刷新、启停与删除；更新时按订阅源整体替换规则，失败或解析不到规则时保留旧规则并记录错误。订阅配置可通过「导入导出」页导入导出、按 URL 去重合并。\n\n若更新报「A data connection is not currently allowed.」或提示蜂窝数据受限：请到 FLEXing「设置 → 网络权限」点「刷新网络权限」，再到系统「设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App」中把 FLEXing 设为「WLAN 与蜂窝网络」。";
+    return @"订阅独立联网下载与更新：支持手动刷新、到期自动刷新、启停与删除；更新时按订阅源整体替换规则，失败或解析不到规则时保留旧规则并记录错误。单条订阅规则可在「查看规则」或测试台网络规则页左滑删除，删除后会记入删除列表、后续更新不会恢复；在订阅详情里可「清除已删除记录」。订阅配置可通过「导入导出」页导入导出、按 URL 去重合并。\n\n若更新报「A data connection is not currently allowed.」或提示蜂窝数据受限：请到 FLEXing「设置 → 网络权限」点「刷新网络权限」，再到系统「设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App」中把 FLEXing 设为「WLAN 与蜂窝网络」。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {

@@ -431,7 +431,7 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     if (section == 1) {
         return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求都会被记录；点一条记录可快速添加拦截 / 允许规则。WKWebView 内部子资源可能不经过本进程，因此不一定出现在这里。";
     }
-    return @"这里只列出对当前 App 生效的规则（本地规则 + 已启用订阅）。每条都能独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。本地规则可删除；订阅规则随订阅更新整体替换。";
+    return @"这里只列出对当前 App 生效的规则（本地规则 + 已启用订阅）。每条都能独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。本地规则与订阅规则都可删除；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。";
 }
 
 - (UITableViewCell *)placeholderCellWithTitle:(NSString *)title detail:(NSString *)detail {
@@ -591,10 +591,16 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     [self reloadProbeAndRules];
 }
 
-- (void)deleteLocalRule:(FLEXingNetworkRule *)rule {
+- (void)deleteRule:(FLEXingNetworkRule *)rule {
     if (rule.ruleUUID.length == 0) return;
+    BOOL isLocal = rule.subscriptionID.length == 0 || [rule.source isEqualToString:@"local"];
     NSError *error = nil;
-    BOOL ok = [[FLEXingNetworkRuleStore sharedStore] deleteLocalRuleWithUUID:rule.ruleUUID error:&error];
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    BOOL ok = isLocal
+        ? [store deleteLocalRuleWithUUID:rule.ruleUUID error:&error]
+        : [store deleteSubscriptionRuleWithUUID:rule.ruleUUID
+                                 subscriptionID:rule.subscriptionID
+                                          error:&error];
     if (!ok) {
         FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法写入网络规则文件");
         return;
@@ -745,13 +751,24 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
         FLEXingShowNotice(@"已复制", rule.pattern ?: @"");
     }]];
     if (isLocal) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"删除这条本地规则"
+        [sheet addAction:[UIAlertAction actionWithTitle:@"删除这条规则"
                                                   style:UIAlertActionStyleDestructive
                                                 handler:^(UIAlertAction *action) {
             FLEXingShowConfirm(@"删除网络规则",
                                [NSString stringWithFormat:@"「%@」会被永久删除。", rule.pattern ?: @""],
                                @"删除", @"取消", YES, ^{
-                [weakSelf deleteLocalRule:rule];
+                [weakSelf deleteRule:rule];
+            });
+        }]];
+    } else {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"删除这条订阅规则"
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+            FLEXingShowConfirm(@"删除订阅规则",
+                               [NSString stringWithFormat:@"「%@」会从订阅「%@」中移除，后续订阅更新不会恢复（可在管理端订阅详情里清除删除记录）。",
+                                rule.pattern ?: @"", rule.subscriptionName ?: rule.subscriptionID ?: @"订阅"],
+                               @"删除", @"取消", YES, ^{
+                [weakSelf deleteRule:rule];
             });
         }]];
     }

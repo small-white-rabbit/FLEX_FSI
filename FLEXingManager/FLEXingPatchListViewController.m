@@ -3219,7 +3219,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             ? @"可点选上方匹配的应用切换；规则搜索仅当前 App 内进行，空格分隔多层词（祖先 类 方法）。"
             : @"还没有规则。点右上角 + 选择应用，再在目标 App 内选取元素。";
     }
-    return @"浅橙底是置顶规则。左滑规则可删除、置顶或建副本，长按可复制规则 JSON、改动作。重启目标 App 后生效。";
+    return @"浅橙底是置顶规则。左滑规则可删除或置顶，长按可创建副本、复制规则 JSON、改动作。重启目标 App 后生效。";
 }
 
 - (NSString *)_installStatusTextForRule:(FLEXingRule *)rule {
@@ -3750,16 +3750,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }];
     pinAction.backgroundColor = UIColor.systemOrangeColor;
 
-    UIContextualAction *copyAction = [UIContextualAction
-        contextualActionWithStyle:UIContextualActionStyleNormal
-                            title:@"副本"
-                          handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
-        [self duplicateRule:rule];
-        completionHandler(YES);
-    }];
-    copyAction.backgroundColor = UIColor.systemBlueColor;
-
-    return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, pinAction, copyAction]];
+    return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, pinAction]];
 }
 
 - (UIContextMenuConfiguration *)tableView:(UITableView *)tableView

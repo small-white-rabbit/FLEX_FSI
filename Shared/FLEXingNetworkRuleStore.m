@@ -53,6 +53,7 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
     s.updateInterval = updateInterval > 0 ? updateInterval : FLEXingNetworkDefaultUpdateInterval;
     s.lastStatus = @"idle";
     s.rules = @[];
+    s.deletedRuleKeys = @[];
     return s;
 }
 
@@ -86,6 +87,7 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
     c.lastStatus = self.lastStatus;
     c.lastError = self.lastError;
     c.rules = [self.rules copy];
+    c.deletedRuleKeys = [self.deletedRuleKeys copy] ?: @[];
     return c;
 }
 
@@ -110,6 +112,7 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
         @"lastStatus": self.lastStatus ?: @"idle",
         @"lastError": self.lastError ?: @"",
         @"rules": ruleDicts,
+        @"deletedRuleKeys": self.deletedRuleKeys ?: @[],
     };
 }
 
@@ -142,6 +145,19 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
     id err = dict[@"lastError"];
     s.lastError = [err isKindOfClass:NSString.class] && ((NSString *)err).length ? err : nil;
 
+    // 已删除的订阅规则记录：解析后用于过滤 rules，避免用户删掉的规则被旧数据带回来。
+    NSMutableArray<NSString *> *deleted = [NSMutableArray array];
+    NSMutableSet<NSString *> *deletedSet = [NSMutableSet set];
+    if ([dict[@"deletedRuleKeys"] isKindOfClass:NSArray.class]) {
+        for (id item in dict[@"deletedRuleKeys"]) {
+            if (![item isKindOfClass:NSString.class] || [(NSString *)item length] == 0) continue;
+            if ([deletedSet containsObject:item]) continue;
+            [deletedSet addObject:item];
+            [deleted addObject:item];
+        }
+    }
+    s.deletedRuleKeys = [deleted copy];
+
     NSMutableArray<FLEXingNetworkRule *> *rules = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     if ([dict[@"rules"] isKindOfClass:NSArray.class]) {
@@ -153,6 +169,7 @@ static NSString *FLEXingNetStoreTrim(NSString *s) {
             rule.subscriptionID = s.subscriptionID;
             rule.subscriptionName = s.name;
             NSString *key = [rule dedupeKey];
+            if ([deletedSet containsObject:key]) continue;
             if ([seen containsObject:key]) continue;
             [seen addObject:key];
             [rules addObject:rule];
@@ -1168,6 +1185,84 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     return ok;
 }
 
+- (BOOL)deleteSubscriptionRuleWithUUID:(NSString *)uuid
+                        subscriptionID:(NSString *)subscriptionID
+                                 error:(NSError **)outError {
+    if (uuid.length == 0) return NO;
+    return [self deleteSubscriptionRulesWithUUIDs:@[uuid] subscriptionID:subscriptionID error:outError];
+}
+
+- (BOOL)deleteSubscriptionRulesWithUUIDs:(NSArray<NSString *> *)uuids
+                          subscriptionID:(NSString *)subscriptionID
+                                   error:(NSError **)outError {
+    if (subscriptionID.length == 0 || uuids.count == 0) return NO;
+    NSSet<NSString *> *targetUUIDs = [NSSet setWithArray:uuids];
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+    FLEXingNetworkSubscription *target = nil;
+    NSUInteger targetIndex = NSNotFound;
+    for (NSUInteger i = 0; i < self.subscriptionStorage.count; i++) {
+        if ([self.subscriptionStorage[i].subscriptionID isEqualToString:subscriptionID]) {
+            target = self.subscriptionStorage[i];
+            targetIndex = i;
+            break;
+        }
+    }
+    if (!target) { [self.lock unlock]; return NO; }
+    FLEXingNetworkSubscription *snapshot = [self _deepCopiedSubscription:target];
+    NSMutableArray<FLEXingNetworkRule *> *kept = [NSMutableArray arrayWithCapacity:target.rules.count];
+    NSMutableArray<NSString *> *deleted = [NSMutableArray arrayWithArray:target.deletedRuleKeys ?: @[]];
+    NSMutableSet<NSString *> *deletedSet = [NSMutableSet setWithArray:deleted];
+    NSUInteger removed = 0;
+    for (FLEXingNetworkRule *rule in target.rules) {
+        if (![targetUUIDs containsObject:rule.ruleUUID]) {
+            [kept addObject:rule];
+            continue;
+        }
+        removed++;
+        NSString *key = [rule dedupeKey];
+        if (key.length > 0 && ![deletedSet containsObject:key]) {
+            [deletedSet addObject:key];
+            [deleted addObject:key];
+        }
+    }
+    if (removed == 0) { [self.lock unlock]; return NO; }
+    target.rules = [kept copy];
+    target.deletedRuleKeys = [deleted copy];
+    BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok && targetIndex < self.subscriptionStorage.count) {
+        self.subscriptionStorage[targetIndex] = snapshot;
+    }
+    [self.lock unlock];
+    return ok;
+}
+
+- (BOOL)restoreDeletedRulesForSubscriptionID:(NSString *)subscriptionID
+                                       error:(NSError **)outError {
+    if (subscriptionID.length == 0) return NO;
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+    FLEXingNetworkSubscription *target = nil;
+    NSUInteger targetIndex = NSNotFound;
+    for (NSUInteger i = 0; i < self.subscriptionStorage.count; i++) {
+        if ([self.subscriptionStorage[i].subscriptionID isEqualToString:subscriptionID]) {
+            target = self.subscriptionStorage[i];
+            targetIndex = i;
+            break;
+        }
+    }
+    if (!target) { [self.lock unlock]; return NO; }
+    if (target.deletedRuleKeys.count == 0) { [self.lock unlock]; return YES; }
+    FLEXingNetworkSubscription *snapshot = [self _deepCopiedSubscription:target];
+    target.deletedRuleKeys = @[];
+    BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok && targetIndex < self.subscriptionStorage.count) {
+        self.subscriptionStorage[targetIndex] = snapshot;
+    }
+    [self.lock unlock];
+    return ok;
+}
+
 - (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules {
     return [self mergeLocalRules:rules preferIncomingEnabled:NO];
 }
@@ -1350,6 +1445,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         for (FLEXingNetworkRule *old in target.rules) {
             oldEnabled[[old dedupeKey]] = @(old.enabled ? 1 : 0);
         }
+        NSSet<NSString *> *deletedKeys = [NSSet setWithArray:target.deletedRuleKeys ?: @[]];
         NSMutableArray<FLEXingNetworkRule *> *cleaned = [NSMutableArray array];
         NSMutableSet<NSString *> *seen = [NSMutableSet set];
         for (FLEXingNetworkRule *incoming in newRules ?: @[]) {
@@ -1361,6 +1457,8 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             copy.subscriptionName = target.name;
             copy.ruleUUID = [NSUUID UUID].UUIDString;
             NSString *key = [copy dedupeKey];
+            // 用户主动删除过的订阅规则：后续更新即使源里还有也继续隐藏。
+            if ([deletedKeys containsObject:key]) continue;
             if ([seen containsObject:key]) continue;
             [seen addObject:key];
             NSNumber *oldState = oldEnabled[key];
@@ -1400,11 +1498,17 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         if (existing) {
             if (incoming.name.length > 0) existing.name = incoming.name;
             if (incoming.updateInterval > 0) existing.updateInterval = incoming.updateInterval;
+            NSMutableSet<NSString *> *deletedSet = [NSMutableSet setWithArray:existing.deletedRuleKeys ?: @[]];
+            for (NSString *key in incoming.deletedRuleKeys ?: @[]) {
+                if (key.length > 0) [deletedSet addObject:key];
+            }
+            existing.deletedRuleKeys = [deletedSet.allObjects copy];
             NSMutableArray<FLEXingNetworkRule *> *merged = [existing.rules mutableCopy] ?: [NSMutableArray array];
             NSMutableSet<NSString *> *seen = [NSMutableSet set];
             for (FLEXingNetworkRule *r in merged) [seen addObject:[r dedupeKey]];
             for (FLEXingNetworkRule *r in incoming.rules) {
                 NSString *key = [r dedupeKey];
+                if ([deletedSet containsObject:key]) continue;
                 if ([seen containsObject:key]) continue;
                 FLEXingNetworkRule *copy = [r copy];
                 copy.ruleUUID = [NSUUID UUID].UUIDString;
@@ -1420,11 +1524,16 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             FLEXingNetworkSubscription *copy = [incoming copy];
             copy.subscriptionID = [NSUUID UUID].UUIDString;
             copy.enabled = incoming.enabled;
+            NSSet<NSString *> *deletedKeys = [NSSet setWithArray:copy.deletedRuleKeys ?: @[]];
+            NSMutableArray<FLEXingNetworkRule *> *keptRules = [NSMutableArray arrayWithCapacity:copy.rules.count];
             for (FLEXingNetworkRule *r in copy.rules) {
+                if ([deletedKeys containsObject:[r dedupeKey]]) continue;
                 r.source = @"subscription";
                 r.subscriptionID = copy.subscriptionID;
                 r.subscriptionName = copy.name;
+                [keptRules addObject:r];
             }
+            copy.rules = [keptRules copy];
             [self.subscriptionStorage addObject:copy];
             byURL[url] = copy;
             added++;
