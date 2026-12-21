@@ -73,6 +73,7 @@ static NSInteger FLEXingGroupRank(NSString *title) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"智能识别 · 全局类";
+    self.tableView.allowsSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelection = NO;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
@@ -427,13 +428,36 @@ static NSInteger FLEXingGroupRank(NSString *title) {
     return cell;
 }
 
+/// 行是否是可勾选的候选（「显示全部低分候选」行、空态行、越界行都不可勾选）。
+- (BOOL)_isCandidateIndexPath:(NSIndexPath *)indexPath {
+    if (!indexPath) return NO;
+    NSArray *sections = [self _visibleSections];
+    if (sections.count == 0) return NO;
+    if (indexPath.section < 0 || indexPath.section >= (NSInteger)sections.count) return NO;
+    NSArray *candidates = sections[(NSUInteger)indexPath.section][@"candidates"];
+    return indexPath.row >= 0 && indexPath.row < (NSInteger)candidates.count;
+}
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 只有候选行可勾选：空态行 /「显示全部低分候选」行不出现勾选框。
+    return [self _isCandidateIndexPath:indexPath];
+}
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+    return [self _isCandidateIndexPath:indexPath];
+}
+
 - (NSIndexPath *)tableView:(UITableView *)tableView willSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     NSArray *sections = [self _visibleSections];
     if (indexPath.section >= (NSInteger)sections.count) return nil;
     NSArray *candidates = sections[(NSUInteger)indexPath.section][@"candidates"];
     BOOL isLast = (indexPath.section == (NSInteger)sections.count - 1);
     BOOL hasMore = ([self _hiddenLowScoreCount] > 0);
-    if (isLast && hasMore && indexPath.row >= (NSInteger)candidates.count) return indexPath;
+    if (isLast && hasMore && indexPath.row >= (NSInteger)candidates.count) {
+        // 「显示全部低分候选」行只在非编辑态可点；批量态不可勾选。
+        return tableView.isEditing ? nil : indexPath;
+    }
     if (indexPath.row >= (NSInteger)candidates.count) return nil;
     return indexPath;
 }

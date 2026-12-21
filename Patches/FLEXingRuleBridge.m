@@ -184,6 +184,7 @@ static void FLEXingRuleBridgeLayoutInfoHeader(UITableView *tableView,
     self.tableView.estimatedRowHeight = 64.0;
 
     // ─── 批量选择 ────────────────────────────────────────────────────────────
+    self.tableView.allowsSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelection = NO;
     self.batchToggleItem = [[UIBarButtonItem alloc] initWithTitle:@"批量"
@@ -301,7 +302,21 @@ static void FLEXingRuleBridgeLayoutInfoHeader(UITableView *tableView,
 // iOS 13+ 原生两指拖选：与右上角「批量」按钮共用同一套多选状态。
 - (BOOL)tableView:(UITableView *)tableView
 shouldBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
-    return (self.items.count > 0);
+    if (!indexPath || indexPath.row < 0 || indexPath.row >= (NSInteger)self.items.count) return NO;
+    // 已释放的视图行不可勾选，也不启动两指拖选。
+    return self.items[(NSUInteger)indexPath.row].view != nil;
+}
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 占位行 /「（已释放）」行不出现勾选框。
+    if (!indexPath || indexPath.row < 0 || indexPath.row >= (NSInteger)self.items.count) return NO;
+    return self.items[(NSUInteger)indexPath.row].view != nil;
+}
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!indexPath || indexPath.row < 0 || indexPath.row >= (NSInteger)self.items.count) return NO;
+    return self.items[(NSUInteger)indexPath.row].view != nil;
 }
 
 - (void)tableView:(UITableView *)tableView
@@ -370,6 +385,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
                                       reuseIdentifier:@"ChildViewCell"];
     }
     cell.indentationWidth = 12.0;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.editingAccessoryType = UITableViewCellAccessoryNone;
     cell.textLabel.textColor = UIColor.labelColor;
     cell.textLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
@@ -524,6 +541,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     // 副标题允许两行（建议 + 原因 + 类名），固定 44pt 会把第二行压到下一行上。
     self.tableView.estimatedRowHeight = 72.0;
+    self.tableView.allowsSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelection = NO;
 
@@ -666,7 +684,20 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 // iOS 13+ 原生两指拖选：与右上角「批量」按钮共用同一套多选状态。
 - (BOOL)tableView:(UITableView *)tableView
 shouldBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
-    return (self.candidates.count > 0);
+    if (!indexPath || indexPath.row < 0) return NO;
+    return indexPath.row < (NSInteger)self.candidates.count;
+}
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 空态占位行（「没有明显相关的方法」）不可勾选，编辑态也不出现勾选框。
+    if (!indexPath || indexPath.row < 0) return NO;
+    return indexPath.row < (NSInteger)self.candidates.count;
+}
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!indexPath || indexPath.row < 0) return NO;
+    return indexPath.row < (NSInteger)self.candidates.count;
 }
 
 - (void)tableView:(UITableView *)tableView
@@ -739,13 +770,17 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     cell.accessoryType = self.tableView.editing
         ? UITableViewCellAccessoryNone
         : UITableViewCellAccessoryDisclosureIndicator;
+    cell.editingAccessoryType = UITableViewCellAccessoryNone;
 
     if (self.candidates.count == 0) {
         cell.textLabel.text = @"没有明显相关的方法";
         cell.detailTextLabel.text = self.onRequestAllMethods
             ? @"点此打开 FLEX 完整方法列表手动查找"
             : @"可以换一个页面再分析，或在 FLEX 中手动查找";
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        // 占位行只在非编辑态显示箭头（点击打开完整方法列表）；批量态不可勾选、也不显示箭头。
+        cell.accessoryType = self.tableView.editing
+            ? UITableViewCellAccessoryNone
+            : UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
 
@@ -785,7 +820,12 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (NSIndexPath *)tableView:(UITableView *)tableView willSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (self.candidates.count == 0) return nil;
+    if (self.tableView.editing) {
+        // 编辑态只有候选行可勾选；占位行不出现勾选框、也不能被选中。
+        if (!indexPath || indexPath.row < 0) return nil;
+        return indexPath.row < (NSInteger)self.candidates.count ? indexPath : nil;
+    }
+    // 非编辑态放行占位行，让 didSelectRow 能触发「打开完整方法列表」。
     return indexPath;
 }
 

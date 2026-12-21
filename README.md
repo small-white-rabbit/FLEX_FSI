@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.1-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.2-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -688,6 +688,13 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.2：修复 ads 潜在广告类加入规则后列表不刷新；网络规则页补齐手势多选；不可选行不再出现勾选框**
+
+- ads（全局广告探索）「潜在广告类」加入规则后原列表不变化：根因是清扫阶段把「属于启动链路 / 已有方法根治」的类级规则抑制套用到了潜在广告类上，用户勾选的静态候选被静默跳过；现在该抑制只作用于当前界面真实出现的视图项，潜在广告类勾选后必定生成 L2 类级规则。保存后立即按 store 内存快照重算「已加入」状态、清掉已加入行的勾选、刷新页头摘要与分区标题里的「已加入 N」，不再依赖 0.15s 后的热重载通知；完成弹窗如实列出「已有规则被跳过 / 无法生成被跳过」条数，全部已存在时不再显示「新增 0 条」的含糊成功文案。
+- 规则存储（`FLEXingRuleStore`）保存失败不再假装成功：注入进程共享目录与容器镜像两边都写失败时 `saveLocalRule:` / `saveLocalRulesMerged:` 返回 `NO` 并带出错误，避免调用方提示成功、随后热重载读回旧文件把刚加的规则抹掉。
+- 网络页补齐手势批量选择：FLEX 面板「网络监控」页支持两指按住记录拖动进入多选并连续勾选；管理端「网络规则」页（含订阅过滤模式）新增右上角「选择」/「完成」、两指拖动自动进入多选、编辑态隐藏开关可沿勾选框滑选、底部工具栏批量启用 / 停用 / 删除（本地规则与订阅规则分别走批量接口，订阅规则删除记入删除记录）。
+- 举一反三修复多选列表里不可选行仍出现勾选框：ads 页（证据分区 / 已加入 / 仅停用 / 冲突 / 低分数据层 / 混合宿主 / 启动链路抑制行，`canEditRow` + `willSelect` + `shouldIndent` 与勾选框、全选、计数同一口径）；「从 Explorer 选取方法」方法列表（签名完全无法安装的方法不可勾选、不参与全选 / 计数 / 批量添加）；方法选择树批量态（类行 / 占位行不出现勾选框）；测试台方法规则列表（仅规则行可勾选，App 搜索行 / 跨 App 命中行 / 占位行不出现勾选框）；单 App 设置页（编辑态非规则分区行返回 `nil`）；全局类批量选择（空态行 / 「显示全部低分候选」行不可勾选）；子视图选择器与智能方法选择器（占位行 / 已释放行不可勾选、不显示箭头）；网络监控页（规则入口行 / 空态占位行不出现勾选框）。
 
 **3.7.1：首页运行状态卡只展示已启用规则**
 

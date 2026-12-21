@@ -5681,6 +5681,10 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 - (BOOL)_hasExistingPreciseRuleForGroup:(FLEXingGlobalAdGroup *)group
                                   rules:(NSArray<FLEXingRule *> *)rules;
 - (void)_addListHostClass:(id)object to:(NSMutableOrderedSet<NSString *> *)set;
+/// 该行是否真的能被勾选并参与清扫（不可选的行不出现勾选框）。
+- (BOOL)_canSelectRowAtIndexPath:(NSIndexPath *)indexPath;
+/// 该行对应的类 / 方法组是否已经写入规则（清扫后据此清掉勾选）。
+- (BOOL)_isAppliedRowAtIndexPath:(NSIndexPath *)indexPath;
 @end
 
 @implementation FLEXingGlobalAdScoutController
@@ -6230,10 +6234,10 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     NSMutableArray<NSIndexPath *> *paths = [NSMutableArray array];
     NSInteger section = [self _staticSectionIndex];
     for (NSInteger row = 0; row < (NSInteger)self.staticGroups.count; row++) {
-        FLEXingGlobalAdGroup *group = self.staticGroups[(NSUInteger)row];
-        // 已有规则的类不该再被扫一遍，局部全选只覆盖尚未添加的类。
-        if (group.hasExistingRule || group.hasPreciseRule || group.hasMethodRule) continue;
-        [paths addObject:[NSIndexPath indexPathForRow:row inSection:section]];
+        NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:section];
+        // 与行勾选框同一口径：已有规则（含仅停用）/ 不可清扫的行不再纳入全选。
+        if (![self _canSelectRowAtIndexPath:path]) continue;
+        [paths addObject:path];
     }
     return paths;
 }
@@ -7480,6 +7484,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         [strongSelf _refreshAppliedState];
         [strongSelf.tableView reloadData];
         for (NSIndexPath *path in selected) {
+            // 已加入规则的行走过 willSelect 会被系统拒绝；这里也跳过，避免「已加入」行仍显示勾选。
+            if (![strongSelf _canSelectRowAtIndexPath:path]) continue;
             NSInteger sections = [strongSelf.tableView numberOfSections];
             if (path.section < 0 || path.section >= sections) continue;
             if (path.row < 0 ||
@@ -7488,6 +7494,9 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
                                               animated:NO
                                         scrollPosition:UITableViewScrollPositionNone];
         }
+        // 页头摘要里的「潜在广告类 N 个（已加入 M）」也要跟着规则变化刷新，
+        // 否则规则加进去了、列表行也变了，页头数字还是旧的。
+        [strongSelf _setHeaderText:[strongSelf _scanSummaryText]];
         [strongSelf _updateCleanButton];
     };
     if ([NSThread isMainThread]) apply();
@@ -7882,17 +7891,74 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     return section == expected;
 }
 
+/// 可勾选行集合（视图分区 + 方法分区里真正能清扫的行）。只读证据分区、
+/// 已加入 / 仅停用、以及清扫时必然被跳过的行都不算，避免「全选 / 计数」把不可选行算进去。
 - (NSArray<NSIndexPath *> *)_allIndexPaths {
     NSMutableArray<NSIndexPath *> *paths = [NSMutableArray array];
     for (NSInteger row = 0; row < (NSInteger)self.groups.count; row++) {
-        [paths addObject:[NSIndexPath indexPathForRow:row inSection:0]];
+        NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:0];
+        if ([self _canSelectRowAtIndexPath:path]) [paths addObject:path];
     }
     if (self.methodGroups.count > 0) {
         for (NSInteger row = 0; row < (NSInteger)self.methodGroups.count; row++) {
-            [paths addObject:[NSIndexPath indexPathForRow:row inSection:1]];
+            NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:1];
+            if ([self _canSelectRowAtIndexPath:path]) [paths addObject:path];
         }
     }
     return paths;
+}
+
+/// 行是否真的能被勾选并参与清扫：
+/// · 证据分区只读、扫描中、越界行一律不可选；
+/// · 已有类级规则（启用或仅停用）的类：清扫会按去重键跳过不覆盖，勾选没有意义；
+/// · 清扫阶段会被直接跳过的类别（低分 / 数据层 / 冲突 / 混合宿主 / 启动链路已由方法根治）不可选。
+/// 不可选的行在编辑态不显示勾选框，也不会被「全选」带上。
+- (BOOL)_canSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!indexPath || self.scanning) return NO;
+    if ([self _isEvidenceSection:indexPath.section]) return NO;
+    if ([self _isMethodSection:indexPath.section]) {
+        if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.methodGroups.count) return NO;
+        FLEXingGlobalAdMethodGroup *group = self.methodGroups[(NSUInteger)indexPath.row];
+        if (group.suggestions.count == 0) return NO;
+        // 全部建议都已落成规则：再清扫不会有任何变化。
+        return group.addedCount < (NSInteger)group.suggestions.count;
+    }
+    BOOL isStatic = [self _isStaticSection:indexPath.section];
+    if (!isStatic && indexPath.section != 0) return NO;
+    NSArray<FLEXingGlobalAdGroup *> *list = isStatic ? self.staticGroups : self.groups;
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)list.count) return NO;
+    FLEXingGlobalAdGroup *group = list[(NSUInteger)indexPath.row];
+    // 类级规则已存在（启用中或仅停用）：清扫一律跳过，不覆盖、不重新启用。
+    if (group.hasExistingRule || group.hasDisabledRule) return NO;
+    if (group.action == FLEXingScoutActionTemporary ||
+        group.action == FLEXingScoutActionDataLayerOnly) return NO;
+    if (group.conflicted) return NO;
+    if (group.broadHost && !group.preciseTarget) return NO;
+    if (!isStatic && !group.isLaunchHost) {
+        BOOL launchHostAvailable = self.launchHostClassNames.count > 0;
+        BOOL launchKillAvailable = self.launchMethodKeys.count > 0 && !launchHostAvailable;
+        if ((launchKillAvailable || launchHostAvailable) &&
+            (group.adType == FLEXingAdTypeLaunch ||
+             FLEXingScoutClassInLaunchChain(group.className, self.launchChainFamilies))) return NO;
+    }
+    return YES;
+}
+
+/// 行对应的类 / 方法组是否已经写入规则（清扫完成后据此清掉勾选）。
+- (BOOL)_isAppliedRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!indexPath || [self _isEvidenceSection:indexPath.section]) return NO;
+    if ([self _isMethodSection:indexPath.section]) {
+        if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.methodGroups.count) return NO;
+        FLEXingGlobalAdMethodGroup *group = self.methodGroups[(NSUInteger)indexPath.row];
+        return group.suggestions.count > 0 &&
+               group.addedCount >= (NSInteger)group.suggestions.count;
+    }
+    BOOL isStatic = [self _isStaticSection:indexPath.section];
+    NSArray<FLEXingGlobalAdGroup *> *list = isStatic ? self.staticGroups : self.groups;
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)list.count) return NO;
+    FLEXingGlobalAdGroup *group = list[(NSUInteger)indexPath.row];
+    return group.hasExistingRule || group.hasPreciseRule || group.hasMethodRule ||
+           group.hasDisabledRule;
 }
 
 #pragma mark - Table
@@ -7911,12 +7977,20 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    // 证据分区只读：不出现多选勾选框，也不会被「全选 / 清扫」带上。
-    return ![self _isEvidenceSection:indexPath.section];
+    // 只有真正能勾选并参与清扫的行才出现多选勾选框：证据分区只读、已加入 / 仅停用、
+    // 以及清扫时会被跳过的行都不显示勾选框。
+    return [self _canSelectRowAtIndexPath:indexPath];
 }
 
 - (BOOL)tableView:(UITableView *)tableView shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
-    return ![self _isEvidenceSection:indexPath.section];
+    return [self _canSelectRowAtIndexPath:indexPath];
+}
+
+- (NSIndexPath *)tableView:(UITableView *)tableView willSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 证据分区行虽然不可勾选，但点按要触发配置跳转，仍放行给 didSelectRow 处理（canEdit 为 NO
+    // 不会出现勾选框）；其余不可选行直接拒绝，避免出现「点了只出现勾选框但清扫什么都不做」。
+    if ([self _isEvidenceSection:indexPath.section]) return indexPath;
+    return [self _canSelectRowAtIndexPath:indexPath] ? indexPath : nil;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -7981,6 +8055,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
                           [entry[@"kind"] isEqualToString:@"configCandidate"] ||
                           [entry[@"action"] length] > 0;
         cell.accessoryType = actionable ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+        // 复用行可能残留上一行的 editingAccessoryType（勾选标记）；证据分区只读，编辑态也不能出现勾。
+        cell.editingAccessoryType = cell.accessoryType;
         return cell;
     }
 
@@ -8140,7 +8216,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
 // 单指滑选也是系统自带行为。不挂任何自定义手势，避免抢占 MultipleSelectionInteraction。
 - (BOOL)tableView:(UITableView *)tableView
 shouldBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
-    return !self.scanning && ![self _isEvidenceSection:indexPath.section];
+    // 与勾选框同一口径：不可选行不启动两指拖选。
+    return [self _canSelectRowAtIndexPath:indexPath];
 }
 
 - (void)tableView:(UITableView *)tableView
@@ -8795,6 +8872,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
     NSInteger hiddenCount = 0, skipTriggered = 0, collapsedCount = 0, closeMethodTriggered = 0;
     NSInteger appliedViewCount = 0;
     NSInteger generatedPersistent = 0, generatedCollapse = 0, generatedSkip = 0;
+    NSInteger skippedExisting = 0, skippedUnsupported = 0;
 
     // ── 启动广告优先「根除」──
     // 开屏只写类级隐藏规则等于只盖住画面：广告对象照样请求、执行、占时间，换个跳过
@@ -8843,7 +8921,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
     for (FLEXingGlobalAdGroup *group in groups) {
         // 精准度双保险：混合内容宿主绝不整块 hidden / 折叠，
         // 即使清单数据来自旧缓存也不能把正常内容一起抹掉。
-        if (group.broadHost && !group.preciseTarget) continue;
+        if (group.broadHost && !group.preciseTarget) { skippedUnsupported++; continue; }
         if (!group.isStatic) {
             for (UIView *view in group.views) {
                 if (!view) continue;
@@ -8896,8 +8974,8 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
 
         // 低分 / 冲突 / 共用 Cell 类：绝不生成类级规则（误杀兜底）。
         if (group.action == FLEXingScoutActionTemporary ||
-            group.action == FLEXingScoutActionDataLayerOnly) continue;
-        if (group.conflicted) continue;
+            group.action == FLEXingScoutActionDataLayerOnly) { skippedUnsupported++; continue; }
+        if (group.conflicted) { skippedUnsupported++; continue; }
 
         // 广告类族记忆：用户逐条确认执行过的清扫结果，就是「这确实是广告」的可靠证据。
         // 记进目标 App 自己的容器后，下次冷启动同族换样式子类（类名不带 ad token）
@@ -8911,15 +8989,22 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
         // 方法控制点（倒计时归零 / 拦截请求）才是「不启动广告」。
         // 判定用链路家族而不是 adType：合并后的代表行可能是被纠正过的启动类型，
         // 也可能来自同族的 Imp / Mediator 层。
-        if (!group.isLaunchHost && (launchKillAvailable || launchHostAvailable) &&
+        // 注意：这条抑制只针对「当前界面真实出现的视图项」；「潜在广告类」是用户在
+        // 列表里明确勾选要加入规则的类（当前界面没有实例、只能靠类级规则生效），
+        // 不能因为开了方法根治就被静默丢弃 —— 否则勾选后列表永远不变。
+        if (!group.isStatic && !group.isLaunchHost &&
+            (launchKillAvailable || launchHostAvailable) &&
             (group.adType == FLEXingAdTypeLaunch ||
-             FLEXingScoutClassInLaunchChain(group.className, self.launchChainFamilies))) continue;
+             FLEXingScoutClassInLaunchChain(group.className, self.launchChainFamilies))) {
+            skippedUnsupported++;
+            continue;
+        }
 
         FLEXingRule *rule = [self _draftRuleForGroup:group bundleID:bundleID];
-        if (!rule) continue;
+        if (!rule) { skippedUnsupported++; continue; }
 
         NSString *key = [rule deduplicationKey];
-        if (key.length == 0 || [seenKeys containsObject:key]) continue;
+        if (key.length == 0 || [seenKeys containsObject:key]) { skippedUnsupported++; continue; }
         [seenKeys addObject:key];
 
         FLEXingRule *existing = nil;
@@ -8928,6 +9013,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
         }
         if (existing) {
             // 已存在的规则（包括用户手动停用的规则）一律不覆盖、不重新启用。
+            skippedExisting++;
             continue;
         }
         [rulesToSave addObject:rule];
@@ -8952,7 +9038,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
         for (FLEXingAdControlSuggestion *suggestion in group.suggestions) {
             FLEXingRule *rule = [FLEXingAdControlHeuristics draftRuleFromSuggestion:suggestion
                                                                            bundleID:bundleID];
-            if (!rule) continue;
+            if (!rule) { skippedUnsupported++; continue; }
             rule.enabled = YES;
             rule.appVersionCreated = self.appVersion;
             rule.note = [NSString stringWithFormat:@"%@ 全局探索生成的数据/方法控制点：%@",
@@ -8968,6 +9054,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
             }
             if (existing) {
                 // 已存在的规则（包括停用规则）一律不覆盖、不重新启用。
+                skippedExisting++;
                 continue;
             }
             [rulesToSave addObject:rule];
@@ -8993,10 +9080,22 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
         NSError *error = nil;
         saved = [[FLEXingRuleStore sharedStore] saveLocalRulesMerged:rulesToSave error:&error];
     }
-    [[FLEXingRuleInstaller sharedInstaller] reloadRules];
+    // 保存成功后立刻按 store 内存快照重算「已加入」状态（saveLocalRulesMerged 已在锁内
+    // 更新内存表，不依赖 0.15s 后的热重载通知），保证原列表马上出现「已加入 / 已停用」变化。
     [self _refreshAppliedState];
+    // 已写入规则的行清掉勾选：既避免重复清扫，也让「已加入」的视觉变化一眼可见。
+    NSArray<NSIndexPath *> *selectedBeforeReload =
+        [self.tableView indexPathsForSelectedRows copy] ?: @[];
+    for (NSIndexPath *path in selectedBeforeReload) {
+        if ([self _isAppliedRowAtIndexPath:path]) {
+            [self.tableView deselectRowAtIndexPath:path animated:NO];
+        }
+    }
     [self.tableView reloadData];
     [self _updateCleanButton];
+    // 页头摘要与分区标题里的「已加入 N」同步刷新，不能只刷新行。
+    [self _setHeaderText:[self _scanSummaryText]];
+    [[FLEXingRuleInstaller sharedInstaller] reloadRules];
 
     NSString *skipResult = [self _adSkipFallbackEnabled]
         ? [NSString stringWithFormat:@"（备用跳过已开：关闭方法 %ld 次 / 跳过控件 %ld 次，失败均隐藏兜底）",
@@ -9009,17 +9108,37 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
         skipResult = [skipResult stringByAppendingString:
             @"；启动广告已改为方法级根除（倒计时归零 / 拦截请求 / 不启动），未再写类级隐藏规则"];
     }
-    NSString *message = saved
-        ? [NSString stringWithFormat:
-            @"已处理 %ld 个视图（其中 %ld 个直接隐藏、%ld 个复用 Cell 只坍陷 contentView），生成/更新 %lu 条持久规则。\n"
-            @"启动/插屏 %ld 条%@ · 横幅/悬浮 %ld 条 · 信息流折叠 %ld 条（已折叠 %ld 个 Cell 内容）。\n"
+    NSMutableString *skipNote = [NSMutableString string];
+    if (skippedExisting > 0) {
+        [skipNote appendFormat:@"\n· 已有相同规则（含已停用）被跳过 %ld 条：不覆盖、不重新启用，可在独立管理 App 里启停 / 删除。",
+         (long)skippedExisting];
+    }
+    if (skippedUnsupported > 0) {
+        [skipNote appendFormat:@"\n· 无法生成规则被跳过 %ld 条（低分 / 冲突 / 混合宿主 / 通用结构类等）。",
+         (long)skippedUnsupported];
+    }
+    NSString *message = nil;
+    if (!saved) {
+        message = @"视图已临时隐藏，但规则保存失败，重启后可能恢复。请检查存储权限。";
+    } else if (rulesToSave.count == 0) {
+        message = [NSString stringWithFormat:
+            @"本次没有新增持久规则（已有相同规则或无法生成）。\n"
+            @"已处理 %ld 个视图（其中 %ld 个直接隐藏、%ld 个复用 Cell 只坍陷 contentView）。%@\n"
+            @"规则已按当前 App 版本记录特征指纹；如需关闭或删除，请在独立管理 App 里操作。",
+            (long)appliedViewCount, (long)hiddenCount, (long)collapsedCount,
+            skipNote.length > 0 ? skipNote : @"\n· 选中的项均已存在规则。"];
+    } else {
+        message = [NSString stringWithFormat:
+            @"已处理 %ld 个视图（其中 %ld 个直接隐藏、%ld 个复用 Cell 只坍陷 contentView），新增 %lu 条持久规则。\n"
+            @"启动/插屏 %ld 条%@ · 横幅/悬浮 %ld 条 · 信息流折叠 %ld 条（已折叠 %ld 个 Cell 内容）。%@\n"
             @"清单只收录高置信广告（>=80），低分 / 冲突项未列入。\n"
             @"规则已按当前 App 版本记录特征指纹；如需关闭或删除，请在独立管理 App 里操作。",
             (long)appliedViewCount, (long)hiddenCount, (long)collapsedCount,
             (unsigned long)rulesToSave.count,
             (long)generatedSkip, skipResult,
-            (long)generatedPersistent, (long)generatedCollapse, (long)collapsedCount]
-        : @"视图已临时隐藏，但规则保存失败，重启后可能恢复。请检查存储权限。";
+            (long)generatedPersistent, (long)generatedCollapse, (long)collapsedCount,
+            skipNote];
+    }
     [self _showAlertWithTitle:saved ? @"全局清扫完成" : @"保存失败"
                      message:message
                      onClose:NO];

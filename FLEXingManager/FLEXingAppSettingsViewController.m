@@ -1256,12 +1256,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 - (NSIndexPath *)tableView:(UITableView *)tableView willSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     if (!tableView.isEditing) return indexPath;
-    // 多选编辑时非规则行不可勾选（批量启用/停用/删除只作用于规则）。
-    if (indexPath.section == FLEXingAppSettingsSectionRules &&
-        indexPath.row >= (NSInteger)self.rules.count) {
-        return nil;
-    }
-    return indexPath;
+    // 多选编辑时只有规则行可勾选（批量启用/停用/删除只作用于规则）；
+    // 其它分区的开关行、导航行与占位行一律不可选，也不能出现勾选框。
+    BOOL isRuleRow = indexPath.section == FLEXingAppSettingsSectionRules &&
+                     indexPath.row < (NSInteger)self.rules.count;
+    return isRuleRow ? indexPath : nil;
 }
 
 - (BOOL)tableView:(UITableView *)tableView shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {

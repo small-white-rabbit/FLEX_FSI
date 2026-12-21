@@ -3712,10 +3712,25 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 // 单行左滑（swipe-to-delete）不应触发多选工具栏，只在 allowsMultipleSelectionDuringEditing 路径下显示
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
-    // allowsMultipleSelectionDuringEditing = YES 时系统自动用 checkmark，
-    // 这个返回值在多选编辑模式下实际被忽略；但需要返回 Delete 以防止系统
-    // 在进入 setEditing: 时因为 None 而不显示任何编辑控件。
-    return UITableViewCellEditingStyleDelete;
+    // 只有规则行需要编辑控件（多选勾选框）；App 搜索行 / 跨 App 命中行 / 空态占位行
+    // 不参与批量操作，返回 None 让系统不画勾选框。
+    return [self ruleAtIndexPath:indexPath] ? UITableViewCellEditingStyleDelete
+                                            : UITableViewCellEditingStyleNone;
+}
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 编辑态只允许规则行勾选：其它行（切换 App 的搜索行、占位行）不出现勾选框。
+    return self.displayMode != 1 && [self ruleAtIndexPath:indexPath] != nil;
+}
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+    return self.displayMode != 1 && [self ruleAtIndexPath:indexPath] != nil;
+}
+
+- (NSIndexPath *)tableView:(UITableView *)tableView willSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!tableView.isEditing) return indexPath;
+    return [self ruleAtIndexPath:indexPath] ? indexPath : nil;
 }
 
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView

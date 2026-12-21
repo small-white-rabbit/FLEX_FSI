@@ -77,6 +77,7 @@
 - (nullable FLEXingNetworkProbeEntry *)entryAtIndexPath:(NSIndexPath *)indexPath;
 - (void)reloadTablePreservingSelection;
 - (void)enterSelectMode;
+- (BOOL)enterSelectModeAnimated:(BOOL)animated reload:(BOOL)reload;
 - (void)exitSelectMode;
 - (void)toggleSelectAll;
 - (void)updateSelectionToolbar;
@@ -123,6 +124,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 64.0;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.tableView.allowsSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelection = NO;
 
@@ -543,22 +545,39 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 #pragma mark - 多选批量操作
 
 - (void)enterSelectMode {
-    if (self.tableView.isEditing) return;
+    [self enterSelectModeAnimated:YES reload:YES];
+}
+
+/// reload=NO 用于两指拖动自动进入：手势进行中不整表 reloadData，否则行位移会打断拖动多选。
+- (BOOL)enterSelectModeAnimated:(BOOL)animated reload:(BOOL)reload {
+    if (self.tableView.isEditing) return YES;
     if (self.filteredEntries.count == 0) {
-        FLEXingShowNotice(@"暂无可选择的记录",
-            self.searchQuery.length > 0
-                ? @"当前搜索词下没有网络活动，请调整或清空搜索词后再试。"
-                : @"还没有探测到网络活动，先在目标 App 里触发网络请求。");
-        return;
+        if (reload) {
+            FLEXingShowNotice(@"暂无可选择的记录",
+                self.searchQuery.length > 0
+                    ? @"当前搜索词下没有网络活动，请调整或清空搜索词后再试。"
+                    : @"还没有探测到网络活动，先在目标 App 里触发网络请求。");
+        }
+        return NO;
     }
-    [self.tableView setEditing:YES animated:YES];
+    [self.tableView setEditing:YES animated:animated];
     self.navigationItem.leftBarButtonItem = nil;
     self.navigationItem.rightBarButtonItems = @[self.doneItem];
-    [self.navigationController setToolbarHidden:NO animated:YES];
+    [self.navigationController setToolbarHidden:NO animated:animated];
     self.title = @"选择网络活动";
-    [self.tableView reloadData];
+    if (reload) {
+        [self.tableView reloadData];
+    } else {
+        // setEditing 不会重新走 cellForRow：已显示行的右侧箭头仍在，这里就地隐藏，
+        // 避免重新布局打乱正在进行的拖动多选。
+        for (UITableViewCell *cell in self.tableView.visibleCells) {
+            cell.accessoryType = UITableViewCellAccessoryNone;
+            cell.editingAccessoryType = UITableViewCellAccessoryNone;
+        }
+    }
     [self updateSelectionToolbar];
     FLEXingApplyUniformAppearance(self);
+    return YES;
 }
 
 - (void)exitSelectMode {
@@ -733,7 +752,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求只记录在当前 App 内存（最多 400 条），不写盘、不上传；点一条记录可一键添加拦截 / 允许规则，右上角「选择」可多选批量拦截 / 允许 / 复制。";
+        return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求只记录在当前 App 内存（最多 400 条），不写盘、不上传；点一条记录可一键添加拦截 / 允许规则，右上角「选择」可多选批量拦截 / 允许 / 复制，也可两指按住记录拖动快速多选。";
     }
     return @"这里只展示当前 App 生效的网络规则数量；点上方行进入完整网络规则页，可查看 URL 样本、逐条独立开关（仅影响当前 App）或新增规则。";
 }
@@ -811,6 +830,36 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
            editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
     // 多选态只做勾选，不显示删除 / 插入控件。
     return UITableViewCellEditingStyleNone;
+}
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 只有实时网络活动行可以勾选；「查看全部网络规则」行与空态占位行不出现勾选框。
+    return [self entryAtIndexPath:indexPath] != nil;
+}
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+    return [self entryAtIndexPath:indexPath] != nil;
+}
+
+#pragma mark - 两指拖动多选（与网络规则页 / 方法规则列表一致）
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
+    // 仅真实记录行允许两指拖动进入多选；占位行 / 规则入口行不响应。
+    return [self entryAtIndexPath:indexPath] != nil;
+}
+
+- (void)tableView:(UITableView *)tableView
+didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
+    if (!self.tableView.isEditing) {
+        // 手势进行中不整表重建、不做动画，避免行位移导致漏选。
+        [self enterSelectModeAnimated:NO reload:NO];
+    }
+}
+
+- (void)tableViewDidEndMultipleSelectionInteraction:(UITableView *)tableView {
+    [self updateSelectionToolbar];
 }
 
 - (NSIndexPath *)tableView:(UITableView *)tableView

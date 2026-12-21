@@ -878,7 +878,7 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
         NSString *name = self.allClasses[(NSUInteger)ip.row];
         FLEXingPickerDecorateClassCell(cell, name,
             [self.classRuleCounts[name] unsignedIntegerValue], nil);
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (!tv.isEditing) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
 
@@ -892,7 +892,8 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
         if (!methodOnly) cell.indentationLevel = 1;
         FLEXingPickerDecorateMethodCell(cell, entry, [self _builtCountForEntry:entry], YES,
                                         methodOnly ? row.className : nil);
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        // 批量态只保留左侧勾选框：右侧箭头在编辑态会挤占空间、也容易让人误以为还能点进去。
+        if (!tv.isEditing) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
 
@@ -902,6 +903,8 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
         // 展开 / 收起下方命中方法，避免「点类只是想看全部方法、结果把方法收起来了」。
         FLEXingPickerDecorateClassCell(cell, row.className, classBuilt,
             [NSString stringWithFormat:@"%ld 个匹配方法 · 点按进入全部方法", (long)row.methodCount]);
+        // 批量态类行不可勾选（canEditRow 返回 NO，不出现勾选框），但右侧 ▾ / ▸ 仍可用：
+        // 展开后下方方法行才是可勾选对象。
         UIButton *chevron = [UIButton buttonWithType:UIButtonTypeSystem];
         [chevron setTitle:(row.expanded ? @"▾" : @"▸") forState:UIControlStateNormal];
         chevron.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
@@ -913,9 +916,19 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
         cell.accessoryView = chevron;
     } else {
         FLEXingPickerDecorateClassCell(cell, row.className, classBuilt, nil);
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (!tv.isEditing) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
     return cell;
+}
+
+- (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip {
+    // 只有方法行能勾选；类行、占位行不可选，编辑态也不出现勾选框。
+    return [self _entryAtIndexPath:ip] != nil;
+}
+
+- (BOOL)tableView:(UITableView *)tv
+shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip {
+    return [self _entryAtIndexPath:ip] != nil;
 }
 
 // 批量态：只有方法行可勾选，类行 / 占位行不可选。
@@ -1093,6 +1106,10 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 @property (nonatomic, assign) NSInteger filterGroup;
 @property (nonatomic, strong) UIBarButtonItem *filterItem;
 - (void)_showBatchAlert:(NSString *)message;
+/// 该方法能否作为可勾选的批量添加对象（签名完全不可安装的不出现勾选框）。
+- (BOOL)_isEntrySelectable:(_FLEXingMethodEntry *)entry;
+/// 当前过滤结果里可勾选的行（全选 / 计数口径）。
+- (NSArray<NSIndexPath *> *)_selectableIndexPaths;
 @end
 
 @implementation FLEXingMethodListController
@@ -1356,9 +1373,29 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
     return _selectedIndexPaths;
 }
 
+/// 阶段1完全无法安装的签名（既不能直接 Hook、也不能走转发兼容模式）不参与批量勾选：
+/// 这类行会标红「⚠ 签名暂不支持」，勾了也装不上，不应出现勾选框 / 被全选带上。
+- (BOOL)_isEntrySelectable:(_FLEXingMethodEntry *)entry {
+    if (!entry) return NO;
+    if ([FLEXingTypeEncoding unsupportedReasonForTypeEncoding:entry.typeEncoding] == nil) return YES;
+    return [FLEXingTypeEncoding forwardUnsupportedReasonForTypeEncoding:entry.typeEncoding
+                                                                 action:FLEXingRuleActionSkip] == nil;
+}
+
+- (NSArray<NSIndexPath *> *)_selectableIndexPaths {
+    NSMutableArray<NSIndexPath *> *paths = [NSMutableArray array];
+    NSInteger rows = (NSInteger)_filteredMethods.count;
+    for (NSInteger row = 0; row < rows; row++) {
+        if (![self _isEntrySelectable:_filteredMethods[(NSUInteger)row]]) continue;
+        [paths addObject:[NSIndexPath indexPathForRow:row inSection:0]];
+    }
+    return paths;
+}
+
 - (BOOL)_isRowSelectable:(NSIndexPath *)indexPath {
-    return self.selecting && _filteredMethods.count > 0 &&
-        indexPath.row >= 0 && indexPath.row < (NSInteger)_filteredMethods.count;
+    if (!self.selecting || _filteredMethods.count == 0) return NO;
+    if (!indexPath || indexPath.row < 0 || indexPath.row >= (NSInteger)_filteredMethods.count) return NO;
+    return [self _isEntrySelectable:_filteredMethods[(NSUInteger)indexPath.row]];
 }
 
 - (void)_setSelected:(BOOL)selected forIndexPath:(NSIndexPath *)indexPath {
@@ -1439,25 +1476,20 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 }
 
 - (void)_toggleSelectAll {
-    if (_filteredMethods.count == 0) {
+    NSArray<NSIndexPath *> *selectable = [self _selectableIndexPaths];
+    if (selectable.count == 0) {
         [self _showBatchAlert:@"当前没有可添加的方法。"];
         return;
     }
-    // 直接按“已选数量是否覆盖全部行”决定，而不是依赖上一次的 allSelected 标记：
+    // 直接按“已选数量是否覆盖全部可选行”决定，而不是依赖上一次的 allSelected 标记：
     // 手势/搜索可能让标记与实际选择短暂不同步，按实际数量判断才能保证
     // 点「全选」一定是全选、点「全不选」一定清空。
-    BOOL selectAll = self.selectedIndexPaths.count < (NSUInteger)_filteredMethods.count;
+    BOOL selectAll = self.selectedIndexPaths.count < selectable.count;
     self.allSelected = selectAll;
     self.selectAllNavButton.title = selectAll ? @"全不选" : @"全选";
 
     [self.selectedIndexPaths removeAllObjects];
-    if (selectAll) {
-        NSInteger rows = (NSInteger)_filteredMethods.count;
-        for (NSInteger row = 0; row < rows; row++) {
-            [self.selectedIndexPaths addObject:
-                [NSIndexPath indexPathForRow:row inSection:0]];
-        }
-    }
+    if (selectAll) [self.selectedIndexPaths addObjectsFromArray:selectable];
     [self.tableView reloadData];
     [self _updateAddButton];
 }
@@ -1465,7 +1497,11 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherG
 // iOS 13+ 原生两指拖选：开始时进入现有多选模式，单指始终只负责滚动或点选。
 - (BOOL)tableView:(UITableView *)tableView
 shouldBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
-    return self.bridgeAvailable && _filteredMethods.count > 0;
+    if (!self.bridgeAvailable) return NO;
+    if (!indexPath || indexPath.row < 0 ||
+        indexPath.row >= (NSInteger)_filteredMethods.count) return NO;
+    // 不可勾选（签名完全无法安装）的行不启动两指拖选。
+    return [self _isEntrySelectable:_filteredMethods[(NSUInteger)indexPath.row]];
 }
 
 - (void)tableView:(UITableView *)tableView
@@ -1481,9 +1517,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)_updateAddButton {
     NSUInteger count = self.selectedIndexPaths.count;
-    // 手动点选可能让「全选」状态失真，这里统一同步按钮文案。
-    BOOL allSelected = _filteredMethods.count > 0 &&
-        count == _filteredMethods.count;
+    // 手动点选可能让「全选」状态失真，这里统一按可选行数同步按钮文案。
+    NSUInteger selectable = [self _selectableIndexPaths].count;
+    BOOL allSelected = selectable > 0 && count >= selectable;
     self.allSelected = allSelected;
     self.selectAllNavButton.title = allSelected ? @"全不选" : @"全选";
     self.addButton.enabled = count > 0;
@@ -1507,6 +1543,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     for (NSIndexPath *ip in selected) {
         if (ip.row < 0 || ip.row >= (NSInteger)_filteredMethods.count) continue;
         _FLEXingMethodEntry *e = _filteredMethods[(NSUInteger)ip.row];
+        // 签名完全无法安装的方法不可勾选：即便旧选择集合里残留也跳过。
+        if (![self _isEntrySelectable:e]) continue;
         // kind: 4 = 实例方法(FLEXMetadataKindMethods)，5 = 类方法(FLEXMetadataKindClassMethods)
         [drafts addObject:@{
             @"kind":         @(e.isClassMethod ? 5 : 4),
@@ -1641,8 +1679,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 选择态由 selectedIndexPaths 驱动；非选择态才显示右侧箭头。
     BOOL rowSelected = [self.selectedIndexPaths containsObject:ip];
     if (self.selecting) {
-        cell.accessoryType = rowSelected ? UITableViewCellAccessoryCheckmark
-                                         : UITableViewCellAccessoryNone;
+        // 不可勾选的行（签名完全无法安装）不显示勾选框，即使集合里残留选中也不画勾。
+        BOOL selectable = [self _isEntrySelectable:e];
+        cell.accessoryType = (selectable && rowSelected) ? UITableViewCellAccessoryCheckmark
+                                                          : UITableViewCellAccessoryNone;
         if (rowSelected && !unsupported) {
             cell.textLabel.textColor = UIColor.secondaryLabelColor;
         }

@@ -1509,8 +1509,14 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     if (error) *error = sharedError;
     return NO;
 #else
-    NSLog(@"[FlexPatch] 共享目录不可写，规则已镜像到本进程沙盒");
-    return YES;
+    // 镜像也写失败时不能假装成功：否则调用方提示「已保存」，随后 reloadFromDisk
+    // 读回旧文件，规则凭空消失。
+    if (mirrorOK) {
+        NSLog(@"[FlexPatch] 共享目录不可写，规则已镜像到本进程沙盒");
+        return YES;
+    }
+    if (error) *error = sharedError ?: mirrorError;
+    return NO;
 #endif
 }
 
@@ -1573,9 +1579,10 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
 
 #ifndef FLEXING_MANAGER_APP
     // 与 saveLocalRule 一致：同步容器镜像，独立 App 才能从目标 App 沙盒导入。
-    [self _writeRules:snapshot
-        toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
-               error:nil];
+    NSError *mirrorError = nil;
+    BOOL mirrorOK = [self _writeRules:snapshot
+                        toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
+                               error:&mirrorError];
 #endif
 
     NSError *sharedError = nil;
@@ -1585,10 +1592,12 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
 
 #ifndef FLEXING_MANAGER_APP
     [FLEXingRuleStore appendProcessDiagnostic:[NSString stringWithFormat:
-        @"[saveLocalRulesMerged] bundle=%@\n  条数=%lu\n  共享写入=%@",
+        @"[saveLocalRulesMerged] bundle=%@\n  条数=%lu\n  共享写入=%@\n  容器镜像=%@",
         rules.firstObject.bundleIdentifier ?: @"", (unsigned long)rules.count,
         sharedOK ? @"成功" : [NSString stringWithFormat:@"失败：%@",
-                              sharedError.localizedDescription ?: @"未知"]]];
+                              sharedError.localizedDescription ?: @"未知"],
+        mirrorOK ? @"成功" : [NSString stringWithFormat:@"失败：%@",
+                              mirrorError.localizedDescription ?: @"未知"]]];
 #endif
 
     if (sharedOK) return YES;
@@ -1596,8 +1605,16 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     if (error) *error = sharedError;
     return NO;
 #else
-    NSLog(@"[FlexPatch] 共享目录不可写，批量规则已镜像到本进程沙盒");
-    return YES;
+    // 注入进程：共享目录写不了但容器镜像写成功，规则在本 App 内仍会生效（reloadFromDisk
+    // 会把镜像合并回来）。两边都失败时必须如实返回 NO —— 以前这里无条件返回 YES，
+    // 调用方以为保存成功，0.15s 后热重载 reloadFromDisk 读回旧文件，刚加的规则被抹掉，
+    // 列表看起来「添加到规则后没有任何变化」。
+    if (mirrorOK) {
+        NSLog(@"[FlexPatch] 共享目录不可写，批量规则已镜像到本进程沙盒");
+        return YES;
+    }
+    if (error) *error = sharedError ?: mirrorError;
+    return NO;
 #endif
 }
 
