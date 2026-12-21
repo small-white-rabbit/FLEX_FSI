@@ -12,9 +12,13 @@
 #import "FLEXingNoticePanel.h"
 #import <CoreFoundation/CoreFoundation.h>
 
-@interface FLEXingNetworkMonitorController ()
+@interface FLEXingNetworkMonitorController () <UISearchResultsUpdating, UISearchControllerDelegate>
 @property (nonatomic, copy) NSString *bundleID;
+/// 全部探测记录（状态头统计口径）。
 @property (nonatomic, copy) NSArray<FLEXingNetworkProbeEntry *> *entries;
+/// 按搜索词过滤后的记录（表格展示 / 多选操作对象）。
+@property (nonatomic, copy) NSArray<FLEXingNetworkProbeEntry *> *filteredEntries;
+@property (nonatomic, copy) NSString *searchQuery;
 @property (nonatomic, copy) NSArray<FLEXingNetworkRule *> *effectiveRules;
 /// 探测记录与生效规则的指纹：没变化就不 reloadData / 重算命中统计。
 @property (nonatomic, copy) NSString *fingerprint;
@@ -25,6 +29,17 @@
 @property (nonatomic, copy) NSString *statusText;
 @property (nonatomic) CGFloat lastHeaderWidth;
 @property (nonatomic) CGFloat lastHeaderHeight;
+
+@property (nonatomic, strong) UISearchController *searchController;
+@property (nonatomic, strong) UIBarButtonItem *closeItem;
+@property (nonatomic, strong) UIBarButtonItem *rulesItem;
+@property (nonatomic, strong) UIBarButtonItem *selectItem;
+@property (nonatomic, strong) UIBarButtonItem *doneItem;
+@property (nonatomic, strong) UIBarButtonItem *selectAllItem;
+@property (nonatomic, strong) UIBarButtonItem *blockSelectedItem;
+@property (nonatomic, strong) UIBarButtonItem *allowSelectedItem;
+@property (nonatomic, strong) UIBarButtonItem *copySelectedItem;
+@property (nonatomic, copy) NSArray<UIBarButtonItem *> *normalRightItems;
 
 // 私有方法声明：Darwin 回调是 C 函数，位于 @implementation 之前，
 // 必须在类扩展里先声明，否则编译报 no visible @interface declares the selector。
@@ -50,6 +65,21 @@
 - (void)addRuleWithType:(FLEXingNetworkRuleType)type
                  action:(FLEXingNetworkRuleAction)action
                 pattern:(NSString *)pattern;
+- (void)applySearchFilter;
+- (BOOL)entry:(FLEXingNetworkProbeEntry *)entry
+ matchesTokens:(NSArray<NSString *> *)tokens
+       matcher:(FLEXingNetworkMatcher *)matcher;
+- (nullable FLEXingNetworkProbeEntry *)entryAtIndexPath:(NSIndexPath *)indexPath;
+- (void)reloadTablePreservingSelection;
+- (void)enterSelectMode;
+- (void)exitSelectMode;
+- (void)toggleSelectAll;
+- (void)updateSelectionToolbar;
+- (NSArray<FLEXingNetworkProbeEntry *> *)selectedEntries;
+- (void)blockSelectedEntries;
+- (void)allowSelectedEntries;
+- (void)copySelectedEntries;
+- (void)addRulesForSelectedAction:(FLEXingNetworkRuleAction)action;
 @end
 
 static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
@@ -72,6 +102,8 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
         _bundleID = [bundle isKindOfClass:NSString.class] && bundle.length > 0 ? [bundle copy] : @"";
         _entries = @[];
+        _filteredEntries = @[];
+        _searchQuery = @"";
         _effectiveRules = @[];
         _verdictCounts = @{};
         _fingerprint = @"";
@@ -87,22 +119,62 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 64.0;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.tableView.allowsMultipleSelectionDuringEditing = YES;
+    self.tableView.allowsMultipleSelection = NO;
+
+    self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
+    self.searchController.searchResultsUpdater = self;
+    self.searchController.delegate = self;
+    self.searchController.obscuresBackgroundDuringPresentation = NO;
+    // 保持导航栏可见：搜索激活时收起导航栏会盖住左右两侧的「关闭 / 规则 / 选择」按钮。
+    self.searchController.hidesNavigationBarDuringPresentation = NO;
+    self.searchController.searchBar.placeholder = @"搜索域名 / URL / 命中状态";
+    self.navigationItem.searchController = self.searchController;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.definesPresentationContext = YES;
 
     UIRefreshControl *refresh = [[UIRefreshControl alloc] init];
     [refresh addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
     self.refreshControl = refresh;
 
-    UIBarButtonItem *closeItem = [[UIBarButtonItem alloc]
+    self.closeItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemClose
                              target:self action:@selector(closeTapped)];
-    FLEXingStyleBarButtonItem(closeItem, nil);
-    self.navigationItem.leftBarButtonItem = closeItem;
-
-    UIBarButtonItem *rulesItem = [[UIBarButtonItem alloc]
+    self.rulesItem = [[UIBarButtonItem alloc]
         initWithTitle:@"规则" style:UIBarButtonItemStylePlain
                target:self action:@selector(openRulesPage)];
-    FLEXingStyleBarButtonItem(rulesItem, nil);
-    self.navigationItem.rightBarButtonItem = rulesItem;
+    self.selectItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"选择" style:UIBarButtonItemStylePlain
+               target:self action:@selector(enterSelectMode)];
+    self.doneItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                             target:self action:@selector(exitSelectMode)];
+    self.normalRightItems = @[self.rulesItem, self.selectItem];
+    self.navigationItem.leftBarButtonItem = self.closeItem;
+    self.navigationItem.rightBarButtonItems = self.normalRightItems;
+
+    // 多选工具栏：全选 / 拦截 / 允许 / 复制（对所选域名批量生效）。
+    self.selectAllItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"全选" style:UIBarButtonItemStylePlain
+               target:self action:@selector(toggleSelectAll)];
+    self.blockSelectedItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"拦截" style:UIBarButtonItemStylePlain
+               target:self action:@selector(blockSelectedEntries)];
+    self.allowSelectedItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"允许" style:UIBarButtonItemStylePlain
+               target:self action:@selector(allowSelectedEntries)];
+    self.copySelectedItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"复制" style:UIBarButtonItemStylePlain
+               target:self action:@selector(copySelectedEntries)];
+    UIBarButtonItem *flex1 = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    UIBarButtonItem *flex2 = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    self.toolbarItems = @[
+        self.selectAllItem, flex1,
+        self.blockSelectedItem, self.allowSelectedItem, self.copySelectedItem, flex2,
+    ];
+    [self.navigationController setToolbarHidden:YES animated:NO];
 
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(self.tableView.bounds), 44)];
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(16, 8, MAX(1.0, CGRectGetWidth(self.tableView.bounds) - 32), 28)];
@@ -128,6 +200,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
                                     (__bridge CFStringRef)FLEXingNetworkRulesChangedNotification,
                                     NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
+    FLEXingApplyUniformAppearance(self);
     [self reloadFromDiskAndRefresh];
 }
 
@@ -142,6 +215,9 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    if (!self.tableView.isEditing) {
+        [self.navigationController setToolbarHidden:YES animated:NO];
+    }
     FLEXingApplyUniformAppearance(self);
     [self reloadFromDiskAndRefresh];
     [self startTimer];
@@ -228,9 +304,92 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     self.fingerprint = fingerprint;
     self.effectiveRules = rules;
     self.entries = entries;
+    [self applySearchFilter];
     [self recomputeVerdictCounts];
     [self updateStatusHeader];
-    if (self.isViewLoaded) [self.tableView reloadData];
+    if (self.isViewLoaded) [self reloadTablePreservingSelection];
+}
+
+- (void)applySearchFilter {
+    NSString *raw = self.searchController.searchBar.text ?: @"";
+    NSString *query = [raw stringByTrimmingCharactersInSet:
+                       [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    self.searchQuery = query;
+    if (query.length == 0) {
+        self.filteredEntries = self.entries ?: @[];
+        return;
+    }
+    NSMutableArray<NSString *> *tokens = [NSMutableArray array];
+    for (NSString *part in [query componentsSeparatedByCharactersInSet:
+                            [NSCharacterSet whitespaceAndNewlineCharacterSet]]) {
+        if (part.length > 0) [tokens addObject:part];
+    }
+    if (tokens.count == 0) {
+        self.filteredEntries = self.entries ?: @[];
+        return;
+    }
+    FLEXingNetworkMatcher *matcher = [[FLEXingNetworkMatcher alloc] initWithRules:self.effectiveRules ?: @[]];
+    NSMutableArray<FLEXingNetworkProbeEntry *> *filtered = [NSMutableArray array];
+    for (FLEXingNetworkProbeEntry *entry in self.entries) {
+        if ([self entry:entry matchesTokens:tokens matcher:matcher]) [filtered addObject:entry];
+    }
+    self.filteredEntries = filtered;
+}
+
+/// 空格分词、全部命中：匹配域名、URL 样本、命中状态文案（已拦截 / 允许 / 未命中）与来源。
+- (BOOL)entry:(FLEXingNetworkProbeEntry *)entry
+ matchesTokens:(NSArray<NSString *> *)tokens
+       matcher:(FLEXingNetworkMatcher *)matcher {
+    NSMutableString *haystack = [NSMutableString stringWithString:entry.host ?: @""];
+    NSString *verdict = [self verdictForEntry:entry matcher:matcher outColor:NULL];
+    if (verdict.length > 0) {
+        [haystack appendString:@"\n"];
+        [haystack appendString:verdict];
+    }
+    if (entry.sampleURLs.count > 0) {
+        [haystack appendString:@"\n"];
+        [haystack appendString:[entry.sampleURLs componentsJoinedByString:@"\n"]];
+    }
+    if (entry.lastSource.length > 0) {
+        [haystack appendString:@"\n"];
+        [haystack appendString:entry.lastSource];
+    }
+    for (NSString *token in tokens) {
+        if ([haystack rangeOfString:token options:NSCaseInsensitiveSearch].location == NSNotFound) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+- (nullable FLEXingNetworkProbeEntry *)entryAtIndexPath:(NSIndexPath *)indexPath {
+    if (!indexPath || indexPath.section != 0) return nil;
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.filteredEntries.count) return nil;
+    return self.filteredEntries[(NSUInteger)indexPath.row];
+}
+
+/// 自动刷新（1.5 秒）会整表 reloadData：多选态下按域名恢复勾选，避免刷新把已选记录清空。
+- (void)reloadTablePreservingSelection {
+    NSMutableSet<NSString *> *selectedHosts = nil;
+    if (self.tableView.isEditing) {
+        selectedHosts = [NSMutableSet set];
+        for (NSIndexPath *indexPath in self.tableView.indexPathsForSelectedRows ?: @[]) {
+            FLEXingNetworkProbeEntry *entry = [self entryAtIndexPath:indexPath];
+            if (entry.host.length > 0) [selectedHosts addObject:entry.host];
+        }
+    }
+    [self.tableView reloadData];
+    if (selectedHosts.count > 0) {
+        for (NSInteger row = 0; row < (NSInteger)self.filteredEntries.count; row++) {
+            FLEXingNetworkProbeEntry *entry = self.filteredEntries[(NSUInteger)row];
+            if ([selectedHosts containsObject:entry.host]) {
+                [self.tableView selectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]
+                                            animated:NO
+                                      scrollPosition:UITableViewScrollPositionNone];
+            }
+        }
+    }
+    [self updateSelectionToolbar];
 }
 
 - (void)recomputeVerdictCounts {
@@ -341,6 +500,187 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     [super viewDidLayoutSubviews];
     if (self.statusText.length > 0) [self layoutHeaderWithText:self.statusText];
 }
+
+#pragma mark - 搜索
+
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
+    [self applySearchFilter];
+    // 过滤会改变行索引，保留旧选择会让批量操作作用到错的记录：先清空已选。
+    if (self.tableView.isEditing) {
+        for (NSIndexPath *indexPath in [self.tableView.indexPathsForSelectedRows copy]) {
+            [self.tableView deselectRowAtIndexPath:indexPath animated:NO];
+        }
+    }
+    if (self.isViewLoaded) [self.tableView reloadData];
+    [self updateSelectionToolbar];
+}
+
+- (void)didDismissSearchController:(UISearchController *)searchController {
+    [self applySearchFilter];
+    if (self.isViewLoaded) [self.tableView reloadData];
+    [self updateSelectionToolbar];
+}
+
+#pragma mark - 多选批量操作
+
+- (void)enterSelectMode {
+    if (self.tableView.isEditing) return;
+    if (self.filteredEntries.count == 0) {
+        FLEXingShowNotice(@"暂无可选择的记录",
+            self.searchQuery.length > 0
+                ? @"当前搜索词下没有网络活动，请调整或清空搜索词后再试。"
+                : @"还没有探测到网络活动，先在目标 App 里触发网络请求。");
+        return;
+    }
+    [self.tableView setEditing:YES animated:YES];
+    self.navigationItem.leftBarButtonItem = nil;
+    self.navigationItem.rightBarButtonItems = @[self.doneItem];
+    [self.navigationController setToolbarHidden:NO animated:YES];
+    self.title = @"选择网络活动";
+    [self.tableView reloadData];
+    [self updateSelectionToolbar];
+    FLEXingApplyUniformAppearance(self);
+}
+
+- (void)exitSelectMode {
+    if (!self.tableView.isEditing) return;
+    for (NSIndexPath *indexPath in [self.tableView.indexPathsForSelectedRows copy]) {
+        [self.tableView deselectRowAtIndexPath:indexPath animated:NO];
+    }
+    [self.tableView setEditing:NO animated:YES];
+    self.navigationItem.leftBarButtonItem = self.closeItem;
+    self.navigationItem.rightBarButtonItems = self.normalRightItems;
+    [self.navigationController setToolbarHidden:YES animated:YES];
+    self.title = @"网络监控";
+    [self.tableView reloadData];
+    [self updateSelectionToolbar];
+    FLEXingApplyUniformAppearance(self);
+}
+
+- (void)updateSelectionToolbar {
+    NSUInteger selectedCount = self.tableView.indexPathsForSelectedRows.count;
+    NSUInteger selectableCount = self.filteredEntries.count;
+    BOOL editing = self.tableView.isEditing;
+    BOOL allSelected = (selectableCount > 0 && selectedCount >= selectableCount);
+    self.selectAllItem.title = allSelected ? @"全不选" : @"全选";
+    self.selectAllItem.enabled = (editing && selectableCount > 0);
+    BOOL hasSelection = (selectedCount > 0);
+    self.blockSelectedItem.enabled = hasSelection;
+    self.allowSelectedItem.enabled = hasSelection;
+    self.copySelectedItem.enabled = hasSelection;
+}
+
+- (void)toggleSelectAll {
+    if (!self.tableView.isEditing) return;
+    NSInteger count = (NSInteger)self.filteredEntries.count;
+    if (count <= 0) return;
+    NSArray<NSIndexPath *> *selected = self.tableView.indexPathsForSelectedRows ?: @[];
+    if ((NSInteger)selected.count >= count) {
+        for (NSIndexPath *indexPath in [selected copy]) {
+            [self.tableView deselectRowAtIndexPath:indexPath animated:NO];
+        }
+    } else {
+        for (NSInteger row = 0; row < count; row++) {
+            [self.tableView selectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]
+                                        animated:NO
+                                  scrollPosition:UITableViewScrollPositionNone];
+        }
+    }
+    [self updateSelectionToolbar];
+}
+
+- (NSArray<FLEXingNetworkProbeEntry *> *)selectedEntries {
+    NSMutableArray<FLEXingNetworkProbeEntry *> *result = [NSMutableArray array];
+    NSArray<NSIndexPath *> *rows =
+        [self.tableView.indexPathsForSelectedRows ?: @[] sortedArrayUsingSelector:@selector(compare:)];
+    for (NSIndexPath *indexPath in rows) {
+        FLEXingNetworkProbeEntry *entry = [self entryAtIndexPath:indexPath];
+        if (entry) [result addObject:entry];
+    }
+    return result;
+}
+
+- (void)blockSelectedEntries {
+    [self addRulesForSelectedAction:FLEXingNetworkRuleActionBlock];
+}
+
+- (void)allowSelectedEntries {
+    [self addRulesForSelectedAction:FLEXingNetworkRuleActionAllow];
+}
+
+- (void)addRulesForSelectedAction:(FLEXingNetworkRuleAction)action {
+    NSArray<FLEXingNetworkProbeEntry *> *selected = [self selectedEntries];
+    if (selected.count == 0) return;
+
+    NSMutableArray<FLEXingNetworkRule *> *rules = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenKeys = [NSMutableSet set];
+    for (FLEXingNetworkProbeEntry *entry in selected) {
+        NSString *host = [(entry.host ?: @"") stringByTrimmingCharactersInSet:
+                          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (host.length == 0) continue;
+        FLEXingNetworkRule *rule = [FLEXingNetworkRule ruleWithType:FLEXingNetworkRuleTypeDomain
+                                                             action:action
+                                                            pattern:host];
+        // 只作用于当前 App，避免误伤其它 App；管理端可再改成全部 App。
+        rule.appScope = self.bundleID ?: @"";
+        rule.priority = 100;
+        rule.enabled = YES;
+        rule.note = @"网络监控批量添加";
+        rule.source = @"local";
+        rule.subscriptionID = nil;
+        rule.subscriptionName = nil;
+        if ([rule validationError].length > 0) continue;
+        NSString *key = [rule dedupeKey];
+        if ([seenKeys containsObject:key]) continue;
+        [seenKeys addObject:key];
+        [rules addObject:rule];
+    }
+    if (rules.count == 0) {
+        FLEXingShowNotice(@"没有可添加的域名", @"所选记录没有有效域名，请重新选择。");
+        return;
+    }
+
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    [store reloadFromDisk];
+    // 按 dedupeKey 合并：已有同键规则保留 UUID 与启停状态，一次落盘、一次广播。
+    NSDictionary<NSString *, NSNumber *> *result = [store mergeLocalRules:rules];
+    if (![result[@"ok"] boolValue]) {
+        FLEXingShowNotice(@"保存失败", @"无法写入网络规则文件，请稍后重试。");
+        return;
+    }
+    [FLEXingNetworkFilterRuntime reload];
+    [self exitSelectMode];
+    [self refreshSnapshotReloadRules:YES];
+
+    NSUInteger added = [result[@"added"] unsignedIntegerValue];
+    NSUInteger updated = [result[@"updated"] unsignedIntegerValue];
+    NSUInteger skipped = [result[@"skipped"] unsignedIntegerValue];
+    NSString *title = action == FLEXingNetworkRuleActionBlock
+        ? @"已批量添加拦截规则" : @"已批量添加允许规则";
+    NSMutableString *message = [NSMutableString stringWithFormat:
+        @"新增 %lu 条 · 更新 %lu 条（仅当前 App）",
+        (unsigned long)added, (unsigned long)updated];
+    if (skipped > 0) [message appendFormat:@" · 跳过 %lu 条", (unsigned long)skipped];
+    [message appendString:@"\n已立即生效，并同步到 FLEXing 管理端。"];
+    FLEXingShowNotice(title, message);
+}
+
+- (void)copySelectedEntries {
+    NSArray<FLEXingNetworkProbeEntry *> *selected = [self selectedEntries];
+    if (selected.count == 0) return;
+    NSMutableArray<NSString *> *hosts = [NSMutableArray array];
+    for (FLEXingNetworkProbeEntry *entry in selected) {
+        if (entry.host.length > 0 && ![hosts containsObject:entry.host]) {
+            [hosts addObject:entry.host];
+        }
+    }
+    if (hosts.count == 0) return;
+    UIPasteboard.generalPasteboard.string = [hosts componentsJoinedByString:@"\n"];
+    [self exitSelectMode];
+    FLEXingShowNotice(@"已复制域名",
+        [NSString stringWithFormat:@"已复制 %lu 个域名到剪贴板。", (unsigned long)hosts.count]);
+}
+
 #pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -348,12 +688,19 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return self.entries.count > 0 ? (NSInteger)self.entries.count : 1;
+    if (section == 0) {
+        return self.filteredEntries.count > 0 ? (NSInteger)self.filteredEntries.count : 1;
+    }
     return 1;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) {
+        if (self.searchQuery.length > 0) {
+            return [NSString stringWithFormat:@"实时网络活动（匹配 %lu / 共 %lu）",
+                    (unsigned long)self.filteredEntries.count,
+                    (unsigned long)self.entries.count];
+        }
         return [NSString stringWithFormat:@"实时网络活动（%lu）", (unsigned long)self.entries.count];
     }
     return @"网络规则";
@@ -361,7 +708,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求只记录在当前 App 内存（最多 400 条），不写盘、不上传；点一条记录可一键添加拦截 / 允许规则。";
+        return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求只记录在当前 App 内存（最多 400 条），不写盘、不上传；点一条记录可一键添加拦截 / 允许规则，右上角「选择」可多选批量拦截 / 允许 / 复制。";
     }
     return @"这里只展示当前 App 生效的网络规则数量；点上方行进入完整网络规则页，可查看 URL 样本、逐条独立开关（仅影响当前 App）或新增规则。";
 }
@@ -380,11 +727,11 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    BOOL editing = tableView.isEditing;
     if (indexPath.section == 1) {
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"MonitorRulesCell"];
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"MonitorRulesCell"];
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
         NSUInteger enabled = [self enabledRuleCount];
         cell.textLabel.text = @"查看全部网络规则与规则管理";
@@ -396,16 +743,22 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         cell.detailTextLabel.text = [NSString stringWithFormat:
             @"生效 %lu 条（启用 %lu）· 可逐条独立开关（仅影响当前 App）\n也可查看 URL 样本、编辑或新增网络规则",
             (unsigned long)self.effectiveRules.count, (unsigned long)enabled];
+        cell.selectionStyle = editing ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+        cell.accessoryType = editing ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
 
-    if (self.entries.count == 0) {
+    if (self.filteredEntries.count == 0) {
+        if (self.searchQuery.length > 0) {
+            return [self placeholderCellWithTitle:@"没有匹配的网络活动"
+                                           detail:@"可搜索域名、URL 样本或命中状态（已拦截 / 允许 / 未命中），多个关键词用空格分隔"];
+        }
         return [self placeholderCellWithTitle:@"还没有探测到网络活动"
                                        detail:@"在目标 App 里刷新页面 / 滚动内容触发网络请求后会自动出现"];
     }
     NSUInteger index = (NSUInteger)indexPath.row;
-    if (index >= self.entries.count) return [UITableViewCell new];
-    FLEXingNetworkProbeEntry *entry = self.entries[index];
+    if (index >= self.filteredEntries.count) return [UITableViewCell new];
+    FLEXingNetworkProbeEntry *entry = self.filteredEntries[index];
     FLEXingNetworkMatcher *matcher = [[FLEXingNetworkMatcher alloc] initWithRules:self.effectiveRules];
     UIColor *verdictColor = nil;
     NSString *verdict = [self verdictForEntry:entry matcher:matcher outColor:&verdictColor];
@@ -425,18 +778,36 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
                                  entry.sampleURLs.firstObject ?: @"仅观测到 DNS 解析"];
     cell.detailTextLabel.textColor = verdictColor ?: UIColor.secondaryLabelColor;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.accessoryType = editing ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
 
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tableView
+           editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 多选态只做勾选，不显示删除 / 插入控件。
+    return UITableViewCellEditingStyleNone;
+}
+
+- (NSIndexPath *)tableView:(UITableView *)tableView
+  willSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView.isEditing) {
+        return [self entryAtIndexPath:indexPath] ? indexPath : nil;
+    }
+    return indexPath;
+}
+
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView.isEditing) {
+        [self updateSelectionToolbar];
+        return;
+    }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 1) {
         [self openRulesPage];
         return;
     }
-    if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.entries.count) return;
-    FLEXingNetworkProbeEntry *entry = self.entries[(NSUInteger)indexPath.row];
+    FLEXingNetworkProbeEntry *entry = [self entryAtIndexPath:indexPath];
+    if (!entry) return;
     NSString *sampleURL = entry.sampleURLs.firstObject;
     __weak typeof(self) weakSelf = self;
     UIAlertController *sheet = [UIAlertController
@@ -494,6 +865,10 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         sheet.popoverPresentationController.sourceRect = [self.tableView rectForRowAtIndexPath:indexPath];
     }
     [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)tableView:(UITableView *)tableView didDeselectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView.isEditing) [self updateSelectionToolbar];
 }
 
 - (void)addRuleWithType:(FLEXingNetworkRuleType)type

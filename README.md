@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.1-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -322,7 +322,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 | `FlexPatch — 识别诊断` | FLEX → Globals | 几 KB 的判定证据（漏判排查） |
 | `FlexPatch — 规则检查` | FLEX → Globals | 看每条规则命中后广告是否真的消失 |
 | `ads` | FLEX 底部工具栏（views 之后） | 全局广告探索 |
-| `net` | FLEX 底部工具栏（ads 之后） | 网络监控：当前 App 的实时网络活动、命中状态、一键添加拦截 / 允许规则 |
+| `net` | FLEX 底部工具栏（ads 之后） | 网络监控：当前 App 的实时网络活动、命中状态、搜索与多选批量拦截 / 允许 / 复制、一键添加拦截 / 允许规则 |
 | 智能识别中心 | 选中元素后 | 概览 / 元素地图 / 广告控制链（仅有识别结果时显示） / 方法候选（含规则联动） / 全局类 / 广告 SDK 一站式识别（另有 45 秒深度行为观察；列表与数据证据分区已移除） |
 | 启动广告备用跳过 | 探索页右上 / 单 App 设置 | 无需手动操作，冷启动自动生效 |
 
@@ -688,6 +688,11 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.1：网络监控页支持搜索与多选批量操作**
+
+- `net` 网络监控页新增顶部搜索框（与其它列表页一致：导航栏内 `UISearchController`，搜索时保持导航栏可见）：按域名、URL 样本、命中状态（已拦截 / 允许 / 未命中）与来源过滤，多个关键词用空格分隔且需全部命中；分区标题显示「匹配 x / 共 y」，无匹配时给出空态提示，1.5 秒自动刷新与搜索过滤叠加生效。
+- 右上角新增「选择」进入多选（与测试台网络规则一致：右上角「选择 / 完成」互换、左侧关闭按钮隐藏、底部工具栏出现）：支持「全选 / 全不选」与批量 **拦截 / 允许 / 复制**——拦截与允许按所选域名各生成一条仅当前 App 生效的域名规则（一次合并落盘、一次广播，保留已有规则的 UUID 与启停状态，自动去重并提示新增 / 更新 / 跳过条数），复制则把所选域名按行写入剪贴板；完成后自动退出多选。多选期间自动刷新按域名保留已勾选记录，搜索词变化时清空已选避免错位。
 
 **3.6.0：FLEX 工具栏「net」网络监控 + ads 页头精简与规则同步修复**
 
