@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.6.2-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.6.3-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -688,6 +688,11 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.6.3：修复注入侧网络规则容器镜像路径拼错导致手动新增规则不同步到管理端**
+
+- 修复 `net` 里「生效规则 1001 / 启用 1001」但管理端 App 网络规则列表只有 997、手动加入的规则不显示的问题：注入侧 `processLocalStorePath` 把 `Library/Preferences/...` 相对路径又拼在 `Library` 目录下，实际写到 `<容器>/Library/Library/Preferences/com.roothide.flexpatch.networkrules.json`，而管理端扫描容器找的是 `<容器>/Library/Preferences/...`，导致容器镜像永远导入不到（目标 App 自己读共享 + 这个错位镜像所以计数 1001，管理端只有共享文件里的 997）。
+- 修复：注入侧镜像路径改为 `<容器>/Library/Preferences/…`；启动时把旧版误写路径的镜像自动迁移到正确路径并清理；管理端容器扫描同时兼容新旧两个路径，旧版镜像无需等目标 App 启动也能导入合并。
 
 **3.6.2：修复测试台网络规则页错位与 FLEX 侧新增规则不同步**
 

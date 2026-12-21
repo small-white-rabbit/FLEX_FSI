@@ -21,9 +21,17 @@ const NSTimeInterval FLEXingNetworkDefaultUpdateInterval = 24 * 60 * 60;
 /// 本进程最近一次写盘时间：管理 App 据此忽略自己写入触发的 Darwin 通知回声。
 static CFAbsoluteTime gFLEXingNetLastLocalWriteTime = 0;
 
-/// 注入进程容器里的镜像相对路径：与管理 App 扫描容器时使用的相对路径保持一致。
+/// 注入进程容器里的镜像相对路径（相对容器根）：与管理 App 扫描容器时使用的相对路径保持一致。
 static NSString * const FLEXingNetContainerMirrorRelativePath =
     @"Library/Preferences/com.roothide.flexpatch.networkrules.json";
+/// 注入进程 Library 目录下的镜像相对路径（<容器>/Library/Preferences/…）。
+/// 注意不能直接拼 FLEXingNetContainerMirrorRelativePath，否则会变成
+/// <容器>/Library/Library/Preferences/…，管理端扫描容器时永远找不到。
+static NSString * const FLEXingNetProcessLocalMirrorRelativePath =
+    @"Preferences/com.roothide.flexpatch.networkrules.json";
+/// 旧版注入进程误拼出的路径（<容器>/Library/Library/Preferences/…）：仅用于迁移与兼容扫描。
+static NSString * const FLEXingNetLegacyContainerMirrorRelativePath =
+    @"Library/Library/Preferences/com.roothide.flexpatch.networkrules.json";
 
 static NSString *FLEXingNetStoreTrim(NSString *s) {
     if (![s isKindOfClass:NSString.class]) return @"";
@@ -222,14 +230,38 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     return self;
 }
 
-/// 注入进程每次启动把本进程容器里的旧镜像权限放开。早期版本写出的镜像可能是 0600，
-/// 管理 App 读不到；属主是自己，chmod 一定成功（管理端没有这个权限）。
+/// 注入进程每次启动把本进程容器里的旧镜像权限放开，并把旧版误写到
+/// <容器>/Library/Library/Preferences/… 的镜像迁回管理端可扫描的正确路径。
+/// 属主是自己，chmod / 写入一定成功（管理端没有这个权限）。
 + (void)relaxProcessLocalStoreFilePermissions {
 #ifndef FLEXING_MANAGER_APP
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *path = [self processLocalStorePath];
     if (path.length == 0) return;
     NSString *dir = [path stringByDeletingLastPathComponent];
+    NSString *library = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
+    if (library.length > 0) {
+        NSString *legacyPath = [library stringByAppendingPathComponent:FLEXingNetContainerMirrorRelativePath];
+        if ([fm fileExistsAtPath:legacyPath]) {
+            NSDate *legacyDate = [fm attributesOfItemAtPath:legacyPath error:nil][NSFileModificationDate];
+            NSDate *currentDate = [fm attributesOfItemAtPath:path error:nil][NSFileModificationDate];
+            BOOL shouldMigrate = currentDate == nil ||
+                (legacyDate && [legacyDate compare:currentDate] == NSOrderedDescending);
+            if (shouldMigrate) {
+                NSData *data = [NSData dataWithContentsOfFile:legacyPath];
+                if (data.length > 0) {
+                    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                    if ([data writeToFile:path options:NSDataWritingAtomic error:nil]) {
+                        chmod(path.fileSystemRepresentation, 0666);
+                        chmod(dir.fileSystemRepresentation, 0777);
+                        [fm removeItemAtPath:legacyPath error:nil];
+                    }
+                }
+            } else {
+                [fm removeItemAtPath:legacyPath error:nil];
+            }
+        }
+    }
     if (dir.length > 0 && [fm fileExistsAtPath:dir]) {
         chmod(dir.fileSystemRepresentation, 0777);
     }
@@ -253,7 +285,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 #else
     NSString *library = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
     if (library.length == 0) return @"";
-    return [library stringByAppendingPathComponent:FLEXingNetContainerMirrorRelativePath];
+    return [library stringByAppendingPathComponent:FLEXingNetProcessLocalMirrorRelativePath];
 #endif
 }
 
@@ -294,8 +326,11 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     void (^addContainer)(NSString *) = ^(NSString *container) {
         if (container.length == 0) return;
-        NSString *path = [container stringByAppendingPathComponent:FLEXingNetContainerMirrorRelativePath];
-        if (![paths containsObject:path]) [paths addObject:path];
+        // 正确路径 + 旧版误写路径都扫：旧版镜像不必等目标 App 启动迁移也能导入。
+        for (NSString *relative in @[FLEXingNetContainerMirrorRelativePath, FLEXingNetLegacyContainerMirrorRelativePath]) {
+            NSString *path = [container stringByAppendingPathComponent:relative];
+            if (![paths containsObject:path]) [paths addObject:path];
+        }
     };
 
     @try {
