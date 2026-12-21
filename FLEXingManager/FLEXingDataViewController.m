@@ -42,7 +42,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 @property (nonatomic, strong) UISegmentedControl *modeControl;
 - (void)openShareInboxTapped;
 - (void)importShareInboxItemAtPath:(NSString *)path;
-- (void)setDisplayMode:(NSInteger)mode;
+- (void)applyDisplayMode:(NSInteger)mode;
 - (void)modeControlChanged:(UISegmentedControl *)sender;
 @end
 
@@ -125,10 +125,10 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     if ([normalized isEqualToString:@"subscriptions"]) {
         [self openSubscriptions];
     } else if ([normalized isEqualToString:@"test"]) {
-        [self setDisplayMode:1];
+        [self applyDisplayMode:1];
         [self openNetworkMatchTest];
     } else if (normalized.length > 0) {
-        [self setDisplayMode:1];
+        [self applyDisplayMode:1];
         [self openNetworkRules];
     }
 }
@@ -136,7 +136,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 #pragma mark - 分页（方法规则 / 网络规则）
 
 /// 切换分页：0 = 方法规则，1 = 网络规则。只切换本页表格数据源，不涉及其它页面。
-- (void)setDisplayMode:(NSInteger)mode {
+- (void)applyDisplayMode:(NSInteger)mode {
     NSInteger normalized = (mode == 1) ? 1 : 0;
     if (self.displayMode == normalized) return;
     self.displayMode = normalized;
@@ -409,7 +409,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
         return;
     }
     // 「用 FLEXing 打开」走方法规则导入链路，先切到方法规则分页。
-    [self setDisplayMode:0];
+    [self applyDisplayMode:0];
     [self reloadData];
     [self importJSONData:data sourceName:url.lastPathComponent ?: @"文件"];
 }
