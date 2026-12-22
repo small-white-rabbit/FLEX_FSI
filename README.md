@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.8-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.9-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,14 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.9：修复「仅此 App 启停」覆盖表被其它 App 的旧镜像整表替换，以及写入后立即回读旧快照导致的开关弹回**
+
+- 真正根因（3.7.5~3.7.8 未覆盖）：每个 App 容器镜像里都带一份**完整的** `appOverrides` 覆盖表，但那份表只是该 App 上次读盘时的**旧副本**。管理端导入时如果拿某个镜像当权威快照并「整表替换」覆盖表，该镜像里**别的 App** 的旧条目（例如 `bundle=X, rule=K, NO`）就会把 X 刚切换好的开关覆盖回关闭。谁的镜像恰好更新取决于时序，所以「只有部分 App 出问题」「删规则重加也没用」「怎么点都自动关闭」。
+- 修复一：容器镜像按**属主 App** 归属（`LSApplicationWorkspace` 的 `bundleIdentifier`，目录扫描兜底读容器元数据 `MCMMetadataIdentifier`）。导入时每份镜像的覆盖表**只替换它自己那个 App 的那一份**（`_replaceOverridesLockedForBundle:map:`），其它 App 的覆盖原样保留，彻底消除跨 App 互相覆盖。
+- 修复二：`reloadFromDisk` 增加「本进程写入优先」判定 —— 本进程最近一次成功写盘后（`lastWriteStamp`），若磁盘上没有任何比该次写入更新的快照，直接沿用内存，不再重读。此前 FLEX 面板切换开关后立刻 `reloadFromDisk`，会被并发导入的中间态 / 同时间戳的旧文件回读成旧值，于是开关弹回并弹出「启停未生效 / 被另一份较新的快照覆盖」。现在切换后内存即权威，开关稳定保持，随后由管理端导入收敛到共享文件。
+- 修复三：管理端导入的基准时间取「共享文件全部候选」与「本进程刚写入的快照时间」的较大值，避免刚在管理端改完就被更旧的镜像判成过期。
+- 版本 3.7.9（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.8：修复管理端导入把共享快照时间刷成 now 导致「FLEX 面板开关打开后又被旧状态压回关闭」**
 

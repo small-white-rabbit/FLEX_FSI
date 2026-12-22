@@ -275,6 +275,10 @@ static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
 /// 本进程写盘时 savedAt 的单调下限：每次新快照的 savedAt 严格大于已见过的最大快照时间，
 /// 保证「刚写入的修改」在共享文件 / 容器镜像仲裁里一定是最新的一份。
 @property (nonatomic, assign) NSTimeInterval lastPersistStamp;
+/// 本进程最近一次成功写盘所用快照的 savedAt（0 表示还没写过）。
+/// reloadFromDisk 用它判断「磁盘上是否真的出现了比本进程这次写入更新的快照」：
+/// 没有任何文件更新就直接沿用内存，避免刚切换的开关被并发导入的中间态 / 旧镜像回读成旧值。
+@property (nonatomic, assign) NSTimeInterval lastWriteStamp;
 /// 最近一次 reloadFromDisk 读到的快照信息（诊断用）。
 @property (nonatomic, copy) NSString *lastSharedPath;
 @property (nonatomic, assign) NSTimeInterval lastSharedSavedAt;
@@ -286,9 +290,8 @@ static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
 - (NSDictionary<NSString *, NSNumber *> *)_mergeLocalRulesLocked:(NSArray<FLEXingNetworkRule *> *)rules
                                          preferIncomingEnabled:(BOOL)preferIncomingEnabled;
 - (BOOL)_mergeAppOverridesLocked:(nullable id)json;
-/// 用一份完整覆盖表替换内存里的「仅此 App 启停」表（镜像比共享文件新时以镜像快照为准），
-/// 这样在 FLEX 面板里删掉的 override 才会真正消失，而不是被旧的共享表叠回来。
-- (BOOL)_replaceAppOverridesLocked:(nullable id)json;
+/// 用一份覆盖表替换单个 App 的覆盖项（其它 App 的覆盖原样保留），返回是否有变化（不落盘）。
+- (BOOL)_replaceOverridesLockedForBundle:(NSString *)bundleID map:(nullable id)json;
 @end
 
 static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
@@ -441,13 +444,30 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     return roots;
 }
 
-/// 各 App 容器里的网络规则镜像路径：优先 LSApplicationWorkspace 的 dataContainerURL，
-/// 拿不到时再用目录扫描兜底。
-+ (NSArray<NSString *> *)pendingContainerStorePaths {
-    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+/// 从容器目录推断它的属主 App（读容器元数据里的 MCMMetadataIdentifier）。
+/// 目录扫描兜底路径拿不到 LSApplicationProxy 时用它判断镜像属于哪个 App。
+static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
+    if (container.length == 0) return nil;
+    NSString *metadata = [container stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:metadata];
+    id identifier = [info isKindOfClass:NSDictionary.class] ? info[@"MCMMetadataIdentifier"] : nil;
+    if ([identifier isKindOfClass:NSString.class] && [(NSString *)identifier length] > 0) {
+        return identifier;
+    }
+    return nil;
+}
+
+/// 各 App 容器里的网络规则镜像：优先 LSApplicationWorkspace 的 dataContainerURL，
+/// 拿不到时再用目录扫描兜底。每项包含 path 与属主 bundle（可能为空串）。
+/// 属主信息很关键：镜像里的「仅此 App 启停」覆盖表只是该 App 自己的视角，导入时只能取它自己那一份，
+/// 否则一个 App 的旧镜像会把别的 App 刚切换的开关覆盖掉。
++ (NSArray<NSDictionary *> *)pendingContainerStores {
+    NSMutableArray<NSDictionary *> *stores = [NSMutableArray array];
     NSSet<NSString *> *sharedPaths = [NSSet setWithArray:[self storePathCandidates]];
-    void (^addContainer)(NSString *) = ^(NSString *container) {
+    NSMutableSet<NSString *> *seenPaths = [NSMutableSet set];
+    void (^addContainer)(NSString *, NSString *) = ^(NSString *container, NSString *bundleID) {
         if (container.length == 0) return;
+        NSString *owner = bundleID.length > 0 ? bundleID : FLEXingNetContainerOwnerBundleID(container);
         // 正确路径 + 旧版误写路径都扫：旧版镜像不必等目标 App 启动迁移也能导入。
         for (NSString *relative in @[FLEXingNetContainerMirrorRelativePath, FLEXingNetLegacyContainerMirrorRelativePath]) {
             NSString *path = [container stringByAppendingPathComponent:relative];
@@ -455,7 +475,9 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             // 绝不能把它当成「容器镜像」读取：否则每轮同步都会误判有镜像待导入而触发写盘，
             // 还可能把共享文件本身当成镜像清理掉。
             if ([sharedPaths containsObject:path]) continue;
-            if (![paths containsObject:path]) [paths addObject:path];
+            if ([seenPaths containsObject:path]) continue;
+            [seenPaths addObject:path];
+            [stores addObject:@{@"path": path, @"bundle": owner ?: @""}];
         }
     };
 
@@ -463,6 +485,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
         SEL defaultSelector = NSSelectorFromString(@"defaultWorkspace");
         SEL listSelector = NSSelectorFromString(@"allInstalledApplications");
+        SEL bundleSelector = NSSelectorFromString(@"bundleIdentifier");
         if (workspaceClass && [workspaceClass respondsToSelector:defaultSelector]) {
             id workspace = ((id (*)(id, SEL))[workspaceClass methodForSelector:defaultSelector])(workspaceClass, defaultSelector);
             if (workspace && [workspace respondsToSelector:listSelector]) {
@@ -472,9 +495,13 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
                     SEL containerSelector = NSSelectorFromString(@"dataContainerURL");
                     if (![proxy respondsToSelector:containerSelector]) continue;
                     id containerURL = ((id (*)(id, SEL))[proxy methodForSelector:containerSelector])(proxy, containerSelector);
-                    if ([containerURL isKindOfClass:NSURL.class]) {
-                        addContainer([(NSURL *)containerURL path]);
+                    if (![containerURL isKindOfClass:NSURL.class]) continue;
+                    NSString *bundleID = nil;
+                    if ([proxy respondsToSelector:bundleSelector]) {
+                        id value = ((id (*)(id, SEL))[proxy methodForSelector:bundleSelector])(proxy, bundleSelector);
+                        if ([value isKindOfClass:NSString.class]) bundleID = value;
                     }
+                    addContainer([(NSURL *)containerURL path], bundleID);
                 }
             }
         }
@@ -486,10 +513,10 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     for (NSString *root in [self containerRoots]) {
         NSArray<NSString *> *children = [fileManager contentsOfDirectoryAtPath:root error:nil];
         for (NSString *child in children) {
-            addContainer([root stringByAppendingPathComponent:child]);
+            addContainer([root stringByAppendingPathComponent:child], nil);
         }
     }
-    return paths;
+    return stores;
 }
 #endif
 
@@ -507,20 +534,20 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         NSTimeInterval t = FLEXingNetStoreFileTimestamp(candidate);
         if (t > sharedModified) sharedModified = t;
     }
-
     NSUInteger imported = 0;
     NSDictionary *snapshot = [store _fullStateSnapshotLocked];
     BOOL anyChange = NO;
 
     // 先收集所有容器镜像。每个镜像都是注入侧写出的完整快照：
-    //   · 比共享文件新且时间戳最大的那个是权威快照 —— 它的 enabled 与「仅此 App 启停」覆盖表
-    //     整表生效（覆盖表要「替换」而不是「叠加」，否则在 FLEX 面板里删掉的停用 override
-    //     会被共享文件里的旧表叠回来，开关打开后立刻自动关闭）；
-    //   · 与共享文件同时间戳的镜像只合并相同内容；
+    //   · 比共享文件新且时间戳最大的那个是权威快照 —— 它的 enabled 生效；
+    //   · 每个镜像的「仅此 App 启停」覆盖表只对它的属主 App 生效，按属主分别替换，
+    //     绝不整表替换（否则某个 App 的旧镜像会把别的 App 刚切换的开关覆盖回关闭）；
     //   · 比共享文件旧的镜像是已合并过的历史快照：整份忽略（不覆盖启停、不补回已删除的规则）。
     NSMutableArray<NSDictionary *> *mirrors = [NSMutableArray array];
     NSMutableArray<NSDictionary *> *staleMirrors = [NSMutableArray array];
-    for (NSString *path in [self pendingContainerStorePaths]) {
+    for (NSDictionary *containerStore in [self pendingContainerStores]) {
+        NSString *path = containerStore[@"path"];
+        NSString *owner = containerStore[@"bundle"] ?: @"";
         NSData *data = [NSData dataWithContentsOfFile:path];
         if (data.length == 0) continue;
         id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -554,6 +581,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         id overridesValue = hasOverrides ? dict[@"appOverrides"] : (id)[NSNull null];
         [mirrors addObject:@{
             @"path": path,
+            @"bundle": owner,
             @"rules": rules,
             @"overrides": overridesValue,
             @"hasOverrides": @(hasOverrides),
@@ -586,8 +614,18 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             anyChange = YES;
         }
     }
-    if (authoritative && [authoritative[@"hasOverrides"] boolValue]) {
-        if ([store _replaceAppOverridesLocked:authoritative[@"overrides"]]) anyChange = YES;
+    // 「仅此 App 启停」覆盖表按属主 App 分别替换，绝不整表替换：
+    // 每个 App 的镜像里只有它自己那份覆盖是最新且可信的，其它 App 的条目只是它上次读到共享文件时的旧副本。
+    // 之前整表替换会让某个 App 的旧镜像把别的 App 刚切换好的开关覆盖回关闭（表现为打开后自动关闭、
+    // 删规则重加也没用），而且只有部分 App 命中，取决于谁的镜像恰好更新。
+    NSMutableSet<NSString *> *replacedBundles = [NSMutableSet set];
+    for (NSDictionary *mirror in ordered) {
+        if (![mirror[@"newer"] boolValue]) continue;
+        if (![mirror[@"hasOverrides"] boolValue]) continue;
+        NSString *owner = mirror[@"bundle"];
+        if (owner.length == 0 || [replacedBundles containsObject:owner]) continue;
+        [replacedBundles addObject:owner];
+        if ([store _replaceOverridesLockedForBundle:owner map:mirror[@"overrides"]]) anyChange = YES;
     }
 
     // 所有镜像在内存里合并完只落盘一次、广播一次，避免 N 个镜像触发 N 轮写盘 + Darwin 通知风暴。
@@ -711,6 +749,20 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 
 - (void)reloadFromDisk {
     [self.lock lock];
+    // 本进程刚成功写盘、且磁盘上没有任何比那次写入更新的快照时，内存就是最新状态，直接用内存。
+    // 这一步是「开关打开后立刻被弹回关闭」的兜底：管理端导入 / 另一个 App 的镜像 / 原子写的中间态
+    // 都可能在毫秒级内出现一份内容更旧但时间戳相同的文件，重读会把刚写入的启停状态覆盖回去。
+    if (self.loadedOnce && self.lastWriteStamp > 0) {
+        NSTimeInterval newest = 0;
+        for (NSString *path in [FLEXingNetworkRuleStore storePathCandidates]) {
+            NSTimeInterval t = FLEXingNetStoreFileTimestamp(path);
+            if (t > newest) newest = t;
+        }
+        if (newest <= self.lastWriteStamp + 0.0005) {
+            [self.lock unlock];
+            return;
+        }
+    }
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *localPath = [FLEXingNetworkRuleStore processLocalStorePath];
     NSMutableArray<FLEXingNetworkRule *> *locals = [NSMutableArray array];
@@ -951,6 +1003,13 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         return NO;
     }
     gFLEXingNetLastLocalWriteTime = CFAbsoluteTimeGetCurrent();
+    // 记下本次落盘的快照时间：后续 reloadFromDisk 只有在磁盘上出现更新的快照时才重读，
+    // 否则沿用内存，保证「本进程刚切换的启停」不会被旧快照回读覆盖。
+    id savedAtValue = dict[@"savedAt"];
+    if ([savedAtValue respondsToSelector:@selector(doubleValue)]) {
+        NSTimeInterval stamp = [savedAtValue doubleValue];
+        if (stamp > self.lastWriteStamp) self.lastWriteStamp = stamp;
+    }
     _revision += 1;
     if (post) {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -1358,30 +1417,25 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     return ok;
 }
 
-/// 调用方必须持有 lock。用一份完整覆盖表替换内存里的「仅此 App 启停」表，返回是否有变化（不落盘）。
-- (BOOL)_replaceAppOverridesLocked:(id)json {
-    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *rebuilt =
-        [NSMutableDictionary dictionary];
+/// 调用方必须持有 lock。只替换某个 App 自己的覆盖项，其它 App 的覆盖保持不变，返回是否有变化（不落盘）。
+- (BOOL)_replaceOverridesLockedForBundle:(NSString *)bundleID map:(id)json {
+    NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
+    if (bundle.length == 0) return NO;
+    NSMutableDictionary<NSString *, NSNumber *> *rebuilt = [NSMutableDictionary dictionary];
     if ([json isKindOfClass:NSDictionary.class]) {
-        NSDictionary *raw = json;
-        for (id bundleKey in raw) {
-            if (![bundleKey isKindOfClass:NSString.class]) continue;
-            NSDictionary *map = raw[bundleKey];
-            if (![map isKindOfClass:NSDictionary.class]) continue;
-            NSMutableDictionary<NSString *, NSNumber *> *dst = [NSMutableDictionary dictionary];
-            for (id ruleKey in map) {
-                if (![ruleKey isKindOfClass:NSString.class]) continue;
-                id value = map[ruleKey];
-                if (![value respondsToSelector:@selector(boolValue)]) continue;
-                dst[ruleKey] = @([value boolValue]);
-            }
-            if (dst.count > 0) rebuilt[bundleKey] = dst;
+        for (id ruleKey in (NSDictionary *)json) {
+            if (![ruleKey isKindOfClass:NSString.class]) continue;
+            id value = ((NSDictionary *)json)[ruleKey];
+            if (![value respondsToSelector:@selector(boolValue)]) continue;
+            rebuilt[ruleKey] = @([value boolValue]);
         }
     }
-    if ([rebuilt isEqualToDictionary:self.appOverrideStorage]) return NO;
-    [self.appOverrideStorage removeAllObjects];
-    for (NSString *bundleKey in rebuilt) {
-        self.appOverrideStorage[bundleKey] = [rebuilt[bundleKey] mutableCopy];
+    NSDictionary<NSString *, NSNumber *> *current = self.appOverrideStorage[bundle] ?: @{};
+    if ([current isEqualToDictionary:rebuilt]) return NO;
+    if (rebuilt.count == 0) {
+        [self.appOverrideStorage removeObjectForKey:bundle];
+    } else {
+        self.appOverrideStorage[bundle] = rebuilt;
     }
     return YES;
 }
