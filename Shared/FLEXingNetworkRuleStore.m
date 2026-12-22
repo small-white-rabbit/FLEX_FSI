@@ -445,11 +445,16 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 /// 拿不到时再用目录扫描兜底。
 + (NSArray<NSString *> *)pendingContainerStorePaths {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSSet<NSString *> *sharedPaths = [NSSet setWithArray:[self storePathCandidates]];
     void (^addContainer)(NSString *) = ^(NSString *container) {
         if (container.length == 0) return;
         // 正确路径 + 旧版误写路径都扫：旧版镜像不必等目标 App 启动迁移也能导入。
         for (NSString *relative in @[FLEXingNetContainerMirrorRelativePath, FLEXingNetLegacyContainerMirrorRelativePath]) {
             NSString *path = [container stringByAppendingPathComponent:relative];
+            // 系统 App 的 dataContainerURL 可能是 /var/mobile，拼出的路径正好就是共享文件本身。
+            // 绝不能把它当成「容器镜像」读取：否则每轮同步都会误判有镜像待导入而触发写盘，
+            // 还可能把共享文件本身当成镜像清理掉。
+            if ([sharedPaths containsObject:path]) continue;
             if (![paths containsObject:path]) [paths addObject:path];
         }
     };
@@ -491,10 +496,12 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 + (NSUInteger)importPendingRulesFromContainers {
 #ifdef FLEXING_MANAGER_APP
     FLEXingNetworkRuleStore *store = [self sharedStore];
-    [store reloadFromDisk];
     NSFileManager *fm = [NSFileManager defaultManager];
 
+    [store.lock lock];
+    [store reloadFromDisk];
     // 共享文件快照时间取所有候选里最新的一个（按文件内 savedAt，旧文件回退 mtime）。
+    // 必须在持锁并重读之后计算：否则和另一轮导入 / 写盘交错时基准时间会过期。
     NSTimeInterval sharedModified = 0;
     for (NSString *candidate in [self storePathCandidates]) {
         NSTimeInterval t = FLEXingNetStoreFileTimestamp(candidate);
@@ -502,23 +509,32 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     }
 
     NSUInteger imported = 0;
-    [store.lock lock];
-    [store _ensureLoadedLocked];
     NSDictionary *snapshot = [store _fullStateSnapshotLocked];
     BOOL anyChange = NO;
 
     // 先收集所有容器镜像。每个镜像都是注入侧写出的完整快照：
-    //   · 比共享文件新且 mtime 最大的那个是权威快照 —— 它的 enabled 与「仅此 App 启停」覆盖表
+    //   · 比共享文件新且时间戳最大的那个是权威快照 —— 它的 enabled 与「仅此 App 启停」覆盖表
     //     整表生效（覆盖表要「替换」而不是「叠加」，否则在 FLEX 面板里删掉的停用 override
     //     会被共享文件里的旧表叠回来，开关打开后立刻自动关闭）；
-    //   · 其余镜像只补规则，不覆盖已有规则的 enabled / 覆盖表（旧镜像不能覆盖管理端之后的新改动）。
+    //   · 与共享文件同时间戳的镜像只合并相同内容；
+    //   · 比共享文件旧的镜像是已合并过的历史快照：整份忽略（不覆盖启停、不补回已删除的规则）。
     NSMutableArray<NSDictionary *> *mirrors = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *staleMirrors = [NSMutableArray array];
     for (NSString *path in [self pendingContainerStorePaths]) {
         NSData *data = [NSData dataWithContentsOfFile:path];
         if (data.length == 0) continue;
         id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![json isKindOfClass:NSDictionary.class]) continue;
         NSDictionary *dict = json;
+        NSTimeInterval mirrorSavedAt = FLEXingNetSnapshotTimestamp(dict, path);
+        if (mirrorSavedAt <= 0) {
+            NSDate *mirrorModified = [fm attributesOfItemAtPath:path error:nil][NSFileModificationDate];
+            if (mirrorModified) mirrorSavedAt = [mirrorModified timeIntervalSince1970];
+        }
+        if (mirrorSavedAt + 0.0005 < sharedModified) {
+            [staleMirrors addObject:@{@"path": path, @"modified": @(mirrorSavedAt)}];
+            continue;
+        }
         NSArray *rawRules = [dict[@"networkRules"] isKindOfClass:NSArray.class]
             ? dict[@"networkRules"]
             : ([dict[@"localRules"] isKindOfClass:NSArray.class] ? dict[@"localRules"] : @[]);
@@ -532,9 +548,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             rule.subscriptionName = nil;
             [rules addObject:rule];
         }
-        NSDate *mirrorModified = [fm attributesOfItemAtPath:path error:nil][NSFileModificationDate];
-        NSTimeInterval mirrorSavedAt = FLEXingNetSnapshotTimestamp(dict, path);
-        BOOL mirrorNewer = mirrorSavedAt > 0 && mirrorSavedAt > sharedModified;
+        BOOL mirrorNewer = mirrorSavedAt > sharedModified + 0.0005;
         BOOL hasOverrides = dict[@"appOverrides"] != nil;
         if (rules.count == 0 && !hasOverrides) continue;
         id overridesValue = hasOverrides ? dict[@"appOverrides"] : (id)[NSNull null];
@@ -543,7 +557,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             @"rules": rules,
             @"overrides": overridesValue,
             @"hasOverrides": @(hasOverrides),
-            @"modified": @(mirrorSavedAt > 0 ? mirrorSavedAt : (mirrorModified ? [mirrorModified timeIntervalSince1970] : 0)),
+            @"modified": @(mirrorSavedAt),
             @"newer": @(mirrorNewer),
         }];
     }
@@ -556,7 +570,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             authoritative = mirror;
         }
     }
-    // 先合并权威镜像（采用它的 enabled），再合并其余镜像（只补新规则）
+    // 先合并权威镜像（采用它的 enabled），再合并其余同时间戳镜像
     NSMutableArray<NSDictionary *> *ordered = [NSMutableArray array];
     if (authoritative) [ordered addObject:authoritative];
     for (NSDictionary *mirror in mirrors) {
@@ -589,8 +603,17 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         [store.lock unlock];
         return 0;
     }
+    // 关键：落盘沿用「参与合并的最新快照时间」，不能用当前时间 now 当新 savedAt。
+    // 注入侧刚写入的容器镜像时间戳一定比共享文件新；若管理端导入时把 savedAt 刷成 now（比镜像还新），
+    // 注入侧下一次 reload 就会把共享文件当成更新的一份，用旧状态把刚打开的开关压回去，
+    // 而它的新镜像又因为比共享旧而被永久忽略 → 表现为「怎么点都自动关闭」。
+    NSTimeInterval persistSavedAt = sharedModified;
+    for (NSDictionary *mirror in mirrors) {
+        NSTimeInterval t = [mirror[@"modified"] doubleValue];
+        if (t > persistSavedAt) persistSavedAt = t;
+    }
     BOOL ok = YES;
-    if (anyChange) ok = [store _persistLocked:YES error:nil];
+    if (anyChange) ok = [store _persistLocked:YES savedAt:persistSavedAt error:nil];
     if (!ok) {
         [store _restoreFullStateLocked:snapshot];
         [store.lock unlock];
@@ -598,7 +621,9 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     }
     [store.lock unlock];
     // 只删除本次实际读到的那个版本；如果导入期间该 App 又写了更新的镜像，保留给下一轮导入。
-    for (NSDictionary *mirror in mirrors) {
+    NSMutableArray<NSDictionary *> *cleanup = [NSMutableArray arrayWithArray:mirrors];
+    [cleanup addObjectsFromArray:staleMirrors];
+    for (NSDictionary *mirror in cleanup) {
         NSString *path = mirror[@"path"];
         NSTimeInterval importedStamp = [mirror[@"modified"] doubleValue];
         NSTimeInterval currentStamp = FLEXingNetStoreFileTimestamp(path);
@@ -757,18 +782,21 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
                 if (!exists) [locals addObject:rule];
             }
         } else {
-            // 共享文件更新（或镜像为空）：以共享文件快照为准，镜像只补它独有的新规则，
-            // 同键规则保留共享文件的 enabled 与覆盖表
+            // 共享文件更新（或镜像为空）：以共享文件快照为准，同键规则保留共享文件的 enabled 与覆盖表。
+            // 只有镜像不比共享旧（同一时刻写入，例如注入进程同时写了共享文件与镜像）时才补它独有的规则；
+            // 旧镜像不能把管理端已删除的规则补回来。
             locals = sharedLocals;
             subs = sharedSubs.count > 0 ? sharedSubs : mirrorSubs;
             overrides = sharedOverrides;
-            for (FLEXingNetworkRule *rule in mirrorLocals) {
-                NSString *key = [rule dedupeKey];
-                BOOL exists = NO;
-                for (FLEXingNetworkRule *existing in locals) {
-                    if ([[existing dedupeKey] isEqualToString:key]) { exists = YES; break; }
+            if (mirrorHasData && mirrorDate + 0.0005 >= sharedDate) {
+                for (FLEXingNetworkRule *rule in mirrorLocals) {
+                    NSString *key = [rule dedupeKey];
+                    BOOL exists = NO;
+                    for (FLEXingNetworkRule *existing in locals) {
+                        if ([[existing dedupeKey] isEqualToString:key]) { exists = YES; break; }
+                    }
+                    if (!exists) [locals addObject:rule];
                 }
-                if (!exists) [locals addObject:rule];
             }
         }
     }
@@ -795,6 +823,12 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 }
 
 - (NSDictionary *)_snapshotDictionaryLocked {
+    return [self _snapshotDictionaryLockedWithSavedAt:0];
+}
+
+/// forcedSavedAt > 0 时用指定时间作为 savedAt（管理端导入镜像时沿用参与合并的最新快照时间，
+/// 不把「落盘时的当前时间」写成新快照时间，避免把注入侧刚写入的更新镜像判成旧快照）。
+- (NSDictionary *)_snapshotDictionaryLockedWithSavedAt:(NSTimeInterval)forcedSavedAt {
     NSMutableArray *rules = [NSMutableArray arrayWithCapacity:self.localStorage.count];
     NSMutableDictionary<NSString *, FLEXingNetworkRule *> *ruleByKey = [NSMutableDictionary dictionary];
     for (FLEXingNetworkRule *rule in self.localStorage) {
@@ -829,12 +863,19 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     // savedAt 严格递增：大于已见过的任何快照时间，确保本次写入在后续仲裁（注入侧 reload /
     // 管理端导入）里一定是最新的一份，不会刚改完就被另一份同秒快照压回去。
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (now <= self.lastPersistStamp) now = self.lastPersistStamp + 0.001;
-    self.lastPersistStamp = now;
+    NSTimeInterval savedAt;
+    if (forcedSavedAt > 0) {
+        savedAt = forcedSavedAt;
+        if (savedAt > self.lastPersistStamp) self.lastPersistStamp = savedAt;
+    } else {
+        if (now <= self.lastPersistStamp) now = self.lastPersistStamp + 0.001;
+        self.lastPersistStamp = now;
+        savedAt = now;
+    }
     return @{
         @"version": @1,
         @"updatedAt": @(now),
-        @"savedAt": @(now),
+        @"savedAt": @(savedAt),
         @"networkRules": rules,
         @"subscriptions": subs,
         @"appOverrides": overrides,
@@ -843,7 +884,12 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 
 /// 调用方必须持有 lock。写入成功返回 YES；post=YES 时广播本地 + Darwin 通知。
 - (BOOL)_persistLocked:(BOOL)post error:(NSError **)outError {
-    NSDictionary *dict = [self _snapshotDictionaryLocked];
+    return [self _persistLocked:post savedAt:0 error:outError];
+}
+
+/// savedAt > 0 时用指定时间作为快照 savedAt（管理端导入镜像专用，见 importPendingRulesFromContainers）。
+- (BOOL)_persistLocked:(BOOL)post savedAt:(NSTimeInterval)forcedSavedAt error:(NSError **)outError {
+    NSDictionary *dict = [self _snapshotDictionaryLockedWithSavedAt:forcedSavedAt];
     NSError *jsonError = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:&jsonError];
     if (!data) {
@@ -1423,8 +1469,9 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
     }
     if (!replaced) [self.localStorage addObject:stored];
-    // 规则自身总开关被改过：清掉各 App 残留的旧覆盖，避免「管理端已开启、App 内仍被旧覆盖关着」。
-    if (replaced && previousRule && previousRule.enabled != stored.enabled) {
+    // 规则自身总开关被改过，或新建了一条开启的规则：清掉各 App 残留的旧覆盖，
+    // 避免「管理端已开启 / 重新添加后仍被 App 里旧的停用覆盖关着」。
+    if (stored.enabled && (!replaced || (previousRule && previousRule.enabled != stored.enabled))) {
         [self _removeOverrideLockedForKey:[stored dedupeKey]];
     }
     BOOL ok = [self _persistLocked:YES error:outError];

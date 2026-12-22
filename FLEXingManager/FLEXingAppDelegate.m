@@ -68,14 +68,33 @@ static void FLEXingManagerRulesChangedCallback(CFNotificationCenterRef center,
 // Pending 通知；管理 App 收到后导入容器镜像并合并回共享文件，再广播 Changed 让
 // 注入侧热重载。管理 App 自己写盘触发的 Changed 通知按时间窗忽略，避免重复扫描。
 static BOOL FLEXingManagerNetworkSyncScheduled = NO;
+static BOOL FLEXingManagerNetworkSyncPending = NO;
+
+/// 串行队列：导入会扫描全部容器镜像并写共享文件，并发导入会各自读到过期基准时间互相覆盖。
+static dispatch_queue_t FLEXingManagerNetworkSyncQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.roothide.flexpatch.manager.networkrules.sync", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
 
 static void FLEXingManagerSyncNetworkRulesFromContainers(void) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    FLEXingManagerNetworkSyncScheduled = YES;
+    FLEXingManagerNetworkSyncPending = NO;
+    dispatch_async(FLEXingManagerNetworkSyncQueue(), ^{
         [FLEXingNetworkRuleStore importPendingRulesFromContainers];
         [[FLEXingNetworkRuleStore sharedStore] reloadFromDisk];
         dispatch_async(dispatch_get_main_queue(), ^{
+            // 整轮导入彻底结束后才解除排队标记，扫描期间到达的新通知不会丢。
+            FLEXingManagerNetworkSyncScheduled = NO;
             [[NSNotificationCenter defaultCenter]
                 postNotificationName:FLEXingNetworkRuleStoreDidChangeNotification object:nil];
+            if (FLEXingManagerNetworkSyncPending) {
+                FLEXingManagerNetworkSyncPending = NO;
+                FLEXingManagerSyncNetworkRulesFromContainers();
+            }
         });
     });
 }
@@ -92,11 +111,14 @@ static void FLEXingManagerNetworkRulesChangedCallback(CFNotificationCenterRef ce
         CFTimeInterval sinceLocalWrite = CFAbsoluteTimeGetCurrent() - [FLEXingNetworkRuleStore lastLocalWriteTime];
         if (sinceLocalWrite >= 0 && sinceLocalWrite < 1.2) return;
     }
-    if (FLEXingManagerNetworkSyncScheduled) return;
+    if (FLEXingManagerNetworkSyncScheduled) {
+        // 正在导入 / 等待防抖：记下来，等这一轮结束后立刻再导入一次，避免丢掉注入侧的新镜像。
+        FLEXingManagerNetworkSyncPending = YES;
+        return;
+    }
     FLEXingManagerNetworkSyncScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        FLEXingManagerNetworkSyncScheduled = NO;
         FLEXingManagerSyncNetworkRulesFromContainers();
     });
 }

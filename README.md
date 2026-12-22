@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.7-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.8-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,15 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.8：修复管理端导入把共享快照时间刷成 now 导致「FLEX 面板开关打开后又被旧状态压回关闭」**
+
+- 根因：管理端 `importPendingRulesFromContainers` 导入容器镜像后写共享文件时，`_snapshotDictionaryLocked` 用「当前时间 now」作为新 `savedAt`（比刚写入的容器镜像还新）。注入侧下一次 `reloadFromDisk` 会认为共享文件是更新的一份，于是用导入前的旧状态（旧 enabled / 旧 `appOverrides`）把刚打开的开关压回去；而它自己写出的新镜像又因为比共享文件旧，被后续导入永久忽略 → 无论重试多少次、删除重加都没用，且只影响有残留覆盖 / 镜像的 App。
+- 修复：`_snapshotDictionaryLocked` 支持指定 `savedAt`，管理端导入落盘沿用「参与合并的最新快照时间」（共享文件与镜像里的最大时间戳），不再把导入时刻写成新快照时间；注入侧刚写入的镜像始终保持最新，管理端导入后共享文件与镜像时间一致，仲裁结果稳定。
+- 容器扫描排除共享文件本身：系统 App 的 `dataContainerURL` 可能是 `/var/mobile`，拼出的镜像路径正好是共享文件；之前会把它当镜像读取，导致每轮同步都误判有镜像而写盘，甚至可能把共享文件当镜像删掉。
+- 旧镜像整份忽略：比共享文件旧的镜像不再合并 / 补规则，避免已删除的规则被旧镜像补回（「删除规则没用」）。
+- 新建开启规则时清理同键残留覆盖：`saveLocalRule:` 对新建规则（或规则自身 enabled 变化）统一清理各 App 旧覆盖，避免重新添加后仍被旧覆盖关着。
+- 管理端网络规则同步改串行队列，导入完成后再解除排队标记，期间到达的 Pending 通知补跑一轮，避免并发导入读到过期基准时间互相覆盖。
 
 **3.7.7：修复同键重复规则导致的「管理端已开启、FLEX 面板仍关闭 / 开关弹回」并加固同步竞态**
 
