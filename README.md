@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.5-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.6-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,16 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.6：继续修复「管理端规则已开启、FLEX 面板里显示关闭且打开后自动关闭」**
+
+- 3.7.5 之后仍有用户反馈同样现象，复查确认还有三处会直接造成该表现：
+  - **专属规则的残留覆盖压住开关**：`appScope == 当前 App` 的规则在 FLEX 面板 / 管理端 App 规则页切换时，原逻辑只改规则自身 `enabled`，从不清理 `appOverrides` 里该 App 的旧覆盖；而解析生效状态时覆盖又优先于规则自身 `enabled`。一旦该 App 存在同键的旧停用覆盖，开关就会「一拨立刻弹回关闭」。现在：专属规则只认自身 `enabled`（解析与持久化都忽略 / 清理对应覆盖），`_applyRuleEnabledLocked:` 在专属分支会同步删掉该 App 残留覆盖。
+  - **按 UUID 查找失败导致开关弹回**：`_applyRuleEnabledLocked:` 原来只按 `ruleUUID` 找存储里的规则，镜像合并换过 UUID 或旧数据缺 UUID 时返回 NO，界面表现为「保存失败」并弹回。现在按 UUID 找不到时用 `dedupeKey` 兜底匹配。
+  - **文件 mtime 比较不可靠**：注入侧与管理端用文件修改时间判断共享文件 / 容器镜像哪份更新，在原子写、同秒写入、多挂载点候选路径下会平局或倒挂；管理端写盘还只写第一个可写候选路径，可能出现管理端写 A 路径、注入进程读 B 路径。现在每份快照写入 `savedAt`（Unix 秒、双精度）并按快照内时间比较（旧文件回退 mtime），写共享文件时把全部候选路径写一致。
+- 管理端「网络规则管理」页的总开关（`setRuleEnabled:uuid:subscriptionID:error:`）与编辑保存（`saveLocalRule:`）在规则自身 `enabled` 发生变化时，同步清掉该规则在各 App 的旧覆盖，保证「管理端开启」就是「所有 App 实际生效」；未改总开关时保留各 App 的独立覆盖。
+- 所有会落盘的写操作（含订阅更新、导入合并、批量启停）统一改为落盘前先 `reloadFromDisk`，避免注入侧 / 管理端用过期内存快照覆盖另一侧刚写入的状态。
+- FLEX 面板切换规则时新增 `netrules.toggle` / `netrules.toggle.mismatch` 注入诊断日志（bundle、uuid、dedupeKey、作用域、期望值、结果），若写入后实际生效状态仍不一致会明确提示，不再无声弹回。
 
 **3.7.5：修复部分 App 网络规则「管理端已启用、FLEX 面板里打开后自动关闭且不生效」**
 

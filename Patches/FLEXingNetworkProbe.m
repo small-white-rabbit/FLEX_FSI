@@ -7,6 +7,7 @@
 #import "FLEXingNetworkFilterRuntime.h"
 #import "Shared/FLEXingNetworkRuleStore.h"
 #import "Shared/FLEXingNetworkRuleModel.h"
+#import "Shared/FLEXingConfig.h"
 #import "FLEXingUIStyle.h"
 #import "FLEXingNoticePanel.h"
 #import <CoreFoundation/CoreFoundation.h>
@@ -579,11 +580,16 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     FLEXingNetworkRule *rule = self.effectiveRules[(NSUInteger)sender.tag];
     NSError *error = nil;
     // 按当前 App 独立启停：全局规则 / 订阅规则只写「仅当前 App」覆盖，不影响其它 App；
-    // 规则本来就只属于当前 App 时直接改规则自身开关。
+    // 规则本来就只属于当前 App 时直接改规则自身开关（并清掉该 App 残留覆盖）。
     BOOL ok = [[FLEXingNetworkRuleStore sharedStore] setRuleEnabled:sender.isOn
                                                               forRule:rule
                                                              bundleID:self.bundleID
                                                                 error:&error];
+    FLEXingTraceLaunch(@"netrules.toggle",
+        [NSString stringWithFormat:@"bundle=%@ uuid=%@ key=%@ scope=%@ want=%d ok=%d err=%@",
+            self.bundleID ?: @"", rule.ruleUUID ?: @"", [rule dedupeKey] ?: @"",
+            rule.appScope ?: @"", sender.isOn ? 1 : 0, ok ? 1 : 0,
+            error.localizedDescription ?: @"-"]);
     if (!ok) {
         sender.on = !sender.isOn;
         FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");
@@ -591,6 +597,21 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     }
     [FLEXingNetworkFilterRuntime reload];
     [self reloadProbeAndRules];
+    // 兜底校验：写入后重新解析一次实际生效状态，若仍与用户操作不一致，说明磁盘上还有更新的
+    // 旧快照在覆盖本次修改；给出明确提示而不是让开关无声弹回。
+    NSString *key = [rule dedupeKey];
+    FLEXingNetworkRule *after = nil;
+    for (FLEXingNetworkRule *candidate in self.effectiveRules) {
+        if ([[candidate dedupeKey] isEqualToString:key]) { after = candidate; break; }
+    }
+    if (after && after.enabled != sender.isOn) {
+        FLEXingTraceLaunch(@"netrules.toggle.mismatch",
+            [NSString stringWithFormat:@"bundle=%@ key=%@ want=%d got=%d",
+                self.bundleID ?: @"", key ?: @"", sender.isOn ? 1 : 0, after.enabled ? 1 : 0]);
+        sender.on = after.enabled;
+        FLEXingShowNotice(@"启停未生效",
+            @"规则状态被另一份较新的规则快照覆盖，请在管理端重新切换一次该规则。");
+    }
 }
 
 - (void)deleteRule:(FLEXingNetworkRule *)rule {
