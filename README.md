@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.4-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.5-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,18 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.5：修复部分 App 网络规则「管理端已启用、FLEX 面板里打开后自动关闭且不生效」**
+
+- 现象：有的 App 在管理端规则是启用状态，但目标 App 的 FLEX 面板「网络规则」里该规则开关是关的；在 FLEX 面板里打开后开关立刻弹回关闭，规则始终不生效。
+- 根因（`FLEXingNetworkRuleStore` 的注入侧 / 管理侧同步口径不一致，三处叠加）：
+  - 注入侧 `reloadFromDisk` 把容器镜像**无条件叠加**在共享文件之上：镜像里的旧 `enabled` 覆盖共享文件里管理端刚打开的状态；镜像里的旧 `appOverrides` 也逐键叠加在共享覆盖表上。
+  - 「仅此 App 启停」覆盖表只有「叠加合并」没有「删除」：在 FLEX 面板里把全局规则打开，本质是从覆盖表里删掉该 App 的停用 override 并写回镜像；注入进程通常写不了共享文件，重载时共享文件里旧的 `override = NO` 又叠回内存 → 实际生效状态仍是停用，开关自动弹回关闭，且管理端导入镜像时同样是叠加合并，这条停用 override 永远删不掉。
+  - 开关落盘前不重新读盘：注入侧内存若落后于共享文件，落盘会用旧快照把管理端改动写回去。
+- 修复：
+  - 注入侧 `reloadFromDisk` 改为「谁新听谁」：共享文件与容器镜像各是一份完整快照，同一条规则的 `enabled` 与整张 `appOverrides` 覆盖表以 mtime 更新的那份为准；较旧文件只补它独有的新规则（保证 FLEX 面板新增的规则不丢），不再把旧 override / 旧 enabled 叠回来。
+  - 管理端 `importPendingRulesFromContainers`：先收集所有容器镜像，比共享文件新且 mtime 最大的镜像作为权威快照——采用它的 `enabled` 并**整表替换** `appOverrides`（删掉的 override 才真正消失）；其余镜像只补新规则，不覆盖已有规则的启停。
+  - `setRuleEnabled:forRule:bundleID:error:` / `setRulesEnabled:forRules:bundleID:error:` / `setRuleEnabled:uuid:subscriptionID:error:` / `saveLocalRule:` / `deleteLocalRuleWithUUID:` 落盘前先 `reloadFromDisk`，避免用过期内存快照覆盖共享文件的最新状态。
 
 **3.7.4：修复 WebView 网络规则编译失败（netrules.webview.compile.failed / WKErrorDomain 6）**
 

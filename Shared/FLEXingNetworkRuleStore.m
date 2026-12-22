@@ -208,6 +208,9 @@ static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
 - (NSDictionary<NSString *, NSNumber *> *)_mergeLocalRulesLocked:(NSArray<FLEXingNetworkRule *> *)rules
                                          preferIncomingEnabled:(BOOL)preferIncomingEnabled;
 - (BOOL)_mergeAppOverridesLocked:(nullable id)json;
+/// 用一份完整覆盖表替换内存里的「仅此 App 启停」表（镜像比共享文件新时以镜像快照为准），
+/// 这样在 FLEX 面板里删掉的 override 才会真正消失，而不是被旧的共享表叠回来。
+- (BOOL)_replaceAppOverridesLocked:(nullable id)json;
 @end
 
 static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
@@ -429,6 +432,12 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     NSDictionary *snapshot = [store _fullStateSnapshotLocked];
     BOOL anyChange = NO;
 
+    // 先收集所有容器镜像。每个镜像都是注入侧写出的完整快照：
+    //   · 比共享文件新且 mtime 最大的那个是权威快照 —— 它的 enabled 与「仅此 App 启停」覆盖表
+    //     整表生效（覆盖表要「替换」而不是「叠加」，否则在 FLEX 面板里删掉的停用 override
+    //     会被共享文件里的旧表叠回来，开关打开后立刻自动关闭）；
+    //   · 其余镜像只补规则，不覆盖已有规则的 enabled / 覆盖表（旧镜像不能覆盖管理端之后的新改动）。
+    NSMutableArray<NSDictionary *> *mirrors = [NSMutableArray array];
     for (NSString *path in [self pendingContainerStorePaths]) {
         NSData *data = [NSData dataWithContentsOfFile:path];
         if (data.length == 0) continue;
@@ -448,24 +457,50 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             rule.subscriptionName = nil;
             [rules addObject:rule];
         }
-        // 镜像比共享文件新（注入侧最后一次写入就是它）：才信任镜像里的 enabled 与
-        // 「仅此 App 启停」覆盖；镜像更旧说明管理端之后又改过，不能用旧镜像覆盖。
         NSDate *mirrorModified = [fm attributesOfItemAtPath:path error:nil][NSFileModificationDate];
         BOOL mirrorNewer = mirrorModified != nil &&
             (sharedModified == nil || [sharedModified compare:mirrorModified] == NSOrderedAscending);
-        if (rules.count > 0) {
-            NSDictionary<NSString *, NSNumber *> *result =
-                [store _mergeLocalRulesLocked:rules preferIncomingEnabled:mirrorNewer];
-            imported += [result[@"added"] unsignedIntegerValue];
-            if ([result[@"added"] unsignedIntegerValue] + [result[@"updated"] unsignedIntegerValue] > 0) {
-                anyChange = YES;
-            }
+        BOOL hasOverrides = dict[@"appOverrides"] != nil;
+        if (rules.count == 0 && !hasOverrides) continue;
+        id overridesValue = hasOverrides ? dict[@"appOverrides"] : (id)[NSNull null];
+        NSDate *modifiedValue = mirrorModified != nil ? mirrorModified : [NSDate distantPast];
+        [mirrors addObject:@{
+            @"path": path,
+            @"rules": rules,
+            @"overrides": overridesValue,
+            @"hasOverrides": @(hasOverrides),
+            @"modified": modifiedValue,
+            @"newer": @(mirrorNewer),
+        }];
+        [pathsToDelete addObject:path];
+    }
+
+    NSDictionary *authoritative = nil;
+    for (NSDictionary *mirror in mirrors) {
+        if (![mirror[@"newer"] boolValue]) continue;
+        if (!authoritative ||
+            [mirror[@"modified"] compare:authoritative[@"modified"]] == NSOrderedDescending) {
+            authoritative = mirror;
         }
-        if (dict[@"appOverrides"] != nil && mirrorNewer) {
-            if ([store _mergeAppOverridesLocked:dict[@"appOverrides"]]) anyChange = YES;
+    }
+    // 先合并权威镜像（采用它的 enabled），再合并其余镜像（只补新规则）
+    NSMutableArray<NSDictionary *> *ordered = [NSMutableArray array];
+    if (authoritative) [ordered addObject:authoritative];
+    for (NSDictionary *mirror in mirrors) {
+        if (mirror != authoritative) [ordered addObject:mirror];
+    }
+    for (NSDictionary *mirror in ordered) {
+        NSArray<FLEXingNetworkRule *> *rules = mirror[@"rules"];
+        if (rules.count == 0) continue;
+        NSDictionary<NSString *, NSNumber *> *result =
+            [store _mergeLocalRulesLocked:rules preferIncomingEnabled:(mirror == authoritative)];
+        imported += [result[@"added"] unsignedIntegerValue];
+        if ([result[@"added"] unsignedIntegerValue] + [result[@"updated"] unsignedIntegerValue] > 0) {
+            anyChange = YES;
         }
-        // 合并成功后删除容器镜像：共享文件成为唯一数据源，避免管理端删除规则后又被旧镜像复活。
-        if (rules.count > 0 || dict[@"appOverrides"] != nil) [pathsToDelete addObject:path];
+    }
+    if (authoritative && [authoritative[@"hasOverrides"] boolValue]) {
+        if ([store _replaceAppOverridesLocked:authoritative[@"overrides"]]) anyChange = YES;
     }
 
     // 所有镜像在内存里合并完只落盘一次、广播一次，避免 N 个镜像触发 N 轮写盘 + Darwin 通知风暴。
@@ -567,46 +602,68 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         NSString *path = [self _newestExistingPath];
         if (path.length > 0) [self _loadStoreFileAtPath:path locals:locals subscriptions:subs overrides:overrides];
     } else {
-        // 注入进程：共享文件（管理端下发）与容器镜像（FLEX 面板添加）并存。
-        // 共享文件能读到时以它为底，再把镜像里的本地规则按去重键叠加（镜像覆盖同键），
-        // 这样在 FLEX 面板加一条规则不会把该进程里的订阅规则冲掉；共享文件读不到时
-        // 才完全退回镜像。
+        // 注入进程：共享文件（管理端下发）与容器镜像（FLEX 面板写入）各是一份完整快照。
+        // 规则按 dedupeKey 合并（镜像里 FLEX 面板新增的规则要保留），但：
+        //   · 同一条规则的 enabled 以更新的那份文件为准（镜像更旧时不能把管理端刚打开的规则覆盖回停用）；
+        //   · 「仅此 App 启停」覆盖表整表以更新的那份为准，绝不做叠加合并 —— 否则在 FLEX 面板里
+        //     把规则打开（= 删掉该 App 的停用 override）后，共享文件里旧的 override 会被镜像
+        //     叠回来，表现就是「开关一打开立刻自动关闭、怎么点都没效果」。
         NSString *sharedPath = nil;
-        NSDate *bestDate = nil;
+        NSDate *sharedDate = nil;
         for (NSString *path in [FLEXingNetworkRuleStore storePathCandidates]) {
             if ([path isEqualToString:localPath]) continue;
             NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
             if (!attrs) continue;
             NSDate *date = attrs[NSFileModificationDate];
-            if (!sharedPath || (date && [date compare:bestDate ?: [NSDate distantPast]] == NSOrderedDescending)) {
+            if (!sharedPath || (date && [date compare:sharedDate ?: [NSDate distantPast]] == NSOrderedDescending)) {
                 sharedPath = path;
-                bestDate = date;
+                sharedDate = date;
             }
         }
-        if (sharedPath) [self _loadStoreFileAtPath:sharedPath locals:locals subscriptions:subs overrides:overrides];
+        NSMutableArray<FLEXingNetworkRule *> *sharedLocals = [NSMutableArray array];
+        NSMutableArray<FLEXingNetworkSubscription *> *sharedSubs = [NSMutableArray array];
+        NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *sharedOverrides = [NSMutableDictionary dictionary];
+        if (sharedPath) [self _loadStoreFileAtPath:sharedPath locals:sharedLocals subscriptions:sharedSubs overrides:sharedOverrides];
+        BOOL sharedHasData = sharedLocals.count > 0 || sharedSubs.count > 0 || sharedOverrides.count > 0;
+
+        NSMutableArray<FLEXingNetworkRule *> *mirrorLocals = [NSMutableArray array];
+        NSMutableArray<FLEXingNetworkSubscription *> *mirrorSubs = [NSMutableArray array];
+        NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *mirrorOverrides = [NSMutableDictionary dictionary];
+        NSDate *mirrorDate = nil;
         if ([fm fileExistsAtPath:localPath]) {
-            NSMutableArray<FLEXingNetworkRule *> *mirrorLocals = [NSMutableArray array];
-            NSMutableArray<FLEXingNetworkSubscription *> *mirrorSubs = [NSMutableArray array];
-            NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *mirrorOverrides = [NSMutableDictionary dictionary];
+            mirrorDate = [fm attributesOfItemAtPath:localPath error:nil][NSFileModificationDate];
             [self _loadStoreFileAtPath:localPath locals:mirrorLocals subscriptions:mirrorSubs overrides:mirrorOverrides];
+        }
+        BOOL mirrorHasData = mirrorLocals.count > 0 || mirrorSubs.count > 0 || mirrorOverrides.count > 0;
+        BOOL mirrorNewer = mirrorHasData && (!sharedHasData ||
+            (mirrorDate != nil && (sharedDate == nil || [mirrorDate compare:sharedDate] == NSOrderedDescending)));
+
+        if (mirrorNewer) {
+            // 镜像更新：以镜像快照为准（含 enabled 与覆盖表），共享文件只补镜像没有的规则
+            locals = [mirrorLocals mutableCopy];
+            subs = mirrorSubs.count > 0 ? mirrorSubs : sharedSubs;
+            overrides = mirrorOverrides;
+            for (FLEXingNetworkRule *rule in sharedLocals) {
+                NSString *key = [rule dedupeKey];
+                BOOL exists = NO;
+                for (FLEXingNetworkRule *existing in locals) {
+                    if ([[existing dedupeKey] isEqualToString:key]) { exists = YES; break; }
+                }
+                if (!exists) [locals addObject:rule];
+            }
+        } else {
+            // 共享文件更新（或镜像为空）：以共享文件快照为准，镜像只补它独有的新规则，
+            // 同键规则保留共享文件的 enabled 与覆盖表
+            locals = sharedLocals;
+            subs = sharedSubs.count > 0 ? sharedSubs : mirrorSubs;
+            overrides = sharedOverrides;
             for (FLEXingNetworkRule *rule in mirrorLocals) {
                 NSString *key = [rule dedupeKey];
-                NSUInteger existingIndex = NSNotFound;
-                for (NSUInteger i = 0; i < locals.count; i++) {
-                    if ([[locals[i] dedupeKey] isEqualToString:key]) { existingIndex = i; break; }
+                BOOL exists = NO;
+                for (FLEXingNetworkRule *existing in locals) {
+                    if ([[existing dedupeKey] isEqualToString:key]) { exists = YES; break; }
                 }
-                if (existingIndex != NSNotFound) locals[existingIndex] = rule;
-                else [locals addObject:rule];
-            }
-            if (subs.count == 0 && mirrorSubs.count > 0) [subs addObjectsFromArray:mirrorSubs];
-            // 镜像里的「仅此 App 启停」覆盖叠加在共享文件之上（镜像优先）。
-            for (NSString *bundleKey in mirrorOverrides) {
-                NSMutableDictionary<NSString *, NSNumber *> *dst = overrides[bundleKey];
-                if (!dst) {
-                    dst = [NSMutableDictionary dictionary];
-                    overrides[bundleKey] = dst;
-                }
-                [dst addEntriesFromDictionary:mirrorOverrides[bundleKey]];
+                if (!exists) [locals addObject:rule];
             }
         }
     }
@@ -1005,7 +1062,9 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     if (!rule) return NO;
     NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
     [self.lock lock];
-    [self _ensureLoadedLocked];
+    // 改之前先读盘：注入进程内存可能落后于共享文件（管理端刚改过、或镜像刚被导入），
+    // 不先重载就会拿旧快照落盘，把管理端的改动（或刚被清掉的 override）又写回去。
+    [self reloadFromDisk];
     NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
     BOOL found = [self _applyRuleEnabledLocked:enabled rule:rule bundle:bundle];
     if (!found) {
@@ -1029,7 +1088,8 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     if (rules.count == 0) return NO;
     NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
     [self.lock lock];
-    [self _ensureLoadedLocked];
+    // 同上：批量启停前先读盘，避免用过期内存覆盖管理端 / 镜像的最新状态。
+    [self reloadFromDisk];
     NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
     NSUInteger applied = 0;
     for (FLEXingNetworkRule *rule in rules) {
@@ -1059,6 +1119,34 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     if (!ok) [self _restoreEnabledStateLocked:snapshot];
     [self.lock unlock];
     return ok;
+}
+
+/// 调用方必须持有 lock。用一份完整覆盖表替换内存里的「仅此 App 启停」表，返回是否有变化（不落盘）。
+- (BOOL)_replaceAppOverridesLocked:(id)json {
+    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *rebuilt =
+        [NSMutableDictionary dictionary];
+    if ([json isKindOfClass:NSDictionary.class]) {
+        NSDictionary *raw = json;
+        for (id bundleKey in raw) {
+            if (![bundleKey isKindOfClass:NSString.class]) continue;
+            NSDictionary *map = raw[bundleKey];
+            if (![map isKindOfClass:NSDictionary.class]) continue;
+            NSMutableDictionary<NSString *, NSNumber *> *dst = [NSMutableDictionary dictionary];
+            for (id ruleKey in map) {
+                if (![ruleKey isKindOfClass:NSString.class]) continue;
+                id value = map[ruleKey];
+                if (![value respondsToSelector:@selector(boolValue)]) continue;
+                dst[ruleKey] = @([value boolValue]);
+            }
+            if (dst.count > 0) rebuilt[bundleKey] = dst;
+        }
+    }
+    if ([rebuilt isEqualToDictionary:self.appOverrideStorage]) return NO;
+    [self.appOverrideStorage removeAllObjects];
+    for (NSString *bundleKey in rebuilt) {
+        self.appOverrideStorage[bundleKey] = [rebuilt[bundleKey] mutableCopy];
+    }
+    return YES;
 }
 
 /// 调用方必须持有 lock。把 JSON 里的覆盖表并入内存，返回是否有变化（不落盘）。
@@ -1107,7 +1195,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         return NO;
     }
     [self.lock lock];
-    [self _ensureLoadedLocked];
+    [self reloadFromDisk];
     FLEXingNetworkRule *stored = [rule copy];
     stored.source = @"local";
     stored.subscriptionID = nil;
@@ -1142,7 +1230,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 - (BOOL)deleteLocalRuleWithUUID:(NSString *)uuid error:(NSError **)outError {
     if (uuid.length == 0) return NO;
     [self.lock lock];
-    [self _ensureLoadedLocked];
+    [self reloadFromDisk];
     NSUInteger removedIndex = NSNotFound;
     FLEXingNetworkRule *removedRule = nil;
     for (NSUInteger i = 0; i < self.localStorage.count; i++) {
@@ -1172,7 +1260,9 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
                  error:(NSError **)outError {
     if (uuid.length == 0) return NO;
     [self.lock lock];
-    [self _ensureLoadedLocked];
+    // 改之前先读盘：管理端内存可能落后于共享文件（注入侧镜像刚导入 / 另一页面刚改过），
+    // 不先重载就会用旧快照覆盖刚写入的启停状态。
+    [self reloadFromDisk];
     NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
     BOOL found = NO;
     if (subscriptionID.length == 0) {
