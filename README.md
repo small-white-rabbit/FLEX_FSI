@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.6-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.7-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,15 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.7：修复同键重复规则导致的「管理端已开启、FLEX 面板仍关闭 / 开关弹回」并加固同步竞态**
+
+- 3.7.6 后仍有反馈复现，且 FLEX 面板弹出「规则状态被另一份较新的规则快照覆盖」提示。复查定位到：
+  - **同一条规则被重复保存成多条**：管理端「新建网络规则」保存时只按 UUID 替换，不按去重键去重；同一域名 / 作用域反复添加（或在管理端与 FLEX 面板各加一次）会在存储里留下多条去重键相同、UUID 不同、启停状态不同的规则。FLEX 面板会把它们逐条列出，只切换其中一条时另一条仍是关闭，校验按去重键命中的又可能是另一条，于是表现为开关弹回并提示被快照覆盖。现在：`reloadFromDisk` 会按去重键合并重复规则（保留更新时间较新的一条，启停取并集）；`saveLocalRule:` 遇到同键规则复用已有 UUID 覆盖，不再新增重复项；`effectiveRulesForBundle:` 也按去重键去重；切换专属规则时同键规则一并同步。
+  - **同步竞态**：管理端 `importPendingRulesFromContainers` 扫描全部容器镜像耗时较长，若扫描期间注入侧 / 管理端刚写了更新的共享文件或镜像，导入结束时会用旧合并结果覆盖共享文件，并删掉刚写入的新镜像。现在导入写盘前重新核对共享文件快照时间，发现期间被更新则放弃本次写盘并保留镜像；导入后只删除与实际读到的版本时间一致的镜像，新镜像留给下一轮导入。
+  - **savedAt 单调性**：`_snapshotDictionaryLocked` 生成的 `savedAt` 现在严格大于本进程已见过的最大快照时间（读取时记录），保证刚写入的修改在共享文件 / 容器镜像仲裁里一定是最新的一份。
+- FLEX 面板切换规则后若实际生效状态仍不一致，会立即用更新的快照重放一次写入再校验；仍失败时 `netrules.toggle.mismatch` 注入诊断日志会附带 `where/enabled/scope/override/sharedAt/mirrorAt/usedMirror/sharedPath` 完整现场（`FLEXingNetworkRuleStore.diagnosticsSummaryForBundle:ruleKey:`）。
+- 提示文案保留，用于极端情况下（如磁盘权限异常）明确告知用户。
 
 **3.7.6：继续修复「管理端规则已开启、FLEX 面板里显示关闭且打开后自动关闭」**
 

@@ -6,6 +6,7 @@
 #import "FLEXingNetworkRuleStore.h"
 #import "FLEXingConfig.h"
 #import <sys/stat.h>
+#import <math.h>
 #import <CoreFoundation/CoreFoundation.h>
 
 #ifndef FLEXING_MANAGER_APP
@@ -74,6 +75,37 @@ static NSTimeInterval FLEXingNetStoreFileTimestamp(NSString *path) {
         }
     }
     return FLEXingNetSnapshotTimestamp(nil, path);
+}
+
+/// 合并同一去重键的重复规则：管理端反复新建 / 导入可能留下同键多条规则（不同 UUID），
+/// 导致列表里同一条规则一条开一条关、切一条另一条还是关。合并后保留 updatedAt 较新的一条，
+/// 启停取并集（只要有一份启用，这条规则就算启用）。
+static NSArray<FLEXingNetworkRule *> *FLEXingNetMergedRules(NSArray<FLEXingNetworkRule *> *rules) {
+    if (rules.count < 2) return rules ?: @[];
+    NSMutableArray<FLEXingNetworkRule *> *out = [NSMutableArray arrayWithCapacity:rules.count];
+    NSMutableDictionary<NSString *, NSNumber *> *indexByKey = [NSMutableDictionary dictionary];
+    for (FLEXingNetworkRule *rule in rules) {
+        if (![rule isKindOfClass:FLEXingNetworkRule.class]) continue;
+        NSString *key = [rule dedupeKey];
+        if (key.length == 0) { [out addObject:rule]; continue; }
+        NSNumber *idx = indexByKey[key];
+        if (!idx) {
+            indexByKey[key] = @(out.count);
+            [out addObject:rule];
+            continue;
+        }
+        NSUInteger i = idx.unsignedIntegerValue;
+        FLEXingNetworkRule *existing = out[i];
+        BOOL anyEnabled = existing.enabled || rule.enabled;
+        if (rule.updatedAt > existing.updatedAt) {
+            FLEXingNetworkRule *merged = [rule copy];
+            merged.enabled = anyEnabled;
+            out[i] = merged;
+        } else {
+            existing.enabled = anyEnabled;
+        }
+    }
+    return [out copy];
 }
 
 /// 解析持久化的去重键数组：只保留非空字符串并去重，保持原顺序。
@@ -240,6 +272,14 @@ static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
 @property (nonatomic, assign) BOOL loadedOnce;
 /// 内存数据版本号：每次成功写盘或 reloadFromDisk 自增，供 UI 判断是否需要重新拷贝规则 / 重建匹配器。
 @property (nonatomic, assign) NSUInteger revision;
+/// 本进程写盘时 savedAt 的单调下限：每次新快照的 savedAt 严格大于已见过的最大快照时间，
+/// 保证「刚写入的修改」在共享文件 / 容器镜像仲裁里一定是最新的一份。
+@property (nonatomic, assign) NSTimeInterval lastPersistStamp;
+/// 最近一次 reloadFromDisk 读到的快照信息（诊断用）。
+@property (nonatomic, copy) NSString *lastSharedPath;
+@property (nonatomic, assign) NSTimeInterval lastSharedSavedAt;
+@property (nonatomic, assign) NSTimeInterval lastMirrorSavedAt;
+@property (nonatomic, assign) BOOL lastReloadUsedMirror;
 + (void)relaxProcessLocalStoreFilePermissions;
 - (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules
                                    preferIncomingEnabled:(BOOL)preferIncomingEnabled;
@@ -462,7 +502,6 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     }
 
     NSUInteger imported = 0;
-    NSMutableArray<NSString *> *pathsToDelete = [NSMutableArray array];
     [store.lock lock];
     [store _ensureLoadedLocked];
     NSDictionary *snapshot = [store _fullStateSnapshotLocked];
@@ -507,7 +546,6 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             @"modified": @(mirrorSavedAt > 0 ? mirrorSavedAt : (mirrorModified ? [mirrorModified timeIntervalSince1970] : 0)),
             @"newer": @(mirrorNewer),
         }];
-        [pathsToDelete addObject:path];
     }
 
     NSDictionary *authoritative = nil;
@@ -539,6 +577,18 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     }
 
     // 所有镜像在内存里合并完只落盘一次、广播一次，避免 N 个镜像触发 N 轮写盘 + Darwin 通知风暴。
+    // 写盘前再核对一次共享文件：如果导入期间另一个进程（管理端 / 注入侧）刚写了更新的共享文件，
+    // 本次合并结果已经过期，放弃写盘并保留镜像，等下一次同步重新导入，避免用旧快照把新状态盖掉。
+    NSTimeInterval sharedNow = 0;
+    for (NSString *candidate in [self storePathCandidates]) {
+        NSTimeInterval t = FLEXingNetStoreFileTimestamp(candidate);
+        if (t > sharedNow) sharedNow = t;
+    }
+    if (anyChange && sharedNow > sharedModified + 0.0005) {
+        [store _restoreFullStateLocked:snapshot];
+        [store.lock unlock];
+        return 0;
+    }
     BOOL ok = YES;
     if (anyChange) ok = [store _persistLocked:YES error:nil];
     if (!ok) {
@@ -547,7 +597,15 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         return 0;
     }
     [store.lock unlock];
-    for (NSString *path in pathsToDelete) [fm removeItemAtPath:path error:nil];
+    // 只删除本次实际读到的那个版本；如果导入期间该 App 又写了更新的镜像，保留给下一轮导入。
+    for (NSDictionary *mirror in mirrors) {
+        NSString *path = mirror[@"path"];
+        NSTimeInterval importedStamp = [mirror[@"modified"] doubleValue];
+        NSTimeInterval currentStamp = FLEXingNetStoreFileTimestamp(path);
+        if (importedStamp <= 0 || fabs(currentStamp - importedStamp) < 0.0005) {
+            [fm removeItemAtPath:path error:nil];
+        }
+    }
     return imported;
 #else
     return 0;
@@ -637,7 +695,13 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     if (localPath.length == 0) {
         // 管理 App：只有共享文件一份数据源，取最新的候选路径（兼容 rootless / roothide 挂载点）。
         NSString *path = [self _newestExistingPath];
-        if (path.length > 0) [self _loadStoreFileAtPath:path locals:locals subscriptions:subs overrides:overrides savedAt:NULL];
+        NSTimeInterval sharedSaved = 0;
+        if (path.length > 0) [self _loadStoreFileAtPath:path locals:locals subscriptions:subs overrides:overrides savedAt:&sharedSaved];
+        self.lastSharedPath = path ?: @"";
+        self.lastSharedSavedAt = sharedSaved;
+        self.lastMirrorSavedAt = 0;
+        self.lastReloadUsedMirror = NO;
+        if (sharedSaved > self.lastPersistStamp) self.lastPersistStamp = sharedSaved;
     } else {
         // 注入进程：共享文件（管理端下发）与容器镜像（FLEX 面板写入）各是一份完整快照。
         // 规则按 dedupeKey 合并（镜像里 FLEX 面板新增的规则要保留），但：
@@ -672,6 +736,12 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
         BOOL mirrorHasData = mirrorLocals.count > 0 || mirrorSubs.count > 0 || mirrorOverrides.count > 0;
         BOOL mirrorNewer = mirrorHasData && (!sharedHasData || mirrorDate > sharedDate);
+        self.lastSharedPath = sharedPath ?: @"";
+        self.lastSharedSavedAt = sharedDate;
+        self.lastMirrorSavedAt = mirrorDate;
+        self.lastReloadUsedMirror = mirrorNewer;
+        NSTimeInterval maxSeenStamp = MAX(sharedDate, mirrorDate);
+        if (maxSeenStamp > self.lastPersistStamp) self.lastPersistStamp = maxSeenStamp;
 
         if (mirrorNewer) {
             // 镜像更新：以镜像快照为准（含 enabled 与覆盖表），共享文件只补镜像没有的规则
@@ -703,6 +773,11 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
     }
 
+    // 同一去重键的重复规则合并成一条（旧版本 / 管理端重复新建可能留下多份）。
+    locals = [FLEXingNetMergedRules(locals) mutableCopy];
+    for (FLEXingNetworkSubscription *sub in subs) {
+        if (sub.rules.count > 1) sub.rules = FLEXingNetMergedRules(sub.rules);
+    }
     self.localStorage = locals;
     self.subscriptionStorage = subs;
     self.appOverrideStorage = overrides;
@@ -751,7 +826,11 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         }
         if (filtered.count > 0) overrides[bundleKey] = [filtered copy];
     }
+    // savedAt 严格递增：大于已见过的任何快照时间，确保本次写入在后续仲裁（注入侧 reload /
+    // 管理端导入）里一定是最新的一份，不会刚改完就被另一份同秒快照压回去。
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now <= self.lastPersistStamp) now = self.lastPersistStamp + 0.001;
+    self.lastPersistStamp = now;
     return @{
         @"version": @1,
         @"updatedAt": @(now),
@@ -1006,8 +1085,10 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         copy.subscriptionID = nil;
         copy.subscriptionName = nil;
         copy.enabled = [self _effectiveEnabledLocked:rule bundle:bundleID];
+        NSString *localKey = [copy dedupeKey];
+        if ([seen containsObject:localKey]) continue;
+        [seen addObject:localKey];
         [result addObject:copy];
-        [seen addObject:[copy dedupeKey]];
     }
     for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
         if (!sub.enabled) continue;
@@ -1031,6 +1112,43 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 - (NSArray<FLEXingNetworkRule *> *)displayRulesForBundle:(NSString *)bundleID {
     // 展示口径与生效口径完全一致（本地规则 + 已启用订阅，含停用项与按 App 覆盖后的 enabled）。
     return [self effectiveRulesForBundle:bundleID];
+}
+
+- (NSString *)diagnosticsSummaryForBundle:(NSString *)bundleID ruleKey:(NSString *)ruleKey {
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+    NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
+    FLEXingNetworkRule *match = nil;
+    NSString *where = @"nil";
+    if (ruleKey.length > 0) {
+        for (FLEXingNetworkRule *r in self.localStorage) {
+            if ([[r dedupeKey] isEqualToString:ruleKey]) { match = r; where = @"local"; break; }
+        }
+        if (!match) {
+            for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
+                for (FLEXingNetworkRule *r in sub.rules) {
+                    if ([[r dedupeKey] isEqualToString:ruleKey]) { match = r; where = @"sub"; break; }
+                }
+                if (match) break;
+            }
+        }
+    }
+    NSNumber *override = (bundle.length > 0 && ruleKey.length > 0)
+        ? self.appOverrideStorage[bundle][ruleKey] : nil;
+    NSString *summary = [NSString stringWithFormat:
+        @"where=%@ enabled=%d scope=%@ override=%@ local=%lu subs=%lu sharedAt=%.3f mirrorAt=%.3f usedMirror=%d sharedPath=%@",
+        where,
+        match ? (match.enabled ? 1 : 0) : -1,
+        match.appScope ?: @"-",
+        override ? (override.boolValue ? @"YES" : @"NO") : @"-",
+        (unsigned long)self.localStorage.count,
+        (unsigned long)self.subscriptionStorage.count,
+        self.lastSharedSavedAt,
+        self.lastMirrorSavedAt,
+        self.lastReloadUsedMirror ? 1 : 0,
+        self.lastSharedPath ?: @"-"];
+    [self.lock unlock];
+    return summary;
 }
 
 /// 调用方必须持有 lock。删掉某个 App 对某条规则的启停覆盖。
@@ -1099,6 +1217,15 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
 
     if (bundle.length == 0 || dedicated) {
         stored.enabled = enabled;
+        // 同键重复规则（若内存里仍有）一并同步，避免只改到其中一份。
+        for (FLEXingNetworkRule *r in self.localStorage) {
+            if ([[r dedupeKey] isEqualToString:key]) r.enabled = enabled;
+        }
+        for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
+            for (FLEXingNetworkRule *r in sub.rules) {
+                if ([[r dedupeKey] isEqualToString:key]) r.enabled = enabled;
+            }
+        }
         // 专属规则只认自身开关：清掉可能残留的该 App 覆盖，防止旧覆盖把刚打开的开关压回关闭。
         if (bundle.length > 0) [self _removeOverrideLockedForBundle:bundle key:key];
         else [self _removeOverrideLockedForKey:key];
@@ -1276,6 +1403,23 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             self.localStorage[i] = stored;
             replaced = YES;
             break;
+        }
+    }
+    if (!replaced) {
+        // 同一条规则（相同去重键）已存在但 UUID 不同：复用已有 UUID 覆盖它，
+        // 不再新增一条重复规则（否则列表里会出现两条同内容规则、一条开一条关）。
+        NSString *storedKey = [stored dedupeKey];
+        if (storedKey.length > 0) {
+            for (NSUInteger i = 0; i < self.localStorage.count; i++) {
+                if ([[self.localStorage[i] dedupeKey] isEqualToString:storedKey]) {
+                    previousRule = self.localStorage[i];
+                    replacedIndex = i;
+                    stored.ruleUUID = previousRule.ruleUUID;
+                    self.localStorage[i] = stored;
+                    replaced = YES;
+                    break;
+                }
+            }
         }
     }
     if (!replaced) [self.localStorage addObject:stored];

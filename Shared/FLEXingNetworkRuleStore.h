@@ -84,6 +84,8 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 - (NSArray<FLEXingNetworkRule *> *)effectiveRulesForBundle:(nullable NSString *)bundleID;
 /// 测试台 / App 详情展示用：与 effectiveRulesForBundle: 同口径（别名，保留调用点语义）。
 - (NSArray<FLEXingNetworkRule *> *)displayRulesForBundle:(nullable NSString *)bundleID;
+/// 诊断：返回某 App 某去重键规则的存储位置 / enabled / 覆盖 / 快照时间摘要（写入注入诊断日志用）。
+- (NSString *)diagnosticsSummaryForBundle:(nullable NSString *)bundleID ruleKey:(nullable NSString *)ruleKey;
 /// 按 App 启停网络规则：
 ///   · 规则本身只作用于该 App（appScope == bundleID）或 bundleID 为空 → 直接改规则自身 enabled；
 ///   · 全局规则（appScope 为空 / *）→ 记录该 App 的独立覆盖，不影响其它 App；
