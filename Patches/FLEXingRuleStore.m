@@ -62,6 +62,9 @@ NSString * const FLEXingRuleStoreDidReloadNotification = @"com.roothide.flexpatc
 @property (nonatomic, assign) BOOL hasPendingEnabledChanges;
 /// 启停改动代号：写盘期间若有新的启停改动，落盘完成时不能把「待落盘」标记清掉。
 @property (nonatomic, assign) NSUInteger pendingEnabledGeneration;
+/// 最近一次内存启停改动的时间（CFAbsoluteTime）：用于判断共享文件是否在改动之后
+/// 又被管理端写过，从而丢弃已过期的「待落盘」标记。
+@property (nonatomic, assign) CFAbsoluteTime pendingEnabledChangedAt;
 /// 删除留痕索引缓存（bundle|dedupKey → 1），按文件 mtime 失效。
 @property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *historyIndexCache;
 @property (nonatomic, strong) NSDate *historyIndexMTime;
@@ -689,9 +692,25 @@ static NSString * const FLEXingContainerRulesRelativePath =
     // 落盘前的启停改动只存在于内存里：在锁内把「当前内存」的启停值叠到新读出的规则上，
     // 再整体替换。读盘期间用户新拨的开关也还在当前内存里，不会随旧数组一起被丢掉。
     // 不这样做就会出现「关闭全部没反应，切个页又全打开了」。
+#ifdef FLEXING_MANAGER_APP
     [_lock lock];
     [self _replaceLocalRulesPreservingPendingEnabled:reloaded];
     [_lock unlock];
+#else
+    // 注入进程：共享文件比本进程最近一次启停改动还新，说明管理端随后写过规则
+    // （「启用全部规则 / 关闭全部规则」等）。此时内存里残留的待落盘标记已经过期
+    // （典型是之前写盘失败后没清掉），绝不能再拿旧 enabled 覆盖刚读到的共享规则。
+    NSDate *sharedModified =
+        [FLEXingRuleStore _newestModificationDateForCandidates:[FLEXingRuleStore localRulesPathCandidates]];
+    CFAbsoluteTime sharedWriteTime = sharedModified ? sharedModified.timeIntervalSinceReferenceDate : 0;
+    [_lock lock];
+    if (_hasPendingEnabledChanges && sharedWriteTime > _pendingEnabledChangedAt) {
+        _hasPendingEnabledChanges = NO;
+        _pendingEnabledGeneration += 1;
+    }
+    [self _replaceLocalRulesPreservingPendingEnabled:reloaded];
+    [_lock unlock];
+#endif
 
     [ioLock unlock];
 }
@@ -1888,6 +1907,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     if (changed > 0) {
         _hasPendingEnabledChanges = YES;
         _pendingEnabledGeneration += 1;
+        _pendingEnabledChangedAt = CFAbsoluteTimeGetCurrent();
     }
     [_lock unlock];
     return changed;
@@ -1937,6 +1957,14 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     return [self _applyEnabledLocked:enabled uuidSet:nil bundleID:bundleID];
 }
 
+- (void)markEnabledStateDirty {
+    [_lock lock];
+    _hasPendingEnabledChanges = YES;
+    _pendingEnabledGeneration += 1;
+    _pendingEnabledChangedAt = CFAbsoluteTimeGetCurrent();
+    [_lock unlock];
+}
+
 - (NSUInteger)applyEnabledRuleIDs:(NSArray<NSString *> *)enabledIDs
                   disabledRuleIDs:(NSArray<NSString *> *)disabledIDs {
     if (enabledIDs.count == 0 && disabledIDs.count == 0) return 0;
@@ -1962,6 +1990,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     if (changed > 0) {
         _hasPendingEnabledChanges = YES;
         _pendingEnabledGeneration += 1;
+        _pendingEnabledChangedAt = CFAbsoluteTimeGetCurrent();
     }
     [_lock unlock];
     return changed;
@@ -1987,6 +2016,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     if (changed > 0) {
         _hasPendingEnabledChanges = YES;
         _pendingEnabledGeneration += 1;
+        _pendingEnabledChangedAt = CFAbsoluteTimeGetCurrent();
     }
     [_lock unlock];
     return changed;
@@ -2052,16 +2082,25 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     NSUInteger enabledGeneration = _pendingEnabledGeneration;
     [_lock unlock];
 
+    BOOL mirrorOK = NO;
 #ifndef FLEXING_MANAGER_APP
-    [self _writeRules:snapshot
-        toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
-               error:nil];
+    mirrorOK = [self _writeRules:snapshot
+                  toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
+                         error:nil];
 #endif
     NSError *sharedError = nil;
     BOOL sharedOK = [self _writeRules:snapshot
                         toCandidates:[FLEXingRuleStore localRulesPathCandidates]
                                error:&sharedError];
+#ifdef FLEXING_MANAGER_APP
     if (sharedOK) [self _clearPendingEnabledIfGenerationMatches:enabledGeneration];
+#else
+    // 注入进程写不了共享目录是常态，只要容器镜像写成功就说明这次启停已经落盘，
+    // 必须清掉「待落盘」标记。否则标记会一直留在 YES，之后每次 reloadFromDisk /
+    // 容器导入都拿内存里的旧 enabled 覆盖刚从共享文件读到的规则，表现为管理端
+    // 「启用全部规则」在目标 App 里永远只生效之前那几条。
+    if (sharedOK || mirrorOK) [self _clearPendingEnabledIfGenerationMatches:enabledGeneration];
+#endif
     [ioLock unlock];
 
     if (sharedOK) return YES;

@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.14-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.15-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,15 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.15：修复「启用全部规则后实际仍只有半自动定位转手动时开启的规则生效」，批量启停自动清除半自动定位记录**
+
+- 行为调整：测试台分组头菜单点「启用全部规则 / 关闭全部规则」时，自动清除该 App 的半自动定位进度记录（`FLEXingRuleBisectSession_<bundleID>`，含「转手动测试」留下的 manual 记录）；若该 App 当前正有进行中的定位会话，一并结束并重置内存状态。菜单不再残留「继续半自动定位（剩余 N 条）」，也不会因误续定位把启停改回旧的二分分组。
+- 修复一：`setAllRulesEnabled:forBundleID:` 通过新增的 `FLEXingRuleStore markEnabledStateDirty` 强制把当前内存整表标记为待落盘。即使内存里已经全是目标状态（例如共享规则文件此前被其它进程或旧镜像改回了旧分组），点「启用全部规则」也会重新写盘并广播 `FLEXingRulesChangedNotification`，不再出现「页面显示全部启用、目标 App 仍是旧分组」且再点也无反应的死锁。
+- 修复二：注入进程 `persistCurrentRulesWithError:` 在共享目录不可写、但容器镜像写成功时也清除「待落盘启停」标记（之前只在共享写成功时清除，标记会永久卡在 YES，之后每次 `reloadFromDisk` 都拿内存里的旧 `enabled` 覆盖共享文件里新读到的规则）。
+- 修复三：注入进程 `reloadFromDisk` 发现共享文件修改时间晚于本进程最近一次启停改动时，丢弃内存里已过期的待落盘标记，以共享文件为准。
+- 使用说明同步补充「启用 / 关闭全部规则会结束定位并自动清除进度记录」。
+- 版本 3.7.15（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.14：修复「半自动定位转手动后再启用全部规则，页面显示全部启用但实际只有转手动时开启的规则生效」**
 

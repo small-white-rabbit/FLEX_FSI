@@ -93,6 +93,11 @@ typedef NS_ENUM(NSInteger, FLEXingRuleOutcomeEvent) {
 /// 直接在 store 内存里遍历，不依赖调用方手里那份列表的 UUID，页面数据过期也不会漏改。
 - (NSUInteger)applyEnabled:(BOOL)enabled toRulesForBundle:(NSString *)bundleID;
 
+/// 强制把当前内存里的规则整表标记为「待落盘」：即使这次没有内存改动（例如共享文件
+/// 被其它进程或旧镜像改回了旧启停分组，而本进程内存仍是目标状态），下一次
+/// schedulePersistAfter: 也会真的写盘并广播热重载。
+- (void)markEnabledStateDirty;
+
 /// 合并落盘：delay 秒内的多次调用只写一次，写入「当时内存里的最新快照」，
 /// 注入侧同时写容器镜像。启停这类高频操作统一走它，避免在主线程序列化整表。
 - (void)schedulePersistAfter:(NSTimeInterval)delay;

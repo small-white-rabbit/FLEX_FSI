@@ -3003,8 +3003,17 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 /// 分组头「…」→「启用 / 关闭全部规则」。
 /// 直接按 bundle 改 store 内存（不依赖页面手里那份列表的 UUID），再统一刷新与合并落盘。
+/// 批量启停视为结束半自动定位：同步清掉该 App 的定位进度记忆（含「转手动测试」留下的
+/// manual 记录），否则菜单里还挂着「继续半自动定位（剩余 N 条）」，之后误点继续定位
+/// 还会把启停改回旧的二分分组。
 - (void)setAllRulesEnabled:(BOOL)enabled forBundleID:(NSString *)bundleID {
     if (bundleID.length == 0) return;
+    [self _removeSavedRuleBisectionForBundleID:bundleID];
+    if (self.ruleBisectBundleID.length > 0 &&
+        [self.ruleBisectBundleID isEqualToString:bundleID]) {
+        [self _resetRuleBisectionMemory];
+    }
+
     FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
     [store applyEnabled:enabled toRulesForBundle:bundleID];
 
@@ -3013,6 +3022,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (rule.ruleUUID.length > 0) [uuids addObject:rule.ruleUUID];
     }
     if (uuids.count == 0) return;
+    // 即使内存里已经全是目标状态（例如共享文件被其它进程或旧镜像改回了旧分组），
+    // 也强制重写一次共享文件并广播热重载，避免「页面显示全部启用、实际仍是旧分组」。
+    [store markEnabledStateDirty];
     [self _finishBulkEnabled:enabled uuids:uuids];
 }
 
