@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.13-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.14-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,13 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.14：修复「半自动定位转手动后再启用全部规则，页面显示全部启用但实际只有转手动时开启的规则生效」**
+
+- 根因：注入进程读规则时会把目标 App 沙盒里的进程本地镜像（`Library/Preferences/com.roothide.flexpatch.rules.json`）无条件按 UUID 覆盖到共享规则之上，不看两份文件谁更新。目标 App 在 FLEX 面板里保存过规则（例如用 Explorer 添加规则、或转手动测试时在面板里拨过开关）后镜像里就留下了当时那份 `enabled` 旧快照；管理 App 后来在共享文件里「启用全部规则」时，注入进程热重载读到的仍是镜像里的旧启停状态，于是只有镜像里当时开着的那几条生效。同时管理端容器导入在「导入条数 0」时直接返回、不清理旧镜像，旧镜像会一直留着继续覆盖共享文件。
+- 修复一：`FLEXingRuleStore` 的 `_loadRulesFromCandidates:localPath:` 比较共享文件与本进程镜像的修改时间，只有镜像比共享文件更新（注入侧刚在 FLEX 面板里改动、共享目录写不进去）时才用镜像覆盖共享规则；共享文件更新时整份忽略旧镜像，以共享文件为准。
+- 修复二：管理端 `importRulesFromApplicationContainersDetailed` 在导入 0 条（镜像与共享一致或镜像更旧）时也顺手删除容器镜像，避免旧快照残留继续干扰注入侧与复活已删除规则。
+- 版本 3.7.14（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.13：修复首页已添加应用图标「打开后要过一会儿才显示」**
 

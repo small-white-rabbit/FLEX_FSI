@@ -539,8 +539,12 @@ static NSString * const FLEXingContainerRulesRelativePath =
 
     report[@"imported"] = @(importedCount);
     if (importedCount == 0) {
-        // 只有读取失败时保留容器副本并提示；规则完全一致的情况也算导入完成
-        // （镜像清理不了没关系，下一轮会因内容相同而收敛为 0）。
+        // 规则完全一致 / 镜像不比共享文件新：镜像已无任何新信息，顺手清掉。
+        // 留着它会让注入进程继续拿旧快照覆盖共享文件里的最新启停（见 _loadRulesFromCandidates）。
+        for (NSString *path in importedPaths) {
+            [fileManager removeItemAtPath:path error:nil];
+        }
+        report[@"imported"] = @0;
         [ioLock unlock];
         return report;
     }
@@ -747,7 +751,21 @@ static NSString * const FLEXingContainerRulesRelativePath =
     if (localPath.length == 0) {
         return result;
     }
-    BOOL sharedFileExists = [FLEXingRuleStore _newestModificationDateForCandidates:sharedCandidates] != nil;
+    NSDate *sharedModified = [FLEXingRuleStore _newestModificationDateForCandidates:sharedCandidates];
+    BOOL sharedFileExists = sharedModified != nil;
+
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSDate *localModified = [fileManager attributesOfItemAtPath:localPath error:nil][NSFileModificationDate];
+    // 本进程沙盒镜像只有在比共享文件更新时才代表注入侧的最新改动（例如在目标 App 的
+    // FLEX 面板里新建 / 修改规则、共享目录写不进去）。共享文件更新（独立管理 App 刚改
+    // 了启停或编辑了规则）时镜像只是旧快照：整份忽略，不能让它覆盖共享侧已有规则。
+    // 否则镜像里旧的 enabled 会把管理端的启停改回去，表现为「测试台显示全部启用，
+    // 目标 App 里实际只有半自动定位转手动时开启的那几条还开着」。
+    BOOL localMirrorIsNewer = localModified != nil &&
+        (!sharedModified || [localModified compare:sharedModified] == NSOrderedDescending);
+    if (sharedFileExists && !localMirrorIsNewer) {
+        return result;
+    }
 
     NSMutableArray<FLEXingRule *> *localRules = [self _loadRulesFromPath:localPath];
     for (FLEXingRule *localRule in localRules) {
