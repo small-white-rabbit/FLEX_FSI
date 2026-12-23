@@ -94,7 +94,9 @@ static BOOL FLEXingAILooksLikeAdClass(NSString *name);
 
 static NSData *FLEXingAIJSONData(id object) {
     @try {
-        NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:NULL];
+        NSJSONWritingOptions options = 0;
+        if (@available(iOS 13.0, *)) options = NSJSONWritingWithoutEscapingSlashes;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:object options:options error:NULL];
         return data ?: [NSData data];
     } @catch (NSException *exception) {
         return [NSData data];
@@ -1302,13 +1304,16 @@ static NSArray<NSString *> *FLEXingAIAdChainClassNames(NSArray<NSDictionary *> *
             NSString *className = NSStringFromClass(cls);
             if (className.length == 0) continue;
             NSString *imagePath = FLEXingAIClassImagePath(cls);
+            BOOL isSystemImage = FLEXingAIIsSystemImage(imagePath);
             Class superclass = class_getSuperclass(cls);
             [self.classObjects setObject:[NSValue valueWithPointer:(__bridge const void *)cls] forKey:className];
             NSMutableDictionary *entry = [@{
                 @"className": className,
                 @"superclassName": superclass ? (NSStringFromClass(superclass) ?: @"") : @"",
-                @"imagePath": imagePath,
-                @"isSystemImage": @(FLEXingAIIsSystemImage(imagePath))
+                // 系统类不重复写整条 framework 路径（56k+ 个系统类各带一遍长路径会让 JSON
+                // 多出约 4 MB、序列化明显变慢）；非系统类保留完整路径，详细类另有 imagePath。
+                @"imagePath": isSystemImage ? @"" : imagePath,
+                @"isSystemImage": @(isSystemImage)
             } mutableCopy];
             [self.loadedClassIndex addObject:entry];
         }
@@ -1569,9 +1574,7 @@ static NSArray<NSString *> *FLEXingAIAdChainClassNames(NSArray<NSDictionary *> *
                     @"selector": NSStringFromSelector(selector) ?: @"",
                     @"typeEncoding": encoding ? ([NSString stringWithUTF8String:encoding] ?: @"") : @"",
                     @"argumentCount": @(method_getNumberOfArguments(method)),
-                    @"isClassMethod": @(classMethods),
-                    // 类级镜像路径，不再对每个 IMP 调用 dladdr。
-                    @"implementationImagePath": imagePath ?: @""
+                    @"isClassMethod": @(classMethods)
                 }];
             } @catch (NSException *exception) {
             }
@@ -1651,12 +1654,14 @@ static NSArray<NSString *> *FLEXingAIAdChainClassNames(NSArray<NSDictionary *> *
         @"className": NSStringFromClass(cls) ?: @"",
         @"superclassName": superclass ? (NSStringFromClass(superclass) ?: @"") : @"",
         @"superclassChain": FLEXingAISuperclassChain(cls),
+        // 类级镜像路径放在类上，方法行不再重复输出 implementationImagePath
+        // （42k 个方法各带一遍长路径曾占约 5 MB，是导出 JSON 体积和耗时的主要来源之一）。
+        @"imagePath": imagePath ?: @"",
+        @"isSystemImage": @(FLEXingAIIsSystemImage(imagePath)),
         @"instanceMethods": instanceMethods,
         @"classMethods": classMethods
     } mutableCopy];
     if (full) {
-        details[@"imagePath"] = imagePath;
-        details[@"isSystemImage"] = @(FLEXingAIIsSystemImage(imagePath));
         details[@"instanceSize"] = @(class_getInstanceSize(cls));
         details[@"isView"] = @([cls isSubclassOfClass:UIView.class]);
         details[@"isViewController"] = @([cls isSubclassOfClass:UIViewController.class]);
@@ -3131,25 +3136,49 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
     @try { hits = [[FLEXingUnitEngine sharedEngine] hitSnapshot] ?: @{}; } @catch (NSException *exception) { hits = @{}; }
     NSMutableArray *ruleRows = [NSMutableArray array];
     NSMutableArray *cellWarnings = [NSMutableArray array];
+    NSMutableArray *interactionWarnings = [NSMutableArray array];
+    NSUInteger enabledCount = 0, pinnedCount = 0;
     for (FLEXingRule *rule in rules) {
-        if (ruleRows.count >= 300) break;
+        if (rule.enabled) enabledCount++;
+        if (rule.pinned) pinnedCount++;
         @try {
             NSString *uuid = rule.ruleUUID ?: @"";
             NSDictionary *hit = [hits[uuid] isKindOfClass:NSDictionary.class] ? hits[uuid] : @{};
-            [ruleRows addObject:@{
-                @"ruleUUID": uuid,
-                @"name": rule.name ?: @"",
-                @"className": rule.className ?: @"",
-                @"selector": rule.selector ?: @"",
-                @"action": @(rule.action),
-                @"actionName": FLEXingRuleActionDisplayName(rule.action) ?: @"",
-                @"layer": @(rule.layer),
-                @"enabled": @(rule.enabled),
-                @"installStatus": rule.installStatus ?: @"",
-                @"hitsThisRun": FLEXingAIJSONSafe(hit[@"count"] ?: @0, 0),
-                @"lastHit": FLEXingAIJSONSafe(hit[@"last"] ?: @0, 0),
-                @"storedHitCount": @(rule.hitCount)
-            }];
+            NSString *interactionWarning = [rule interactionRiskWarning];
+            // rules 明细保留前 600 条；交互风险与 Cell 隐藏警告不受明细上限影响，必须覆盖全部规则，
+            // 否则排在 300 条之后的危险规则（例如「隐藏 UIView（仅此处）」）会从归因里漏掉。
+            if (ruleRows.count < 600) {
+                [ruleRows addObject:@{
+                    @"ruleUUID": uuid,
+                    @"name": rule.name ?: @"",
+                    @"className": rule.className ?: @"",
+                    @"selector": rule.selector ?: @"",
+                    @"action": @(rule.action),
+                    @"actionName": FLEXingRuleActionDisplayName(rule.action) ?: @"",
+                    @"layer": @(rule.layer),
+                    @"enabled": @(rule.enabled),
+                    @"pinned": @(rule.pinned),
+                    @"installStatus": rule.installStatus ?: @"",
+                    @"hitsThisRun": FLEXingAIJSONSafe(hit[@"count"] ?: @0, 0),
+                    @"lastHit": FLEXingAIJSONSafe(hit[@"last"] ?: @0, 0),
+                    @"storedHitCount": @(rule.hitCount),
+                    @"interactionRisk": interactionWarning.length > 0 ? @YES : @NO
+                }];
+            }
+            if (interactionWarning.length > 0) {
+                [interactionWarnings addObject:@{
+                    @"ruleUUID": uuid,
+                    @"name": rule.name ?: @"",
+                    @"className": rule.className ?: @"",
+                    @"selector": rule.selector ?: @"",
+                    @"action": @(rule.action),
+                    @"actionName": FLEXingRuleActionDisplayName(rule.action) ?: @"",
+                    @"layer": @(rule.layer),
+                    @"enabled": @(rule.enabled),
+                    @"pinned": @(rule.pinned),
+                    @"warning": interactionWarning
+                }];
+            }
             if (FLEXingAIRuleHidesListCell(rule)) {
                 [cellWarnings addObject:@{
                     @"ruleUUID": uuid,
@@ -3200,14 +3229,27 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
     return @{
         @"rules": ruleRows,
         @"listCellViewLayerWarnings": cellWarnings,
+        @"interactionWarnings": interactionWarnings,
         @"collateralSuspects": suspects,
         @"dataFilter": FLEXingAIJSONSafe(dataFilter, 0),
         @"dataFilterOutcomes": diagnostics[@"filterOutcomes"] ?: @[],
         @"placeholderHealerF6": FLEXingAIJSONSafe(healer, 0),
         @"feedAdHider": FLEXingAIJSONSafe(hider, 0),
         @"configRewrite": FLEXingAIJSONSafe(config, 0),
-        @"note": @"hitsThisRun 来自本进程规则引擎；dataFilterOutcomes 是数据层过滤前后的真实数量；placeholderHealerF6.protectedBy / exitCalls 说明 F6 放行或收缩的原因；"
-                 @"collateralSuspects 是「非广告却被隐藏」的嫌疑行；configRewrite.paths 逐路径列出原始值与改写值。"
+        @"summary": @{
+            @"totalCount": @(rules.count),
+            @"enabledCount": @(enabledCount),
+            @"disabledCount": @(rules.count >= enabledCount ? rules.count - enabledCount : 0),
+            @"pinnedCount": @(pinnedCount),
+            @"interactionWarningCount": @(interactionWarnings.count),
+            @"listCellViewLayerWarningCount": @(cellWarnings.count)
+        },
+        @"note": @"hitsThisRun 来自本进程规则引擎；导出时若某条规则 enabled=false，本进程没有执行它，hitsThisRun/storedHitCount 为 0 属正常，"
+                 @"要归因「哪条规则在起作用」请启用目标规则复现后再导出，或直接看 interactionWarnings 的交互风险预判。"
+                 @"dataFilterOutcomes 是数据层过滤前后的真实数量；placeholderHealerF6.protectedBy / exitCalls 说明 F6 放行或收缩的原因；"
+                 @"collateralSuspects 是「非广告却被隐藏」的嫌疑行；configRewrite.paths 逐路径列出原始值与改写值；"
+                 @"interactionWarnings 列出可能破坏页面滚动 / 触摸 / 选择的高嫌疑规则（例如覆盖 contentOffsetY / cellHeight、跳过触摸手势清理、对通用 UIView 或模态容器做隐藏），"
+                 @"排查「启用规则后页面滑不动 / 点不了」时先看这一节。"
     };
 }
 
@@ -3382,6 +3424,7 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
     NSArray *observedConfigCandidates = [dataFlow[@"configCandidates"] isKindOfClass:NSArray.class] ? dataFlow[@"configCandidates"] : @[];
     NSArray *observedConfigOutlets = [dataFlow[@"configOutlets"] isKindOfClass:NSArray.class] ? dataFlow[@"configOutlets"] : @[];
     NSArray *cellWarnings = ruleEffects[@"listCellViewLayerWarnings"] ?: @[];
+    NSArray *interactionWarnings = ruleEffects[@"interactionWarnings"] ?: @[];
     NSArray *suspects = ruleEffects[@"collateralSuspects"] ?: @[];
     BOOL hasLifecycleDiff = [lifecycle[@"diff"] isKindOfClass:NSDictionary.class];
 
@@ -3425,6 +3468,7 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
         @"configObservedCandidates": @(observedConfigCandidates.count),
         @"configObservedOutlets": @(observedConfigOutlets.count),
         @"listCellViewLayerWarnings": @(cellWarnings.count),
+        @"interactionWarnings": @(interactionWarnings.count),
         @"collateralSuspects": @(suspects.count),
         @"captureModes": modes,
         @"captureCompleteness": completeness,
@@ -3446,6 +3490,7 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
         [modelAnswers addObject:[models[name] copy]];
     }
     NSMutableArray *riskItems = [NSMutableArray array];
+    [riskItems addObjectsFromArray:interactionWarnings];
     [riskItems addObjectsFromArray:cellWarnings];
     [riskItems addObjectsFromArray:suspects.count > 10 ? [suspects subarrayWithRange:NSMakeRange(0, 10)] : suspects];
 
@@ -3484,6 +3529,7 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
             @"列表里的广告 Cell 与正常 Cell（如推荐 / 动态 Cell）同属一个 UITableView / UICollectionView 时，不要对广告 Cell 用 Hidden / PersistentHidden；优先在 isInsertionPoint 的出口上 FilterAdItems，其次 SkipAdInsertion。",
             @"protectedNeighbors 中的行必须在屏蔽后依然存在且位置正确；生成规则时在 note 中写明已核对。",
             @"不能只把广告行高设为 0 而不处理数据源数量与 indexPath 对应关系，否则列表刷新会异常。",
+            @"启用规则后页面无法滑动 / 点击 / 选择时，先看 ruleEffects.interactionWarnings：覆盖 contentOffsetY / cellHeight、跳过触摸手势清理、对通用 UIView 或模态容器做隐藏都属于高嫌疑，应先停用再复测。",
             @"不要因为某个对象出现在广告附近就把它判成广告；只认本节各问题对应层的证据。",
             @"模块 / 入口整块消失优先查 dataFlow.configOutlets 与 configCandidates：候选路径是「带广告语义开关的配置字段」，"
             @"确认前不会改写任何数据；需要用户确认后按该路径置 0，不要用逐个子视图 Hidden 代替。"
@@ -3652,6 +3698,14 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
                 @"相邻正常 Cell 可能错位或被波及。请改为数据层 FilterAdItems / SkipAdInsertion，并核对 evidenceFusion.protectedNeighbors。",
                 (unsigned long)cellWarnings.count] atIndex:0];
         }
+        NSArray *interactionWarnings = [ruleEffects[@"interactionWarnings"] isKindOfClass:NSArray.class] ? ruleEffects[@"interactionWarnings"] : @[];
+        if (interactionWarnings.count > 0) {
+            [recs insertObject:[NSString stringWithFormat:
+                @"有 %lu 条规则可能破坏页面滚动 / 触摸 / 选择（ruleEffects.interactionWarnings）："
+                @"例如覆盖 contentOffsetY / cellHeight 返回 0、跳过触摸手势清理、对通用 UIView 或模态容器做隐藏。"
+                @"若启用规则后页面滑不动或点不了，先逐条停用这些规则排查。",
+                (unsigned long)interactionWarnings.count] atIndex:0];
+        }
         NSString *next = evidenceSummary[@"recommendedNextCapture"];
         if ([next isKindOfClass:NSString.class] && ![next isEqualToString:@"none"]) {
             [recs addObject:[NSString stringWithFormat:@"下一步采集建议（evidenceSummary.recommendedNextCapture = %@）：%@",
@@ -3748,6 +3802,7 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
         @"detailedClassCount": @(self.detailedClasses.count),
         @"methodCount": @(self.methodCount),
         @"loadedClasses": self.loadedClassIndex ?: @[],
+        @"loadedClassesNote": @"系统类（isSystemImage=YES）省略 imagePath 以控制 JSON 体积；非系统类保留完整 imagePath；关注类 / 详细类的镜像路径见 detailedClasses[].imagePath。",
         @"detailedClasses": self.detailedClasses ?: @[],
         @"classReferences": classReferences,
         @"classReferencesNote": @"广告类被哪些第三方类持有：通道 ivar=实例变量类型，property=属性声明，method=方法签名。relationKind=declaredReference：引用只是声明级候选证据，不等于该宿主一定参与展示；运行时真实关联见 dataFlow.objectRelations。"
@@ -3843,12 +3898,23 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
 + (NSData *)dataForBundle:(FLEXingAIContextBundle *)bundle {
     if (!bundle.rootObject) return [NSData data];
     id root = bundle.rootObject;
-    // 来自其它模块的诊断里可能混入 NSSet / NSDate / NaN：整包不合法时先安全化再序列化，
-    // 避免 dataWithJSONObject 直接失败导致导出空文件。
-    BOOL valid = NO;
-    @try { valid = [NSJSONSerialization isValidJSONObject:root]; } @catch (NSException *exception) { valid = NO; }
-    if (!valid) root = FLEXingAIJSONSafe(root, 0);
+    // 直接序列化，不再先跑一遍 isValidJSONObject: 全量校验：整棵树有 10 万+ 字典，
+    // 预校验会把所有节点再遍历一遍（32MB 包在真机上多耗数秒 + 一份额外内存峰值）。
+    // 只有序列化真的失败（混入 NSSet / NSDate / NaN）才走安全化兜底。
     NSData *data = FLEXingAIJSONData(root);
+    if (data.length == 0) {
+        id safe = FLEXingAIJSONSafe(root, 0);
+        // 兜底会按 3000 条上限截断大数组；已加载类索引 / 详细类不能被悄悄裁掉。
+        if ([root isKindOfClass:NSDictionary.class] && [safe isKindOfClass:NSMutableDictionary.class]) {
+            NSDictionary *runtime = root[@"runtime"];
+            NSMutableDictionary *safeRuntime = [safe[@"runtime"] isKindOfClass:NSMutableDictionary.class] ? safe[@"runtime"] : nil;
+            if ([runtime isKindOfClass:NSDictionary.class] && safeRuntime) {
+                if ([runtime[@"loadedClasses"] isKindOfClass:NSArray.class]) safeRuntime[@"loadedClasses"] = runtime[@"loadedClasses"];
+                if ([runtime[@"detailedClasses"] isKindOfClass:NSArray.class]) safeRuntime[@"detailedClasses"] = runtime[@"detailedClasses"];
+            }
+        }
+        data = FLEXingAIJSONData(safe);
+    }
     bundle.analysisData = data;
     bundle.estimatedTokens = (NSUInteger)(data.length / 4);
     return data;

@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.15-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.16-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,17 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.16：批量启停与半自动定位排除置顶规则；AI 分析包增加交互风险归因并修复导出卡顿；智能分析跳过会破坏滚动 / 触摸的候选**
+
+- 范围调整：测试台分组头菜单「启用全部规则 / 关闭全部规则」改名为「启用全部非置顶规则 / 关闭全部非置顶规则」，只切换非置顶规则，置顶规则保持原状；`FLEXingRuleStore` 新增 `applyEnabled:toNonPinnedRulesForBundle:`（`_applyEnabledLocked` 增加 `skipPinned` 参数）。半自动定位开始 / 继续 / 取消 / 结束各路径统一只处理非置顶规则；只有置顶规则时给出明确提示，不再静默无反应。
+- 交互风险预判：`FLEXingRule` 新增 `interactionRiskWarning`，识别可能破坏页面滚动 / 触摸 / 选择的规则（覆盖 `contentOffsetY` / `cellHeight` / 分组头尾高度 / `numberOfRows` 返回 0、关闭 `userInteractionEnabled` / `scrollEnabled` / `allowsSelection`、跳过触摸 / 手势清理与布局方法、对通用 `UIView` / `UIWindow` / 模态容器链 `UIDropShadowView` / `UITransitionView` 做隐藏或禁用交互等）。
+- 批量启用提醒：点「启用全部非置顶规则」时若包含上述高嫌疑规则，弹窗列出前几条名称与目标类，提示先停用这些规则再复测。
+- 智能分析防呆：METHODS 智能分析批量添加规则时直接跳过交互高风险候选，并在结果里计数提示，不再生成「置0 contentOffsetY / cellHeight」「跳过 removeSimulateTouchGestureHandler」这类会弄坏整页交互的规则。
+- AI 分析包归因：`ruleEffects` 新增 `interactionWarnings`（覆盖全部规则，不受 `rules` 明细条数上限影响）、`summary`（总数 / 启用 / 停用 / 置顶 / 交互风险 / Cell 风险计数），`rules[]` 增加 `pinned` 与 `interactionRisk`；`evidenceFusion.questions[actionRisk]`、`evidenceSummary`、`coverage.recommendations` 同步纳入交互风险；`note` 说明「规则禁用时命中数为 0 属正常，要归因请启用后复现或直接看 interactionWarnings」。同时修复 `rules` 明细 300 条上限会漏掉排在后面的危险规则（如「隐藏 UIView（仅此处）」）的问题。
+- 导出卡顿修复：去掉 `dataForBundle:` 里对 10 万+ 字典的 `isValidJSONObject:` 全量预校验（只在序列化失败时才走安全化兜底，且兜底保留已加载类 / 详细类数组不被 3000 条上限截断）；序列化改用 `NSJSONWritingWithoutEscapingSlashes` 并在 `QOS_CLASS_UTILITY` 后台线程 + `@autoreleasepool` 执行；生成期间保持计时器与提示更新、禁用导出按钮防止重复采集，不再停在「正在生成 JSON 文件…」像卡死。同步瘦身 JSON：方法行去掉重复的 `implementationImagePath`（约 5 MB，类级 `imagePath` / `isSystemImage` 保留在 `detailedClasses[]`），`loadedClasses` 中系统类省略 `imagePath`（约 4 MB，附 `loadedClassesNote` 说明），单包体积由约 32 MB 降到约 22 MB。
+- 使用说明同步更新批量启停 / 半自动定位范围与交互风险提醒。
+- 版本 3.7.16（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.15：修复「启用全部规则后实际仍只有半自动定位转手动时开启的规则生效」，批量启停自动清除半自动定位记录**
 

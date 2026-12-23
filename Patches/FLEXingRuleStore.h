@@ -93,6 +93,11 @@ typedef NS_ENUM(NSInteger, FLEXingRuleOutcomeEvent) {
 /// 直接在 store 内存里遍历，不依赖调用方手里那份列表的 UUID，页面数据过期也不会漏改。
 - (NSUInteger)applyEnabled:(BOOL)enabled toRulesForBundle:(NSString *)bundleID;
 
+/// 按 bundleIdentifier 批量设置启用状态，但跳过置顶规则（置顶规则保持原状）。
+/// 「启用 / 关闭全部非置顶规则」与半自动定位统一走这个口径：置顶是用户确认有效的
+/// 固定规则，批量开关不应连带改掉它们的启停状态。
+- (NSUInteger)applyEnabled:(BOOL)enabled toNonPinnedRulesForBundle:(NSString *)bundleID;
+
 /// 强制把当前内存里的规则整表标记为「待落盘」：即使这次没有内存改动（例如共享文件
 /// 被其它进程或旧镜像改回了旧启停分组，而本进程内存仍是目标状态），下一次
 /// schedulePersistAfter: 也会真的写盘并广播热重载。

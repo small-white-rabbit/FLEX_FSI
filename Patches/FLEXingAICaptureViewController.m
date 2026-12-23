@@ -181,6 +181,7 @@
 @property (nonatomic, strong) NSDate *startDate;
 @property (nonatomic, strong) FLEXingAICancelToken *cancelToken;
 @property (nonatomic) BOOL capturing;
+@property (nonatomic) BOOL generating;
 @property (nonatomic, strong) UILabel *multiStageLabel;
 @property (nonatomic, copy) NSString *lastBaselineText;
 @end
@@ -541,6 +542,7 @@
 #pragma mark - 导出
 
 - (void)exportTapped {
+    if (self.generating) return;
     if (self.capturing) {
         [self cancelCapture];
         return;
@@ -551,6 +553,7 @@
 - (void)startCapture {
     self.intent.freeText = self.freeTextView.text ?: @"";
     self.capturing = YES;
+    self.generating = NO;
     self.cancelToken = [FLEXingAICancelToken new];
     self.startDate = [NSDate date];
     self.progressContainer.hidden = NO;
@@ -560,6 +563,7 @@
     self.summaryLabel.text = @"正在采集，界面保持可响应，可随时取消。";
     [self.exportButton setTitle:@"取消采集" forState:UIControlStateNormal];
     self.exportButton.backgroundColor = UIColor.systemRedColor;
+    self.exportButton.enabled = YES;
     self.navigationItem.rightBarButtonItem.enabled = NO;
 
     __weak typeof(self) weakSelf = self;
@@ -572,7 +576,15 @@
     self.progressTimer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) { [timer invalidate]; return; }
-        NSTimeInterval elapsed = [[NSDate date] timeIntervalSinceDate:strongSelf.startDate];
+        NSTimeInterval elapsed = strongSelf.startDate ? [[NSDate date] timeIntervalSinceDate:strongSelf.startDate] : 0;
+        if (strongSelf.generating) {
+            // JSON 序列化 / 写盘在后台线程进行：保持计时与提示更新，明确告诉用户界面可操作，
+            // 不会像旧版那样停在「正在生成 JSON 文件…」一动不动被当成卡死。
+            strongSelf.elapsedLabel.text = [NSString stringWithFormat:
+                @"已用时 %.1f 秒 · 正在后台生成 JSON（约 %lu 个类 / %lu 个方法），界面可正常操作，请稍候…",
+                elapsed, (unsigned long)strongSelf.lastBundle.loadedClassCount, (unsigned long)strongSelf.lastBundle.methodCount];
+            return;
+        }
         NSString *hint;
         if (elapsed < 3.0) hint = @"采集按批次进行，界面不会卡住。";
         else if (elapsed < 8.0) hint = @"数据量较大，仍在采集；可点「取消采集」随时停止并导出已采集部分。";
@@ -633,57 +645,76 @@
 }
 
 - (void)handleCaptureResult:(FLEXingAIContextBundle *)bundle {
-    [self.progressTimer invalidate];
-    self.progressTimer = nil;
     self.capturing = NO;
-    [self.exportButton setTitle:@"采集并导出 AI 分析树（JSON）" forState:UIControlStateNormal];
-    self.exportButton.backgroundColor = UIColor.systemBlueColor;
-    self.navigationItem.rightBarButtonItem.enabled = YES;
+    [self.exportButton setTitle:@"正在生成 JSON…" forState:UIControlStateNormal];
+    self.exportButton.enabled = NO;
     self.progressView.progress = 1.0;
 
     self.lastBundle = bundle;
     if (bundle.nodeCount == 0) {
+        [self.progressTimer invalidate];
+        self.progressTimer = nil;
+        [self.exportButton setTitle:@"采集并导出 AI 分析树（JSON）" forState:UIControlStateNormal];
+        self.exportButton.enabled = YES;
+        self.exportButton.backgroundColor = UIColor.systemBlueColor;
+        self.navigationItem.rightBarButtonItem.enabled = YES;
         self.phaseLabel.text = bundle.cancelled ? @"已取消采集" : @"采集失败";
         self.summaryLabel.text = bundle.cancelled ? @"采集已取消，没有可导出的数据。" : @"没有采集到可用的 App 窗口。";
         [self showAlert:bundle.cancelled ? @"已取消采集" : @"无法采集当前屏幕"
                 message:bundle.cancelled ? @"已停止采集，未生成分析文件。" : @"请回到广告页面，确认目标 App 仍在前台后再导出。"];
         return;
     }
-    self.phaseLabel.text = [NSString stringWithFormat:@"采集完成 · %lu 毫秒", (unsigned long)bundle.elapsedMilliseconds];
-    self.summaryLabel.text = @"正在生成 JSON 文件…";
+    // 生成 JSON 期间不停止计时器：后台序列化 20MB+ 数据时界面继续显示已用时与提示，
+    // 并禁用导出按钮避免重复点击启动第二次采集。
+    self.generating = YES;
+    self.startDate = [NSDate date];
+    self.phaseLabel.text = [NSString stringWithFormat:@"采集完成 · %lu 毫秒 · 正在生成 JSON…", (unsigned long)bundle.elapsedMilliseconds];
+    self.summaryLabel.text = @"正在后台生成 JSON 文件，界面保持可操作…";
 
     FLEXingAIContextBundle *capturedBundle = bundle;
     __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSData *data = [FLEXingAIContextBuilder dataForBundle:capturedBundle];
-        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
-        formatter.dateFormat = @"yyyyMMdd-HHmm";
-        NSString *filename = [NSString stringWithFormat:@"FLEXingAIAnalysis-%@-%@.json", NSBundle.mainBundle.bundleIdentifier.lastPathComponent ?: @"App", [formatter stringFromDate:NSDate.date]];
-        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:filename];
-        NSError *error = nil;
-        BOOL ok = data.length > 0 && [data writeToFile:path options:NSDataWritingAtomic error:&error];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf) return;
-            if (!ok) {
-                strongSelf.summaryLabel.text = @"导出失败，请返回广告页面重试。";
-                [strongSelf showAlert:@"导出失败" message:error.localizedDescription ?: @"JSON 写入失败。"];
-                return;
-            }
-            NSString *prefix = capturedBundle.cancelled ? @"已停止采集，仅导出已采集部分。" : @"已生成单个 JSON：";
-            strongSelf.summaryLabel.text = [NSString stringWithFormat:@"%@ %lu 个视图节点 · %lu 个对象 · %lu 个已加载类 · %lu 个详细类 · %lu 个方法 · 约 %lu tokens · %@%@",
-                                            prefix,
-                                            (unsigned long)capturedBundle.nodeCount, (unsigned long)capturedBundle.objectCount,
-                                            (unsigned long)capturedBundle.loadedClassCount, (unsigned long)capturedBundle.classCount,
-                                            (unsigned long)capturedBundle.methodCount, (unsigned long)capturedBundle.estimatedTokens,
-                                            [NSByteCountFormatter stringFromByteCount:data.length countStyle:NSByteCountFormatterCountStyleFile],
-                                            capturedBundle.truncated ? @" · 已按上限收窄" : @""];
-            // 走统一分享出口：系统面板 / 存储到「文件」/ 拷贝，崩了也能退回文件通道。
-            NSURL *fileURL = [NSURL fileURLWithPath:path];
-            FLEXingPresentShareMenu(strongSelf, strongSelf.view, @[fileURL], nil, @"AI 分析包", ^{
-                [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSData *data = [FLEXingAIContextBuilder dataForBundle:capturedBundle];
+            NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+            formatter.dateFormat = @"yyyyMMdd-HHmm";
+            NSString *filename = [NSString stringWithFormat:@"FLEXingAIAnalysis-%@-%@.json", NSBundle.mainBundle.bundleIdentifier.lastPathComponent ?: @"App", [formatter stringFromDate:NSDate.date]];
+            NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:filename];
+            NSError *error = nil;
+            BOOL ok = data.length > 0 && [data writeToFile:path options:NSDataWritingAtomic error:&error];
+            NSUInteger dataLength = data.length;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf) return;
+                [strongSelf.progressTimer invalidate];
+                strongSelf.progressTimer = nil;
+                strongSelf.generating = NO;
+                [strongSelf.exportButton setTitle:@"采集并导出 AI 分析树（JSON）" forState:UIControlStateNormal];
+                strongSelf.exportButton.enabled = YES;
+                strongSelf.exportButton.backgroundColor = UIColor.systemBlueColor;
+                strongSelf.navigationItem.rightBarButtonItem.enabled = YES;
+                if (!ok) {
+                    strongSelf.phaseLabel.text = @"导出失败";
+                    strongSelf.summaryLabel.text = @"导出失败，请返回广告页面重试。";
+                    [strongSelf showAlert:@"导出失败" message:error.localizedDescription ?: @"JSON 写入失败。"];
+                    return;
+                }
+                strongSelf.phaseLabel.text = [NSString stringWithFormat:@"采集完成 · %lu 毫秒", (unsigned long)capturedBundle.elapsedMilliseconds];
+                NSString *prefix = capturedBundle.cancelled ? @"已停止采集，仅导出已采集部分。" : @"已生成单个 JSON：";
+                strongSelf.summaryLabel.text = [NSString stringWithFormat:@"%@ %lu 个视图节点 · %lu 个对象 · %lu 个已加载类 · %lu 个详细类 · %lu 个方法 · 约 %lu tokens · %@%@",
+                                                prefix,
+                                                (unsigned long)capturedBundle.nodeCount, (unsigned long)capturedBundle.objectCount,
+                                                (unsigned long)capturedBundle.loadedClassCount, (unsigned long)capturedBundle.classCount,
+                                                (unsigned long)capturedBundle.methodCount, (unsigned long)capturedBundle.estimatedTokens,
+                                                [NSByteCountFormatter stringFromByteCount:dataLength countStyle:NSByteCountFormatterCountStyleFile],
+                                                capturedBundle.truncated ? @" · 已按上限收窄" : @""];
+                // 走统一分享出口：系统面板 / 存储到「文件」/ 拷贝，崩了也能退回文件通道。
+                NSURL *fileURL = [NSURL fileURLWithPath:path];
+                FLEXingPresentShareMenu(strongSelf, strongSelf.view, @[fileURL], nil, @"AI 分析包", ^{
+                    [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+                });
             });
-        });
+        }
     });
 }
 

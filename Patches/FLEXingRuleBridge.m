@@ -2111,6 +2111,7 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
     NSUInteger filterCount = 0;
     NSUInteger cleanCount = 0;
     NSUInteger skippedCount = 0;
+    NSUInteger riskSkippedCount = 0;
 
     for (FLEXingMethodCandidate *candidate in candidates) {
         if (candidate.selector.length == 0 || candidate.className.length == 0) {
@@ -2173,6 +2174,15 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
         else if (rule.action == FLEXingRuleActionAutoCleanAdSubviews) actionPrefix = @"清扫";
         rule.name = [NSString stringWithFormat:@"%@ %@（智能分析）",
                      actionPrefix, candidate.selector];
+
+        // 交互安全预判：覆盖 contentOffsetY / cellHeight、跳过触摸手势清理、对通用容器
+        // 隐藏 / 禁用交互这类候选一旦批量勾选，会把整页滚动或点击一起弄坏（3.7.16 案例：
+        // 启用全部非置顶规则后页面无法触摸划动、选择）。智能分析直接跳过并计数提示。
+        if ([rule interactionRiskWarning].length > 0) {
+            skippedCount++;
+            riskSkippedCount++;
+            continue;
+        }
 
         NSString *key = [rule deduplicationKey];
         FLEXingRule *existingRule = nil;
@@ -2237,8 +2247,11 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
     if (skipCount > 0) {
         [message appendFormat:@"\n• 跳过调用：%lu 条", (unsigned long)skipCount];
     }
+    if (riskSkippedCount > 0) {
+        [message appendFormat:@"\n• 跳过 %lu 条会影响滚动 / 触摸 / 选择的方法（如 contentOffsetY / cellHeight / 触摸手势清理），避免误伤正常交互", (unsigned long)riskSkippedCount];
+    }
     if (skippedCount > 0) {
-        [message appendFormat:@"\n跳过 %lu 条（重复 / 不支持）", (unsigned long)skippedCount];
+        [message appendFormat:@"\n跳过 %lu 条（重复 / 不支持 / 交互高风险）", (unsigned long)skippedCount];
     }
     [message appendString:@"\n已热重载；可在规则列表里继续调整参数。"];
     [self _showAlert:message host:host];

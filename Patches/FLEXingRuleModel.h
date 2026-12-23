@@ -391,6 +391,11 @@ FOUNDATION_EXPORT BOOL FLEXingEvaluateLegacyCondition(NSString * _Nullable keyPa
 /// 返回 nil 表示可安装，否则返回拒绝原因中文描述
 - (nullable NSString *)validationError;
 
+/// 交互安全预判：返回非 nil 表示这条规则可能破坏页面滚动 / 触摸 / 选择（例如把
+/// contentOffsetY / cellHeight 固定为 0、跳过触摸手势清理、对通用 UIView 做隐藏），
+/// 用于批量启用提醒、AI 分析包归因与智能分析跳过危险候选。只是风险提示，不阻止安装。
+- (nullable NSString *)interactionRiskWarning;
+
 @end
 
 // ─── Schema 版本常量 ─────────────────────────────────────────────────────────

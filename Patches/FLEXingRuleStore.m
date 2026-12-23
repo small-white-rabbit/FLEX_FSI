@@ -110,10 +110,11 @@ NSString * const FLEXingRuleStoreDidReloadNotification = @"com.roothide.flexpatc
 /// 取当前「启停改动代号」：写盘前记下，写盘完成后比对，避免把写盘期间的新改动误标为已落盘。
 - (NSUInteger)_pendingEnabledGenerationSnapshot;
 - (void)_clearPendingEnabledIfGenerationMatches:(NSUInteger)generation;
-/// 原子批量改启停：uuidSet / bundleID 二选一，返回实际改动条数。
+/// 原子批量改启停：uuidSet / bundleID 二选一，skipPinned=YES 时跳过置顶规则，返回实际改动条数。
 - (NSUInteger)_applyEnabledLocked:(BOOL)enabled
                           uuidSet:(NSSet<NSString *> *)uuidSet
-                         bundleID:(NSString *)bundleID;
+                         bundleID:(NSString *)bundleID
+                       skipPinned:(BOOL)skipPinned;
 - (FLEXingRule *)_localRuleWithUUIDLocked:(NSString *)uuid;
 - (NSMutableArray<FLEXingRule *> *)_loadRulesFromCandidates:(NSArray<NSString *> *)candidates
                                                   localPath:(NSString *)localPath;
@@ -1949,12 +1950,17 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
 - (NSUInteger)applyEnabled:(BOOL)enabled toRulesWithUUIDs:(NSArray<NSString *> *)uuids {
     if (uuids.count == 0) return 0;
     NSSet<NSString *> *targets = [NSSet setWithArray:uuids];
-    return [self _applyEnabledLocked:enabled uuidSet:targets bundleID:nil];
+    return [self _applyEnabledLocked:enabled uuidSet:targets bundleID:nil skipPinned:NO];
 }
 
 - (NSUInteger)applyEnabled:(BOOL)enabled toRulesForBundle:(NSString *)bundleID {
     if (bundleID.length == 0) return 0;
-    return [self _applyEnabledLocked:enabled uuidSet:nil bundleID:bundleID];
+    return [self _applyEnabledLocked:enabled uuidSet:nil bundleID:bundleID skipPinned:NO];
+}
+
+- (NSUInteger)applyEnabled:(BOOL)enabled toNonPinnedRulesForBundle:(NSString *)bundleID {
+    if (bundleID.length == 0) return 0;
+    return [self _applyEnabledLocked:enabled uuidSet:nil bundleID:bundleID skipPinned:YES];
 }
 
 - (void)markEnabledStateDirty {
@@ -1997,13 +2003,16 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
 }
 
 /// 原子地把内存里命中的规则改成目标状态；uuidSet / bundleID 二选一。
+/// skipPinned=YES 时跳过置顶规则（置顶保持原状）。
 - (NSUInteger)_applyEnabledLocked:(BOOL)enabled
                           uuidSet:(NSSet<NSString *> *)uuidSet
-                         bundleID:(NSString *)bundleID {
+                         bundleID:(NSString *)bundleID
+                       skipPinned:(BOOL)skipPinned {
     if (uuidSet.count == 0 && bundleID.length == 0) return 0;
     NSUInteger changed = 0;
     [_lock lock];
     for (FLEXingRule *rule in _localRules) {
+        if (skipPinned && rule.pinned) continue;
         if (bundleID.length > 0) {
             if (![rule.bundleIdentifier isEqualToString:bundleID]) continue;
         } else {

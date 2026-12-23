@@ -2354,7 +2354,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         ? UIMenuElementStateOn : UIMenuElementStateOff;
 
     UIAction *enableAll = [UIAction
-        actionWithTitle:@"启用全部规则"
+        actionWithTitle:@"启用全部非置顶规则"
                   image:[UIImage systemImageNamed:@"checkmark.circle"]
              identifier:nil
                 handler:^(UIAction *action) {
@@ -2362,7 +2362,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }];
 
     UIAction *disableAll = [UIAction
-        actionWithTitle:@"关闭全部规则"
+        actionWithTitle:@"关闭全部非置顶规则"
                   image:[UIImage systemImageNamed:@"xmark.circle"]
              identifier:nil
                 handler:^(UIAction *action) {
@@ -3001,7 +3001,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     self.ruleBisectRound = 0;
 }
 
-/// 分组头「…」→「启用 / 关闭全部规则」。
+/// 分组头「…」→「启用 / 关闭全部非置顶规则」。
+/// 只改非置顶规则：置顶是用户确认有效的固定规则，批量开关保持原状（与半自动定位口径一致）。
 /// 直接按 bundle 改 store 内存（不依赖页面手里那份列表的 UUID），再统一刷新与合并落盘。
 /// 批量启停视为结束半自动定位：同步清掉该 App 的定位进度记忆（含「转手动测试」留下的
 /// manual 记录），否则菜单里还挂着「继续半自动定位（剩余 N 条）」，之后误点继续定位
@@ -3015,17 +3016,47 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
 
     FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
-    [store applyEnabled:enabled toRulesForBundle:bundleID];
+    [store applyEnabled:enabled toNonPinnedRulesForBundle:bundleID];
 
     NSMutableArray<NSString *> *uuids = [NSMutableArray array];
+    NSMutableArray<FLEXingRule *> *riskyRules = [NSMutableArray array];
+    NSUInteger pinnedCount = 0;
     for (FLEXingRule *rule in [store localRulesForBundle:bundleID]) {
+        if (rule.pinned) {
+            pinnedCount += 1;
+            continue;
+        }
         if (rule.ruleUUID.length > 0) [uuids addObject:rule.ruleUUID];
+        if (enabled && rule.enabled && [rule interactionRiskWarning].length > 0) {
+            [riskyRules addObject:rule];
+        }
     }
-    if (uuids.count == 0) return;
+    if (uuids.count == 0) {
+        NSString *message = pinnedCount > 0
+            ? @"该应用当前只有置顶规则；置顶规则不参与批量启用 / 关闭。"
+            : @"该应用还没有规则。";
+        [self showAlert:@"没有可切换的规则" message:message];
+        return;
+    }
     // 即使内存里已经全是目标状态（例如共享文件被其它进程或旧镜像改回了旧分组），
     // 也强制重写一次共享文件并广播热重载，避免「页面显示全部启用、实际仍是旧分组」。
     [store markEnabledStateDirty];
     [self _finishBulkEnabled:enabled uuids:uuids];
+    if (enabled && riskyRules.count > 0) {
+        NSMutableString *detail = [NSMutableString stringWithFormat:
+            @"已启用 %lu 条非置顶规则（置顶规则保持原状）。\n\n其中 %lu 条可能破坏滚动 / 触摸 / 选择：\n",
+            (unsigned long)uuids.count, (unsigned long)riskyRules.count];
+        NSUInteger shown = 0;
+        for (FLEXingRule *rule in riskyRules) {
+            if (shown++ >= 4) break;
+            [detail appendFormat:@"• %@（%@）\n", rule.name ?: @"未命名", rule.className ?: @"?"];
+        }
+        if (riskyRules.count > shown) {
+            [detail appendFormat:@"… 另有 %lu 条\n", (unsigned long)(riskyRules.count - shown)];
+        }
+        [detail appendString:@"\n若页面滑不动 / 点不了，请先停用以上规则再试。"];
+        [self showAlert:@"已启用全部非置顶规则" message:detail];
+    }
 }
 
 /// 多选工具栏批量启停。

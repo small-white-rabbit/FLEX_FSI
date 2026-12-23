@@ -1042,6 +1042,158 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
     return nil;
 }
 
+// ─── 交互安全预判 ─────────────────────────────────────────────────────────────
+
+static BOOL FLEXingRuleSelectorContainsAny(NSString *selector, NSArray<NSString *> *needles) {
+    if (selector.length == 0) return NO;
+    for (NSString *needle in needles) {
+        if (needle.length > 0 && [selector rangeOfString:needle].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static BOOL FLEXingRuleValueLooksFalsey(NSString *value) {
+    if (value.length == 0) return NO;
+    NSString *v = [[value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    return [v isEqualToString:@"no"] || [v isEqualToString:@"false"] ||
+           [v isEqualToString:@"0"] || [v isEqualToString:@"nil"] || [v isEqualToString:@"null"];
+}
+
+static BOOL FLEXingRuleIsGenericSystemViewClass(NSString *cls) {
+    if (cls.length == 0) return NO;
+    static NSSet<NSString *> *exact = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        exact = [NSSet setWithArray:@[@"UIView", @"UIWindow", @"UIViewController", @"UIScrollView",
+                                      @"UITableView", @"UICollectionView", @"UITableViewCell",
+                                      @"UICollectionViewCell", @"UIApplication",
+                                      @"UINavigationController", @"UITabBarController"]];
+    });
+    if ([exact containsObject:cls]) return YES;
+    if ([cls hasSuffix:@"BaseCell"] || [cls hasSuffix:@"BaseTableView"] ||
+        [cls hasSuffix:@"BaseScrollView"] || [cls hasSuffix:@"BaseCollectionView"]) return YES;
+    return NO;
+}
+
+- (nullable NSString *)interactionRiskWarning {
+    NSString *cls = self.className ?: @"";
+    NSString *sel = self.selector ?: @"";
+    NSString *val = self.value ?: @"";
+    FLEXingRuleAction action = self.action;
+    BOOL genericClass = FLEXingRuleIsGenericSystemViewClass(cls);
+    BOOL modalAncestor = self.ancestorSignature.length > 0 &&
+        ([self.ancestorSignature rangeOfString:@"UIDropShadowView"].location != NSNotFound ||
+         [self.ancestorSignature rangeOfString:@"UITransitionView"].location != NSNotFound);
+
+    if (self.layer == FLEXingRuleLayerL1) {
+        if (action == FLEXingRuleActionReturnValue || action == FLEXingRuleActionCallOrigThenOverride) {
+            if ([sel isEqualToString:@"contentOffset"] || [sel isEqualToString:@"contentOffsetY"] ||
+                [sel isEqualToString:@"contentOffsetX"] || [sel isEqualToString:@"contentInset"] ||
+                [sel hasPrefix:@"setContentOffset"]) {
+                return [NSString stringWithFormat:
+                    @"覆盖 %@.%@ 返回 %@：列表 / 滚动视图的偏移量被固定，页面会滑不动、回弹卡住。",
+                    cls, sel, val.length > 0 ? val : @"0"];
+            }
+            if (FLEXingRuleSelectorContainsAny(sel, @[@"cellHeight", @"rowHeight", @"estimatedRowHeight",
+                                                      @"heightForRowAtIndexPath", @"heightForHeaderInSection",
+                                                      @"heightForFooterInSection", @"sizeForItemAtIndexPath"])) {
+                return [NSString stringWithFormat:
+                    @"覆盖 %@.%@ 返回 %@：Cell / 分组头尾高度被固定，返回 0 时整行或整段坍陷，正常内容无法点击、选择。",
+                    cls, sel, val.length > 0 ? val : @"0"];
+            }
+            if ([sel isEqualToString:@"numberOfSections"] || [sel isEqualToString:@"numberOfRowsInSection:"] ||
+                [sel isEqualToString:@"tableView:numberOfRowsInSection:"] ||
+                [sel isEqualToString:@"collectionView:numberOfItemsInSection:"]) {
+                if (FLEXingRuleValueLooksFalsey(val)) {
+                    return [NSString stringWithFormat:
+                        @"把 %@.%@ 返回 0：列表行数被清空，页面无法滑动 / 选择。", cls, sel];
+                }
+            }
+            if (FLEXingRuleSelectorContainsAny(sel, @[@"userInteractionEnabled", @"scrollEnabled",
+                                                      @"allowsSelection", @"isExclusiveTouch",
+                                                      @"canCancelContentTouches", @"delaysContentTouches"])) {
+                if (FLEXingRuleValueLooksFalsey(val) || genericClass) {
+                    return [NSString stringWithFormat:
+                        @"覆盖 %@.%@ 返回 %@：关闭了交互 / 滚动 / 选择，页面无法滑动或点选。",
+                        cls, sel, val.length > 0 ? val : @"NO"];
+                }
+            }
+            if ([sel isEqualToString:@"hidden"] || [sel isEqualToString:@"isHidden"] ||
+                [sel isEqualToString:@"alpha"]) {
+                if (genericClass || FLEXingRuleValueLooksFalsey(val)) {
+                    return [NSString stringWithFormat:
+                        @"覆盖 %@.%@ 返回 %@：隐藏了通用视图 / 容器，整页或整块内容不可见、无法交互。",
+                        cls, sel, val.length > 0 ? val : @"0"];
+                }
+            }
+            if ([sel isEqualToString:@"hitTest:withEvent:"] || [sel isEqualToString:@"pointInside:withEvent:"] ||
+                [sel isEqualToString:@"gestureRecognizers"]) {
+                return [NSString stringWithFormat:
+                    @"覆盖触摸命中方法 %@.%@：触摸事件无法路由到正确的视图，页面点不动 / 滑不动。", cls, sel];
+            }
+        } else if (action == FLEXingRuleActionSkip) {
+            if (FLEXingRuleSelectorContainsAny(sel, @[@"Touch", @"touch", @"Gesture", @"gesture",
+                                                      @"hitTest", @"pointInside"])) {
+                return [NSString stringWithFormat:
+                    @"跳过 %@.%@：触摸 / 手势处理被跳过，点击、滑动会失效，或残留手势吞掉正常点击。",
+                    cls, sel];
+            }
+            if (FLEXingRuleSelectorContainsAny(sel, @[@"layoutSubviews", @"layoutIfNeeded",
+                                                      @"setNeedsLayout", @"didMoveToSuperview",
+                                                      @"setFrame:", @"setBounds:", @"setCenter:"]) &&
+                (genericClass || [cls hasSuffix:@"Cell"] || [cls hasSuffix:@"TableView"])) {
+                return [NSString stringWithFormat:
+                    @"跳过布局方法 %@.%@：Cell / 视图不再布局，行高与命中区域异常。", cls, sel];
+            }
+        } else if (action == FLEXingRuleActionSetArgument) {
+            if (FLEXingRuleSelectorContainsAny(sel, @[@"setUserInteractionEnabled:", @"setScrollEnabled:",
+                                                      @"setAllowsSelection:", @"setAllowsMultipleSelection:",
+                                                      @"setHidden:", @"setAlpha:", @"setContentOffset:",
+                                                      @"setIsOpenScrollDismiss:"])) {
+                if (genericClass || FLEXingRuleValueLooksFalsey(val)) {
+                    return [NSString stringWithFormat:
+                        @"改参 %@.%@ 为 %@：关闭了交互 / 滚动 / 选择或改变了滚动行为，页面可能滑不动、点不了。",
+                        cls, sel, val.length > 0 ? val : @"NO"];
+                }
+            }
+        }
+        return nil;
+    }
+
+    // L2 / L3：视图层隐藏 / 禁用交互 / 移除 / 坍陷 / 尺寸回收
+    BOOL viewHideAction = (action == FLEXingRuleActionHidden ||
+                           action == FLEXingRuleActionAlphaZero ||
+                           action == FLEXingRuleActionDisableInteraction ||
+                           action == FLEXingRuleActionRemoveFromSuperview ||
+                           action == FLEXingRuleActionPersistentHidden ||
+                           action == FLEXingRuleActionCollapseAdCell ||
+                           action == FLEXingRuleActionReclaimConstraints ||
+                           action == FLEXingRuleActionReclaimFrame ||
+                           action == FLEXingRuleActionReclaimRowHeight);
+    if (!viewHideAction) return nil;
+
+    if ([cls isEqualToString:@"UIView"] || [cls isEqualToString:@"UIWindow"] ||
+        [cls isEqualToString:@"UIViewController"] || [cls isEqualToString:@"UIApplication"]) {
+        return [NSString stringWithFormat:
+            @"对通用系统类 %@ 做隐藏 / 禁用交互 / 移除：会命中页面所有同类视图（含正常内容与容器），导致整页不可见或无法触摸滑动。",
+            cls];
+    }
+    if (modalAncestor) {
+        return [NSString stringWithFormat:
+            @"命中模态 / 弹层容器链（ancestorSignature 含 UIDropShadowView / UITransitionView）下的 %@：会命中弹出页面的内容容器，导致弹层无法显示或交互。",
+            cls];
+    }
+    if ([cls isEqualToString:@"UIScrollView"] || [cls isEqualToString:@"UITableView"] ||
+        [cls isEqualToString:@"UICollectionView"] || [cls isEqualToString:@"UITableViewCell"] ||
+        [cls isEqualToString:@"UICollectionViewCell"] || [cls hasSuffix:@"BaseCell"] ||
+        [cls hasSuffix:@"BaseTableView"] || [cls hasSuffix:@"BaseScrollView"]) {
+        return [NSString stringWithFormat:
+            @"对通用列表 / Cell 基类 %@ 做隐藏 / 坍陷 / 尺寸回收：会命中所有普通行或整个列表，页面无法滑动、点击或选择。",
+            cls];
+    }
+    return nil;
+}
+
 // ─── NSCopying ────────────────────────────────────────────────────────────────
 
 - (id)copyWithZone:(nullable NSZone *)zone {
