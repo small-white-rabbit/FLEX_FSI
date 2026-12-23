@@ -739,6 +739,20 @@ static NSUInteger FLEXingDFScanAllClasses(void) {
     return installed;
 }
 
+static CFAbsoluteTime gDFLastScanSchedule = 0;
+static void FLEXingDFScheduleScans(void);
+
+/// 全类扫描很重（枚举所有类的方法列表），而每次保存规则触发的热重载都会走到这里：
+/// 10 秒内只允许排一次扫描，避免连续加规则时几轮全类扫描同时抢 CPU 把界面拖卡。
+static void FLEXingDFScheduleScansThrottled(void) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    @synchronized ([FLEXingFeedAdDataFilter class]) {
+        if (gDFLastScanSchedule > 0 && now - gDFLastScanSchedule < 10.0) return;
+        gDFLastScanSchedule = now;
+    }
+    FLEXingDFScheduleScans();
+}
+
 static void FLEXingDFScheduleScans(void) {
     dispatch_async(gDFQueue, ^{
         FLEXingDFScanAllClasses();
@@ -786,8 +800,8 @@ static void FLEXingDFScheduleScans(void) {
     }
     @synchronized (self) {
         if (gDFInstalled) {
-            // 已经装过（运行中重新打开开关）：补一次扫描即可。
-            FLEXingDFScheduleScans();
+            // 已经装过（运行中重新打开开关 / 规则热重载）：补一次扫描即可，限流避免反复全类扫描。
+            FLEXingDFScheduleScansThrottled();
             return;
         }
         gDFInstalled = YES;
@@ -810,7 +824,7 @@ static void FLEXingDFScheduleScans(void) {
             (void)FLEXingAdMemoryConfirmedClasses(gDFBundleID);
         });
     }
-    FLEXingDFScheduleScans();
+    FLEXingDFScheduleScansThrottled();
 }
 
 - (void)stop {

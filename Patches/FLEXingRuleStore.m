@@ -118,6 +118,9 @@ NSString * const FLEXingRuleStoreDidReloadNotification = @"com.roothide.flexpatc
 - (BOOL)_writeRules:(NSArray<FLEXingRule *> *)rules
       toCandidates:(NSArray<NSString *> *)candidates
              error:(NSError *__autoreleasing *)error;
+- (BOOL)_writeRulesData:(NSData *)data
+          toCandidates:(NSArray<NSString *> *)candidates
+                 error:(NSError *__autoreleasing *)error;
 - (BOOL)_writeData:(NSData *)data toPath:(NSString *)path error:(NSError *__autoreleasing *)error;
 - (BOOL)_writeData:(NSData *)data
             toPath:(NSString *)path
@@ -891,7 +894,12 @@ static NSString * const FLEXingContainerRulesRelativePath =
         if (error) *error = jsonErr;
         return NO;
     }
+    return [self _writeRulesData:data toCandidates:candidates error:error];
+}
 
+- (BOOL)_writeRulesData:(NSData *)data
+          toCandidates:(NSArray<NSString *> *)candidates
+                 error:(NSError *__autoreleasing *)error {
     NSMutableArray<NSString *> *failures = [NSMutableArray array];
     for (NSString *path in candidates) {
         NSError *pathError = nil;
@@ -1471,21 +1479,30 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     NSArray *snapshot = [_localRules copy];
     [_lock unlock];
 
+    // 整表序列化一次即可：镜像与共享文件写的是同一份数据，规则多时（上千条）
+    // 重复序列化会在保存路径上白白多花几百毫秒。
+    NSError *jsonErr = nil;
+    NSData *rulesData = [self _jsonDataForRules:snapshot error:&jsonErr];
+    if (!rulesData) {
+        if (error) *error = jsonErr;
+        return NO;
+    }
+
 #ifndef FLEXING_MANAGER_APP
     // 无论共享目录写没写成功，都在本进程沙盒留一份完整镜像。
     // manager 侧扫描每个 App 容器来发现规则（绕开 jbroot 前缀匹配问题），
     // 如果容器里没文件就永远读不到。删掉旧的单条 upsert——这里直接写完整快照，
     // 让容器文件与共享文件始终一致，manager 合并时也不会冲突。
     NSError *mirrorError = nil;
-    BOOL mirrorOK = [self _writeRules:snapshot
-                        toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
-                               error:&mirrorError];
+    BOOL mirrorOK = [self _writeRulesData:rulesData
+                            toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
+                                   error:&mirrorError];
 #endif
 
     NSError *sharedError = nil;
-    BOOL sharedOK = [self _writeRules:snapshot
-                        toCandidates:[FLEXingRuleStore localRulesPathCandidates]
-                               error:&sharedError];
+    BOOL sharedOK = [self _writeRulesData:rulesData
+                            toCandidates:[FLEXingRuleStore localRulesPathCandidates]
+                                   error:&sharedError];
 
 #ifndef FLEXING_MANAGER_APP
     // 关键诊断：把「这条规则写到哪了」落盘，manager 侧在「路径诊断」里直接可见。
@@ -1577,18 +1594,26 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     NSArray *snapshot = [_localRules copy];
     [_lock unlock];
 
+    // 与 saveLocalRule 一致：整表只序列化一次，镜像与共享写同一份数据。
+    NSError *jsonErr = nil;
+    NSData *rulesData = [self _jsonDataForRules:snapshot error:&jsonErr];
+    if (!rulesData) {
+        if (error) *error = jsonErr;
+        return NO;
+    }
+
 #ifndef FLEXING_MANAGER_APP
     // 与 saveLocalRule 一致：同步容器镜像，独立 App 才能从目标 App 沙盒导入。
     NSError *mirrorError = nil;
-    BOOL mirrorOK = [self _writeRules:snapshot
-                        toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
-                               error:&mirrorError];
+    BOOL mirrorOK = [self _writeRulesData:rulesData
+                            toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
+                                   error:&mirrorError];
 #endif
 
     NSError *sharedError = nil;
-    BOOL sharedOK = [self _writeRules:snapshot
-                        toCandidates:[FLEXingRuleStore localRulesPathCandidates]
-                               error:&sharedError];
+    BOOL sharedOK = [self _writeRulesData:rulesData
+                            toCandidates:[FLEXingRuleStore localRulesPathCandidates]
+                                   error:&sharedError];
 
 #ifndef FLEXING_MANAGER_APP
     [FLEXingRuleStore appendProcessDiagnostic:[NSString stringWithFormat:

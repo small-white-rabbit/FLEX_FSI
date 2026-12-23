@@ -255,6 +255,8 @@ static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
 @property (nonatomic) BOOL windowVisibleObserverRegistered;
 /// 热重载去抖：每次请求自增，串行队列执行前比对，只有最新一次真正执行。
 @property (nonatomic) NSUInteger reloadGeneration;
+/// 上一次已应用到视图层的 L2/L3 规则指纹：没变就跳过整套卸载 / 重装 / 全视图树重扫。
+@property (nonatomic, copy, nullable) NSString *lastAppliedViewRulesSignature;
 - (void)_applyNetworkAdBlockRules:(NSArray<FLEXingRule *> *)rules;
 - (void)_performReloadRules;
 - (void)_applyReloadedRulesOnMainWithBundleID:(NSString *)bundleID
@@ -273,6 +275,32 @@ static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
 /// 启动期补装：重扫因「类延迟注册」而滞留的规则，并补扫已存在的视图树。
 - (void)_rescanDelayedClassRules;
 @end
+
+/// 视图层（L2/L3）规则稳定指纹：用于判断热重载前后这组规则是否真的变了。
+/// 只取影响匹配 / 动作的字段，不取 installStatus 这类运行期会被回写的字段。
+static NSString *FLEXingViewRulesSignature(NSArray<FLEXingRule *> *rules) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:rules.count];
+    for (FLEXingRule *r in rules) {
+        NSMutableString *conditions = [NSMutableString string];
+        for (FLEXingRuleCondition *c in r.effectiveConditions) {
+            [conditions appendFormat:@"%ld,%ld,%@,%ld,%@;", (long)c.subject, (long)c.argumentIndex,
+             c.keyPath ?: @"", (long)c.comparison, c.value ?: @""];
+        }
+        [parts addObject:[NSString stringWithFormat:
+            @"%@|%d|%ld|%ld|%@|%@|%d|%@|%@|%ld|%d|%d|%ld|%ld|%@|%@|%@|%@|%d|%@|%@|%@|%ld|%d",
+            r.ruleUUID ?: @"", r.enabled ? 1 : 0, (long)r.layer, (long)r.action,
+            r.className ?: @"", r.selector ?: @"", r.isClassMethod ? 1 : 0,
+            r.ancestorSignature ?: @"", r.windowClass ?: @"", (long)r.sameClassIndex,
+            r.siblingIndexTargeting ? 1 : 0, r.preciseTargeting ? 1 : 0,
+            (long)r.valueType, (long)r.argumentIndex, r.value ?: @"",
+            r.adFilterKeys ?: @"", r.conditionKeyPath ?: @"", r.conditionValue ?: @"",
+            r.conditionsMatchAny ? 1 : 0, conditions,
+            r.installPhase ?: @"", r.scope ?: @"", (long)r.reclaimTargets.count,
+            r.singleHookOwner ? 1 : 0]];
+    }
+    [parts sortUsingSelector:@selector(compare:)];
+    return [parts componentsJoinedByString:@"\n"];
+}
 
 // 规则热重载专用串行队列：读盘 / 合并快照 / 规则分拣是重活，放在这里；
 // 真正「翻钩子」的阶段（卸载、重装、启停常驻模块）由 _applyReloadedRules 切回主线程
@@ -771,10 +799,20 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     [FLEXingHitReporter startForBundle:bundleID];
 
     FLEXingViewEngine *viewEngine = [FLEXingViewEngine sharedEngine];
-    [viewEngine unregisterAllDeferredRules];
-    [viewEngine uninstallAllPersistentRules];
-    for (FLEXingRule *r in l2l3Rules) {
-        [viewEngine registerDeferredRule:r];
+    // 只改了 L1 方法规则时（例如从方法搜索页新增一条方法规则），L2/L3 视图规则完全没变：
+    // 以前仍然把 deferred / persistent 钩子整套卸载重装并递归重扫整棵视图树，
+    // 在视图层级很大的 App 里这一趟能卡住主线程数秒，表现为保存后返回按钮半天没反应。
+    NSString *viewRulesSignature = FLEXingViewRulesSignature(l2l3Rules);
+    BOOL viewRulesChanged =
+        !(self.lastAppliedViewRulesSignature != nil &&
+          [self.lastAppliedViewRulesSignature isEqualToString:viewRulesSignature]);
+    if (viewRulesChanged) {
+        [viewEngine unregisterAllDeferredRules];
+        [viewEngine uninstallAllPersistentRules];
+        for (FLEXingRule *r in l2l3Rules) {
+            [viewEngine registerDeferredRule:r];
+        }
+        self.lastAppliedViewRulesSignature = viewRulesSignature;
     }
 
     // 队列以最新快照为准：被删除/禁用的 onViewAppear 规则不能继续留在队列里。
@@ -804,7 +842,9 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
                        ![[FLEXingLaunchGuard sharedGuard] shouldSkipAllRulesForBundle:bundleID];
     if (FLEXingSetPatchRulesActive) FLEXingSetPatchRulesActive(rulesActive);
 
-    [self applyRulesToVisibleViewTree];
+    if (viewRulesChanged) {
+        [self applyRulesToVisibleViewTree];
+    }
 
     // 让 FLEX 菜单里的规则列表同步刷新：规则可能来自独立 App 的编辑或启停。
     [[NSNotificationCenter defaultCenter]
@@ -922,11 +962,15 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     [FLEXingNetworkAdBlocker setEnabled:NO hostKeywords:nil];
     [FLEXingNetworkAdBlocker setCustomBlockedHosts:@[] enabled:NO];
     // 独立网络规则引擎：每次规则热重载确保已启动（冷启动未授权后运行中授权场景）
-    // 并同步刷新网络规则匹配器。
+    // 并同步刷新网络规则匹配器。reload 要读网络规则文件、重建 matcher 并生成 WebKit
+    // 规则 JSON（订阅规则多时很重），不能占着主线程阻塞保存后的返回；它本身线程安全
+    // （Darwin 回调也是在后台队列调用），这里放后台执行。
     if (self.currentBundleID.length > 0) {
         [FLEXingNetworkFilterRuntime startForBundle:self.currentBundleID];
     }
-    [FLEXingNetworkFilterRuntime reload];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [FLEXingNetworkFilterRuntime reload];
+    });
     FLEXingTraceLaunch(@"install.network.flags.done", @"ok");
 }
 

@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.10-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.11-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,13 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.11：修复方法搜索页搜索卡顿、保存规则后返回按钮数秒无响应，并过滤 FLEX 自身类**
+
+- 过滤自身类：方法搜索页枚举类列表时排除本 tweak / FLEX 自身的类（`FLEXing*`、`FLEX*`、`FlexPatch*`，以及镜像位于 `FLEXing.dylib` / `libFLEX.dylib` 的类），搜索类名或方法名时不再出现 `FLEXing...` 这些自己的类和它的一堆方法。
+- 搜索卡顿优化：后台搜索队列改为 Utility QoS，去抖 0.12s→0.20s；单关键词查询用 C 字符串预筛直接判定，不再为每个候选方法建数组走通用层级匹配；同一查询词 + 同一范围（如从快速确认页保存后返回、搜索框重新聚焦）直接复用已有结果，不再重跑全量类/方法扫描；输入过程中结果未变时不再反复 `reloadData`。
+- 保存后返回卡顿优化（主线程热重载减负）：热重载时若 L2/L3 视图规则未变化（只新增/修改了 L1 方法规则），跳过 deferred/persistent 钩子整套卸载重装和整棵可见视图树的递归重扫；网络规则引擎 `reload`（读规则文件、重建 matcher、生成 WebKit 规则 JSON）改到后台队列；`FLEXingHitReporter startForBundle:` 同一 App 定时器已运行时不重复停表 + 同步写盘 + 重建；`FLEXingFeedAdDataFilter` 热重载触发的全类扫描 10 秒内限流一次；规则落盘整表只序列化一次（镜像与共享文件写同一份 JSON）。
+- 版本 3.7.11（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.10：修复方法搜索页后台扫描类时触发 WebKit 非主线程初始化导致的闪退**
 

@@ -118,7 +118,10 @@ static NSArray<_FLEXingMethodEntry *> *FLEXingPickerMatchingMethods(
 
             NSString *selector = [NSString stringWithUTF8String:selectorName];
             if (selector.length == 0) continue;
-            if (![FLEXingPathSearch matchesTokens:tokens
+            // 单关键词查询（最常见）：C 预筛已经保证 selector 包含该词，无需再建数组
+            // 走一遍通用层级匹配；多关键词才需要检查「类名 → 方法名」的先后层级。
+            if (tokens.count > 1 &&
+                ![FLEXingPathSearch matchesTokens:tokens
                                            levels:@[className, selector]]) continue;
 
             _FLEXingMethodEntry *entry = [_FLEXingMethodEntry new];
@@ -322,6 +325,8 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 @property (nonatomic, assign) BOOL searchPending;     // 后台搜索进行中
 @property (nonatomic, assign) BOOL resultsTruncated;
 @property (nonatomic, assign) NSUInteger searchGeneration;
+@property (nonatomic, copy)   NSString *lastScheduledQuery;     // 上次真正提交扫描的查询词
+@property (nonatomic, assign) FLEXingPickerSearchMode lastScheduledMode;
 @property (nonatomic, strong) dispatch_queue_t searchQueue;
 @property (nonatomic, strong) UISearchController *searchController;
 /// 搜索范围切换：放在 titleView，避免 UISearchBar scope 撑高导航栏后压住表格内容。
@@ -341,8 +346,10 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 - (instancetype)initForBundle:(NSString *)bundleID {
     self = [super initWithStyle:UITableViewStylePlain];
     _bundleID = bundleID ?: @"";
+    // 后台全量扫描是纯 CPU 活：降为 Utility QoS，避免和主线程 UI 抢调度。
     _searchQueue = dispatch_queue_create("com.flexing.methodPicker.search",
-                                         DISPATCH_QUEUE_SERIAL);
+                                         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+                                                                                 QOS_CLASS_UTILITY, 0));
     return self;
 }
 
@@ -603,6 +610,25 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 
 // ─── 类列表加载（后台线程枚举，主线程刷新）────────────────────────────────────
 
+/// 搜索列表只面向目标 App：排除本 tweak / FLEX 自身的类（FLEXing*、FLEX* 以及定义在
+/// FLEXing.dylib / libFLEX.dylib 里的类），避免搜索结果里出现一堆自己的类和自己的方法。
+static BOOL FLEXingPickerClassIsOwnTweak(Class cls) {
+    if (!cls) return YES;
+    const char *name = class_getName(cls);
+    if (!name) return YES;
+    if (strncmp(name, "FLEXing", 7) == 0) return YES;
+    if (strncmp(name, "FLEX", 4) == 0) return YES;          // FLEX4 的类
+    if (strncmp(name, "FlexPatch", 9) == 0) return YES;
+    const char *image = class_getImageName(cls);
+    if (image) {
+        if (strstr(image, "FLEXing") != NULL) return YES;
+        if (strstr(image, "flexpatch") != NULL) return YES;
+        if (strstr(image, "libFLEX") != NULL) return YES;
+        if (strstr(image, "libflex") != NULL) return YES;
+    }
+    return NO;
+}
+
 - (void)_loadClassesAsync {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         unsigned int count = 0;
@@ -610,6 +636,7 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 
         NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:count];
         for (unsigned int i = 0; i < count; i++) {
+            if (FLEXingPickerClassIsOwnTweak(classList[i])) continue;
             const char *name = class_getName(classList[i]);
             if (name) {
                 [names addObject:[NSString stringWithUTF8String:name]];
@@ -653,12 +680,13 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 }
 
 - (void)updateSearchResultsForSearchController:(UISearchController *)sc {
-    NSArray<NSString *> *tokens = [FLEXingPathSearch tokensForQuery:sc.searchBar.text];
-
-    // 每次输入都换一代：旧一代即使在后台跑完也会被丢弃，避免结果回跳。
-    self.searchGeneration += 1;
+    NSString *query = sc.searchBar.text ?: @"";
+    NSArray<NSString *> *tokens = [FLEXingPathSearch tokensForQuery:query];
 
     if (tokens.count == 0) {
+        // 每次输入都换一代：旧一代即使在后台跑完也会被丢弃，避免结果回跳。
+        self.searchGeneration += 1;
+        self.lastScheduledQuery = nil;
         // 空查询：类 / 组合维持纯类名列表；方法模式无法枚举全量方法，只提示输入。
         if (self.tableView.editing) [self _exitBatchMode];
         self.groups = @[];
@@ -677,30 +705,51 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
         return;
     }
 
-    self.treeMode = YES;
-    self.methodSearchAwaitingQuery = NO;
-    self.resultsTruncated = NO;
-    self.searchPending = YES;
-
     NSArray<NSString *> *allClasses = self.allClasses;
     if (allClasses.count == 0) {
         // 类列表还没枚举完：只显示占位，加载完成后会带着关键词重新触发一次搜索。
+        self.lastScheduledQuery = nil;
+        self.treeMode = YES;
+        self.methodSearchAwaitingQuery = NO;
+        self.resultsTruncated = NO;
+        self.searchPending = YES;
         self.groups = @[];
         [self _rebuildRows];
         [self.tableView reloadData];
         return;
     }
 
+    FLEXingPickerSearchMode mode = self.searchMode;
+    // 同一查询词 + 同一范围（例如从快速确认页保存后返回、或搜索框重新聚焦）不重复跑全量扫描，
+    // 否则每次返回都要再扫一遍全量类和方法，返回按钮会明显卡住。
+    if (self.lastScheduledQuery.length > 0 &&
+        [self.lastScheduledQuery isEqualToString:query] &&
+        self.lastScheduledMode == mode) {
+        return;
+    }
+
+    BOOL wasTreeMode = self.treeMode;
+    BOOL modeChanged = (self.lastScheduledQuery.length > 0 && self.lastScheduledMode != mode);
+    self.treeMode = YES;
+    self.methodSearchAwaitingQuery = NO;
+    self.resultsTruncated = NO;
+    self.searchPending = YES;
+    self.lastScheduledQuery = query;
+    self.lastScheduledMode = mode;
+    self.searchGeneration += 1;
     NSUInteger generation = self.searchGeneration;
-    // 沿用上一轮结果先显示，避免每敲一个字都闪空表。
-    [self _rebuildRows];
-    [self.tableView reloadData];
+
+    // 沿用上一轮结果先显示，避免每敲一个字都闪空表；结果本身没变时不要整表 reloadData。
+    if (!wasTreeMode || self.rows == nil || modeChanged) {
+        [self _rebuildRows];
+        [self.tableView reloadData];
+    }
 
     // 轻量去抖：连续输入时只让最后一次真正跑全量类 / 方法扫描。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
                    self.searchQueue, ^{
         if (generation != self.searchGeneration) return;
-        [self _performSearchWithTokens:tokens classes:allClasses generation:generation];
+        [self _performSearchWithTokens:tokens classes:allClasses mode:mode generation:generation];
     });
 }
 
@@ -710,11 +759,13 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 ///   · 方法：枚举方法，最后一词必须落在方法名上，只保留有方法命中的类。
 - (void)_performSearchWithTokens:(NSArray<NSString *> *)tokens
                         classes:(NSArray<NSString *> *)allClasses
+                           mode:(FLEXingPickerSearchMode)mode
                      generation:(NSUInteger)generation {
     NSString *lastToken = tokens.lastObject ?: @"";
-    const char *lastTokenC = lastToken.UTF8String ?: "";
-    FLEXingPickerSearchMode mode = self.searchMode;
+    const char *lastTokenC = lastToken.UTF8String ?: @"";
     BOOL classOnly = (mode == FLEXingPickerSearchModeClass);
+    BOOL singleToken = (tokens.count == 1);
+    NSArray<NSString *> *lastTokenTokens = singleToken ? tokens : @[lastToken];
 
     NSMutableArray<_FLEXingPickerGroup *> *groups = [NSMutableArray array];
     BOOL truncated = NO;
@@ -725,7 +776,9 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
             break;
         }
 
-        BOOL nameMatched = [FLEXingPathSearch matchesTokens:tokens levels:@[className]];
+        BOOL nameMatched = singleToken
+            ? FLEXingPickerCStringContains(className.UTF8String, lastTokenC)
+            : [FLEXingPathSearch matchesTokens:tokens levels:@[className]];
 
         // 类模式：只输出类名命中的类，不碰方法列表。
         if (classOnly) {
@@ -749,7 +802,7 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
             } else if (nameMatched) {
                 // 类名整串命中：额外挂上「方法名里带最后一个关键词」的方法，
                 // 这样类名相同的类也能直接在树里选到方法。
-                methods = FLEXingPickerMatchingMethods(cls, @"", @[lastToken], lastTokenC);
+                methods = FLEXingPickerMatchingMethods(cls, @"", lastTokenTokens, lastTokenC);
             } else {
                 // 类名没整串命中：要求「类名 → 方法名」按层级依次命中。
                 methods = FLEXingPickerMatchingMethods(cls, className, tokens, lastTokenC);

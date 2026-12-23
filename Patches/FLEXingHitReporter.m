@@ -98,9 +98,17 @@ static NSMutableSet<NSString *> *gFLEXingQueuedRuleUUIDs;
 }
 
 + (void)startForBundle:(NSString *)bundleID {
+    NSLock *lock = [self reporterLock];
+    [lock lock];
+    // 规则热重载每次都会调到这里：同一个 App 且定时器已经在跑时直接复用，
+    // 不再 stopTimer + 同步 flush 写盘 + 重建定时器（这些都是保存规则后的主线程开销）。
+    BOOL alreadyRunning = (gFLEXingHitTimer != nil && bundleID.length > 0 &&
+                           [gFLEXingHitBundleID isEqualToString:bundleID]);
+    [lock unlock];
+    if (alreadyRunning) return;
+
     [self stopTimer];
 
-    NSLock *lock = [self reporterLock];
     [lock lock];
     gFLEXingHitBundleID = [bundleID copy];
     gFLEXingHitFingerprint = nil;
