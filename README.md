@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.12-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.13-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,15 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.13：修复首页已添加应用图标「打开后要过一会儿才显示」**
+
+- 根因一：首页首次刷新时应用信息（含 `.app` 路径）还在后台扫描，图标请求只带 `nil` 路径发出，直接跳过本地文件快路径，落到 `LSApplicationProxy iconDataForVariant:` / UIKit 私有图标接口 / SpringBoardServices 等慢速兜底链；多款应用并发时每个都要走完整条链，图标因此要等数秒才陆续出现。
+- 根因二：启动预热与首页刷新同时触发 `FLEXingAppEnumerator installedApplications` 时会各自跑一遍全量目录扫描，两份扫描互相拖慢应用信息到位时间。
+- 修复：`FLEXingAppEnumerator` 用串行队列合并并发扫描（后到调用直接命中缓存），新增 `bundlePathForBundleIdentifier:` 单应用路径快速查询（先查枚举缓存，再走 `LSApplicationProxy.bundleURL`）；首页图标后台任务在路径为空时先快速解析真实 `.app` 路径再交给图标加载器，优先走本地 PNG / `Assets.car` 快路径。
+- 图标加载器 `FLEXingIconFromBundleAssets` 补充读取 Info.plist 的 `CFBundleIconName` / `CFBundleIconFiles` 作为资源名候选，资源目录型 App 不再全部落到慢速兜底链。
+- 首页图标加载改为令牌化请求：应用信息到位后作废旧请求并按真实路径重载，占位图按真实应用名重建；单次失败会用最新路径立即重试，仍失败最多自动补试 2 次（间隔 0.8s），避免某次过早请求失败后长期停在文字占位。
+- 版本 3.7.13（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.12：修复 3.7.11 方法搜索页编译错误**
 

@@ -37,9 +37,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.7.12</string>
+	<string>3.7.13</string>
 	<key>CFBundleVersion</key>
-	<string>3.7.12</string>
+	<string>3.7.13</string>
 	<!-- 独立联网（3.2.0）：订阅源允许 http/https，关闭 ATS 对明文 HTTP 的拦截，
 	     否则用户填 http:// 订阅地址时 NSURLSession 会直接报 ATS 错误。 -->
 	<key>NSAppTransportSecurity</key>

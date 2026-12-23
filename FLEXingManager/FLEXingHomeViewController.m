@@ -292,8 +292,11 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *iconCache;
 /// 占位图缓存（应用名首字），真实图标后台加载完成前先显示。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *placeholderIconCache;
-/// 正在后台加载真实图标的 bundleID 集合，避免 cell 复用反复派发。
-@property (nonatomic, strong) NSMutableSet<NSString *> *loadingIconBundleIDs;
+/// bundleID → 正在进行的图标请求令牌：令牌不一致的旧回调直接丢弃（避免旧请求阻塞新请求）。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *iconLoadTokens;
+/// bundleID → 已自动重试次数（图标接口偶尔晚就绪，最多补试 2 次，避免无限循环）。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *iconRetryCounts;
+@property (nonatomic, assign) NSUInteger iconLoadTokenSeed;
 /// bundleID → 已安装应用信息（用于图标路径和名称）。
 @property (nonatomic, copy) NSDictionary<NSString *, FLEXingAppInfo *> *appInfoByBundle;
 /// 应用信息扫描中标记，避免每次刷新重复派发后台任务。
@@ -316,7 +319,8 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     self.view.backgroundColor = FLEXingDSColorBackground();
     self.iconCache = [NSMutableDictionary dictionary];
     self.placeholderIconCache = [NSMutableDictionary dictionary];
-    self.loadingIconBundleIDs = [NSMutableSet set];
+    self.iconLoadTokens = [NSMutableDictionary dictionary];
+    self.iconRetryCounts = [NSMutableDictionary dictionary];
     // 不注册 class：注册后 dequeue 出来的永远是 Default 样式，detailTextLabel 为 nil。
 
     // 固定高度的状态卡片直接作为表头，不参与行刷新，避免首屏出现重排闪烁。
@@ -487,6 +491,13 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
             if (!strongSelf) return;
             strongSelf.appInfoByBundle = applications;
             strongSelf.loadingApplicationInfo = NO;
+            // 应用信息（含 bundlePath）到位后，作废之前「没有 bundlePath」的图标请求，
+            // 否则旧请求若先失败并占着 loading 标记，列表会一直停在文字占位；
+            // 这里清掉令牌后 reloadData 会立即按真实 bundlePath 重新请求图标。
+            [strongSelf.iconLoadTokens removeAllObjects];
+            [strongSelf.iconRetryCounts removeAllObjects];
+            // 占位图里的首字可能来自 bundleID 兜底名，名称到位后重新生成。
+            [strongSelf.placeholderIconCache removeAllObjects];
             if (!strongSelf.reorderSourceIndexPath) [strongSelf.tableView reloadData];
         });
     });
@@ -520,32 +531,78 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
         placeholder = [FLEXingAppIconLoader placeholderIconForDisplayName:name side:36.0];
         if (placeholder) self.placeholderIconCache[bundleIdentifier] = placeholder;
     }
-    if ([self.loadingIconBundleIDs containsObject:bundleIdentifier]) return placeholder;
+    if (self.iconLoadTokens[bundleIdentifier]) return placeholder;
+    [self _startIconLoadForBundleIdentifier:bundleIdentifier];
+    return placeholder;
+}
 
-    [self.loadingIconBundleIDs addObject:bundleIdentifier];
+/// 刷新指定应用当前可见的 cell 图标（不整表 reloadData，避免重置滚动位置）。
+- (void)_applyIcon:(UIImage *)icon toVisibleCellsForBundleIdentifier:(NSString *)bundleIdentifier {
+    for (NSIndexPath *indexPath in self.tableView.indexPathsForVisibleRows) {
+        if (indexPath.section != 0) continue;
+        if (indexPath.row >= (NSInteger)self.appBundleIdentifiers.count) continue;
+        if (![self.appBundleIdentifiers[(NSUInteger)indexPath.row] isEqualToString:bundleIdentifier]) continue;
+        UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:indexPath];
+        if (cell) cell.imageView.image = icon;
+    }
+}
+
+- (void)_startIconLoadForBundleIdentifier:(NSString *)bundleIdentifier {
+    if (bundleIdentifier.length == 0) return;
+    if (self.iconCache[bundleIdentifier]) return;
+    if (self.iconLoadTokens[bundleIdentifier]) return;
+
+    // 首次调用时应用信息（bundlePath）可能还没扫描完：后台先按 bundleID 快速查一次
+    // 真实 .app 路径，再交给图标加载器走本地文件快路径，避免直接落到很慢的私有
+    // 图标接口兜底（多款应用并发时就是「打开后过一会儿图标才出来」的主因）。
     NSString *bundlePath = self.appInfoByBundle[bundleIdentifier].bundlePath;
+    NSUInteger token = ++self.iconLoadTokenSeed;
+    self.iconLoadTokens[bundleIdentifier] = @(token);
+
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *resolvedPath = bundlePath;
+        if (resolvedPath.length == 0) {
+            resolvedPath = [FLEXingAppEnumerator bundlePathForBundleIdentifier:bundleIdentifier];
+        }
         UIImage *icon = [FLEXingAppIconLoader iconForBundleIdentifier:bundleIdentifier
-                                                          bundlePath:bundlePath
+                                                          bundlePath:resolvedPath
                                                                 side:36.0];
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
-            [strongSelf.loadingIconBundleIDs removeObject:bundleIdentifier];
-            if (!icon) return;
-            strongSelf.iconCache[bundleIdentifier] = icon;
-            // 只刷新对应可见行，不整表 reloadData，避免重置滚动位置。
-            for (NSIndexPath *indexPath in strongSelf.tableView.indexPathsForVisibleRows) {
-                if (indexPath.section != 0) continue;
-                if (indexPath.row >= (NSInteger)strongSelf.appBundleIdentifiers.count) continue;
-                if (![strongSelf.appBundleIdentifiers[(NSUInteger)indexPath.row] isEqualToString:bundleIdentifier]) continue;
-                UITableViewCell *cell = [strongSelf.tableView cellForRowAtIndexPath:indexPath];
-                if (cell) cell.imageView.image = icon;
+            NSNumber *currentToken = strongSelf.iconLoadTokens[bundleIdentifier];
+            if (!currentToken || currentToken.unsignedIntegerValue != token) return; // 已被新请求取代
+            [strongSelf.iconLoadTokens removeObjectForKey:bundleIdentifier];
+            if (icon) {
+                strongSelf.iconCache[bundleIdentifier] = icon;
+                [strongSelf.iconRetryCounts removeObjectForKey:bundleIdentifier];
+                [strongSelf _applyIcon:icon toVisibleCellsForBundleIdentifier:bundleIdentifier];
+                return;
             }
+
+            // 这次用的路径不对（应用信息刚扫描完 / 之前没拿到路径）：用最新路径立刻重试。
+            NSString *latestPath = strongSelf.appInfoByBundle[bundleIdentifier].bundlePath;
+            if (latestPath.length > 0 && ![latestPath isEqualToString:resolvedPath]) {
+                [strongSelf _startIconLoadForBundleIdentifier:bundleIdentifier];
+                return;
+            }
+
+            // 图标接口 / 系统图标缓存偶尔晚就绪：最多自动补试 2 次，仍失败才保持首字占位。
+            NSUInteger retries = [strongSelf.iconRetryCounts[bundleIdentifier] unsignedIntegerValue];
+            if (retries >= 2 || ![strongSelf.appBundleIdentifiers containsObject:bundleIdentifier]) return;
+            strongSelf.iconRetryCounts[bundleIdentifier] = @(retries + 1);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf2 = weakSelf;
+                if (!strongSelf2) return;
+                if (strongSelf2.iconCache[bundleIdentifier]) return;
+                if (strongSelf2.iconLoadTokens[bundleIdentifier]) return;
+                if (![strongSelf2.appBundleIdentifiers containsObject:bundleIdentifier]) return;
+                [strongSelf2 _startIconLoadForBundleIdentifier:bundleIdentifier];
+            });
         });
     });
-    return placeholder;
 }
 
 #pragma mark - 应用开关

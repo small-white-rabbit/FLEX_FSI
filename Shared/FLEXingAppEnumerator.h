@@ -29,6 +29,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// LSApplicationWorkspace 作为补充，用于扫描不到的 bundle。
 @interface FLEXingAppEnumerator : NSObject
 + (NSArray<FLEXingAppInfo *> *)installedApplications;
+/// 单个 bundle 的 .app 路径快速查询：优先命中应用枚举缓存，其次 LSApplicationProxy。
+/// 首页图标加载在应用枚举完成前用它拿到真实 bundlePath，避免走很慢的私有图标接口兜底。
++ (nullable NSString *)bundlePathForBundleIdentifier:(NSString *)bundleIdentifier;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -51,16 +51,43 @@ static UIImage *FLEXingIconFromBundlePath(NSString *bundlePath) {
     return nil;
 }
 
-/// 从 Assets.car 资源目录里按常见图标名取图（纯资源目录型 App 没有独立 PNG 文件）。
+/// 从 Assets.car 资源目录里按图标名取图（纯资源目录型 App 没有独立 PNG 文件）。
 static UIImage *FLEXingIconFromBundleAssets(NSString *bundlePath) {
     if (bundlePath.length == 0) return nil;
     NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
     if (!bundle) return nil;
 
-    NSArray<NSString *> *candidates = @[
+    // 先从 Info.plist 取真实的图标资源名（CFBundleIconName / CFBundleIconFiles），
+    // 再退回常见默认名；否则只认默认名的资源目录型 App 会全部落到慢速兜底链。
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                          [bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+    if ([info isKindOfClass:NSDictionary.class]) {
+        NSDictionary *icons = info[@"CFBundleIcons"];
+        if (![icons isKindOfClass:NSDictionary.class]) icons = info[@"CFBundleIcons~ipad"];
+        if ([icons isKindOfClass:NSDictionary.class]) {
+            NSDictionary *primary = icons[@"CFBundlePrimaryIcon"];
+            if ([primary isKindOfClass:NSDictionary.class]) {
+                NSString *iconName = primary[@"CFBundleIconName"];
+                if ([iconName isKindOfClass:NSString.class] && iconName.length > 0) {
+                    [candidates addObject:iconName];
+                }
+                NSArray *files = primary[@"CFBundleIconFiles"];
+                if ([files isKindOfClass:NSArray.class]) {
+                    for (id file in files) {
+                        if ([file isKindOfClass:NSString.class] && [file length] > 0) {
+                            [candidates addObject:file];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    [candidates addObjectsFromArray:@[
         @"AppIcon60x60", @"AppIcon76x76", @"AppIcon",
         @"AppIcon60x60@2x", @"AppIcon60x60@3x",
-    ];
+    ]];
+
     for (NSString *name in candidates) {
         UIImage *image = [UIImage imageNamed:name
                                     inBundle:bundle

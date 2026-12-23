@@ -14,64 +14,137 @@
 
 @end
 
+/// 应用枚举结果缓存：60 秒内复用，避免首页 / 应用加载页来回切换重复全量扫描。
+static NSArray<FLEXingAppInfo *> *gFLEXingCachedApplications = nil;
+static NSTimeInterval gFLEXingCachedApplicationsAt = 0;
+static NSLock *gFLEXingAppCacheLock = nil;
+/// 串行队列把并发扫描合并成一次：启动预热与首页首次刷新同时触发时，
+/// 后到的调用等前一次扫完直接命中缓存，不再做第二份全量扫描。
+static dispatch_queue_t gFLEXingAppScanQueue = nil;
+static dispatch_once_t gFLEXingAppCacheOnce;
+
+static void FLEXingEnsureAppCacheInitialized(void) {
+    dispatch_once(&gFLEXingAppCacheOnce, ^{
+        gFLEXingAppCacheLock = [NSLock new];
+        gFLEXingAppScanQueue = dispatch_queue_create("com.flexing.appEnumerator.scan", DISPATCH_QUEUE_SERIAL);
+    });
+}
+
+static NSArray<FLEXingAppInfo *> *FLEXingCachedApplicationsSnapshot(void) {
+    FLEXingEnsureAppCacheInitialized();
+    [gFLEXingAppCacheLock lock];
+    NSArray<FLEXingAppInfo *> *snapshot = gFLEXingCachedApplications;
+    [gFLEXingAppCacheLock unlock];
+    return snapshot;
+}
+
+static BOOL FLEXingCachedApplicationsAreFresh(void) {
+    FLEXingEnsureAppCacheInitialized();
+    [gFLEXingAppCacheLock lock];
+    BOOL fresh = (gFLEXingCachedApplications != nil &&
+                  CFAbsoluteTimeGetCurrent() - gFLEXingCachedApplicationsAt < 60.0);
+    [gFLEXingAppCacheLock unlock];
+    return fresh;
+}
+
 @implementation FLEXingAppEnumerator
 
 #pragma mark - Public
 
 + (NSArray<FLEXingAppInfo *> *)installedApplications {
-    // 应用列表扫描要遍历多个 bundle 目录 + LSApplicationWorkspace，耗时明显。
-    // 60 秒内复用结果，首页与「应用加载」页之间来回切换不再重复扫描。
-    static NSArray<FLEXingAppInfo *> *cachedApplications;
-    static NSTimeInterval cachedAt = 0;
-    static NSLock *cacheLock;
-    static dispatch_once_t cacheOnce;
-    dispatch_once(&cacheOnce, ^{ cacheLock = [NSLock new]; });
+    FLEXingEnsureAppCacheInitialized();
 
-    [cacheLock lock];
-    BOOL cacheValid = (cachedApplications != nil &&
-                       CFAbsoluteTimeGetCurrent() - cachedAt < 60.0);
-    NSArray<FLEXingAppInfo *> *cached = cachedApplications;
-    [cacheLock unlock];
-    if (cacheValid) return cached;
-
-    NSMutableDictionary<NSString *, FLEXingAppInfo *> *byIdentifier = [NSMutableDictionary dictionary];
-    NSFileManager *fileManager = NSFileManager.defaultManager;
-
-    // Everything below touches jailbreak paths and private API. An uncaught
-    // exception must never escape: the app would terminate, so partial results
-    // are always preferable to a crash.
-    @try {
-        for (NSDictionary<NSString *, id> *root in [self searchRoots]) {
-            NSString *path = root[@"path"];
-            NSNumber *depth = root[@"depth"];
-            if (![path isKindOfClass:NSString.class] || path.length == 0) {
-                continue;
-            }
-            if (![depth isKindOfClass:NSNumber.class]) {
-                continue;
-            }
-
-            [self scanDirectory:path
-                 remainingDepth:depth.integerValue
-                        results:byIdentifier
-                    fileManager:fileManager];
-        }
-
-        [self mergeWorkspaceApplicationsInto:byIdentifier];
-    } @catch (NSException *exception) {
-        NSLog(@"[FlexPatch] application enumeration aborted: %@", exception.reason);
+    // 快速路径：缓存仍新鲜时直接返回，不进入串行队列。
+    if (FLEXingCachedApplicationsAreFresh()) {
+        NSArray<FLEXingAppInfo *> *cached = FLEXingCachedApplicationsSnapshot();
+        if (cached) return cached;
     }
 
-    NSArray<FLEXingAppInfo *> *applications = [byIdentifier.allValues
-        sortedArrayUsingComparator:^NSComparisonResult(FLEXingAppInfo *first, FLEXingAppInfo *second) {
-        return [first.displayName localizedCaseInsensitiveCompare:second.displayName];
-    }];
+    __block NSArray<FLEXingAppInfo *> *result = nil;
+    dispatch_sync(gFLEXingAppScanQueue, ^{
+        // 排队期间前一次扫描可能已完成，再检查一次缓存。
+        if (FLEXingCachedApplicationsAreFresh()) {
+            result = FLEXingCachedApplicationsSnapshot();
+            if (result) return;
+        }
 
-    [cacheLock lock];
-    cachedApplications = applications;
-    cachedAt = CFAbsoluteTimeGetCurrent();
-    [cacheLock unlock];
-    return applications;
+        NSMutableDictionary<NSString *, FLEXingAppInfo *> *byIdentifier = [NSMutableDictionary dictionary];
+        NSFileManager *fileManager = NSFileManager.defaultManager;
+
+        // Everything below touches jailbreak paths and private API. An uncaught
+        // exception must never escape: the app would terminate, so partial results
+        // are always preferable to a crash.
+        @try {
+            for (NSDictionary<NSString *, id> *root in [self searchRoots]) {
+                NSString *path = root[@"path"];
+                NSNumber *depth = root[@"depth"];
+                if (![path isKindOfClass:NSString.class] || path.length == 0) {
+                    continue;
+                }
+                if (![depth isKindOfClass:NSNumber.class]) {
+                    continue;
+                }
+
+                [self scanDirectory:path
+                     remainingDepth:depth.integerValue
+                            results:byIdentifier
+                        fileManager:fileManager];
+            }
+
+            [self mergeWorkspaceApplicationsInto:byIdentifier];
+        } @catch (NSException *exception) {
+            NSLog(@"[FlexPatch] application enumeration aborted: %@", exception.reason);
+        }
+
+        NSArray<FLEXingAppInfo *> *applications = [byIdentifier.allValues
+            sortedArrayUsingComparator:^NSComparisonResult(FLEXingAppInfo *first, FLEXingAppInfo *second) {
+            return [first.displayName localizedCaseInsensitiveCompare:second.displayName];
+        }];
+
+        [gFLEXingAppCacheLock lock];
+        gFLEXingCachedApplications = applications;
+        gFLEXingCachedApplicationsAt = CFAbsoluteTimeGetCurrent();
+        [gFLEXingAppCacheLock unlock];
+        result = applications;
+    });
+    return result ?: @[];
+}
+
++ (nullable NSString *)bundlePathForBundleIdentifier:(NSString *)bundleIdentifier {
+    if (bundleIdentifier.length == 0) return nil;
+
+    // 1. 枚举缓存里已有就直接用（多数情况下启动预热已经扫完）。
+    //    这里不能调 installedApplications：缓存过期时会触发全量扫描，图标请求等不起。
+    for (FLEXingAppInfo *info in FLEXingCachedApplicationsSnapshot()) {
+        if ([info.bundleIdentifier isEqualToString:bundleIdentifier]) {
+            if (info.bundlePath.length > 0) return info.bundlePath;
+            break;
+        }
+    }
+
+    // 2. LSApplicationProxy.bundleURL：单次查询很快，且不需要遍历目录。
+    @try {
+        Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+        if (!proxyClass) return nil;
+        SEL proxySelector = NSSelectorFromString(@"applicationProxyForIdentifier:");
+        if (![proxyClass respondsToSelector:proxySelector]) return nil;
+        typedef id (*ProxyFunction)(id, SEL, NSString *);
+        ProxyFunction proxyFunction = (ProxyFunction)[proxyClass methodForSelector:proxySelector];
+        id proxy = proxyFunction(proxyClass, proxySelector, bundleIdentifier);
+        if (!proxy) return nil;
+
+        SEL urlSelector = NSSelectorFromString(@"bundleURL");
+        if (![proxy respondsToSelector:urlSelector]) return nil;
+        typedef id (*URLFunction)(id, SEL);
+        URLFunction urlFunction = (URLFunction)[proxy methodForSelector:urlSelector];
+        id url = urlFunction(proxy, urlSelector);
+        if ([url isKindOfClass:NSURL.class]) {
+            return [(NSURL *)url path];
+        }
+    } @catch (NSException *exception) {
+        NSLog(@"[FlexPatch] bundle path lookup skipped: %@", exception.reason);
+    }
+    return nil;
 }
 
 #pragma mark - Display name sanitization
