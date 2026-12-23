@@ -762,7 +762,7 @@ static BOOL FLEXingPickerClassIsOwnTweak(Class cls) {
                            mode:(FLEXingPickerSearchMode)mode
                      generation:(NSUInteger)generation {
     NSString *lastToken = tokens.lastObject ?: @"";
-    const char *lastTokenC = lastToken.UTF8String ?: @"";
+    const char *lastTokenC = lastToken.UTF8String ?: "";
     BOOL classOnly = (mode == FLEXingPickerSearchModeClass);
     BOOL singleToken = (tokens.count == 1);
     NSArray<NSString *> *lastTokenTokens = singleToken ? tokens : @[lastToken];
