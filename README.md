@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.9-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.10-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,12 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.10：修复方法搜索页后台扫描类时触发 WebKit 非主线程初始化导致的闪退**
+
+- 根因：`FLEXingMethodPickerController` 的后台搜索队列 `com.flexing.methodPicker.search` 会遍历全量类并构造方法条目，条目里的 `ownerClass` 是 `weak Class` 属性，赋值会调用 `objc_storeWeak`。当搜索词命中系统 WebKitLegacy 的类（例如搜 `ad` 命中 `UIWebDocumentView` 等）时，这个弱引用写入会触发该类的首次 `+initialize`；`+[UIWebDocumentView initialize]` 会去初始化 WebKit，而 `StartWebThread()` 要求在主线程执行，在后台队列上直接 `WTFCrashWithInfo` → `SIGTRAP`（崩溃日志 faulting thread 为 `com.flexing.methodPicker.search`）。
+- 修复：`_FLEXingMethodEntry.ownerClass` 由 `weak` 改为 `assign`。`Class` 对象本身不会被释放，不需要弱引用；这样后台搜索只读取运行时方法列表，不再产生任何 `objc_storeWeak` 调用，也不会在非主线程触发任意类的 `+initialize`。
+- 版本 3.7.10（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.9：修复「仅此 App 启停」覆盖表被其它 App 的旧镜像整表替换，以及写入后立即回读旧快照导致的开关弹回**
 

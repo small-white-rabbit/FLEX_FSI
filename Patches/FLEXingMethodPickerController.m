@@ -28,7 +28,10 @@
 @property (nonatomic, copy)   NSString *selectorName;
 @property (nonatomic, copy)   NSString *typeEncoding;
 @property (nonatomic)         BOOL      isClassMethod;
-@property (nonatomic, weak)   Class     ownerClass;   // 仅用于展示，不持有
+// 不能用 weak：后台搜索线程对任意类（如 UIWebDocumentView）写弱引用会走 objc_storeWeak，
+// 触发该类的首次 +initialize；WebKitLegacy 在非主线程初始化 WebThread 会直接 SIGTRAP 闪退。
+// Class 对象本身不会被释放，assign 足够且不产生任何 weak runtime 调用。
+@property (nonatomic, assign) Class     ownerClass;   // 仅用于展示，不持有
 @end
 
 @implementation _FLEXingMethodEntry
