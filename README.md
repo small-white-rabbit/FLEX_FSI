@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.16-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.17-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,16 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.17：移除智能分析跳过与批量启用弹窗提醒；修复测试台列表底部附近开关规则突然下跳；修正交互风险归因（开屏广告控制器生命周期 Skip）**
+
+- 回退画蛇添足：METHODS 智能分析批量添加规则恢复为不跳过任何候选、不追加「交互高风险」计数提示（`FLEXingRuleBridge _commitMethodCandidates:` 移除 `riskSkippedCount` 与跳过分支，结果文案恢复「跳过 N 条（重复 / 不支持）」）；「启用全部非置顶规则」不再弹窗列出可疑规则（`setAllRulesEnabled:forBundleID:` 保留 3.7.16 的置顶排除与空提示，移除 `riskyRules` 收集与提醒弹窗）；使用说明同步去掉弹窗提醒描述。
+- 修复测试台列表「离页面底部不太远时手动关规则 / 刷新后突然下跳」：
+  - 根因：拨开关（含半自动定位转手动后手动关规则）落盘约 1.6 秒后，回声通知 `rulesDidSync:` 重读规则；由于 `FLEXingRuleChangeFingerprint` 含 `enabled`，而就地刷新没有更新 `lastBuiltRulesFingerprint`，被误判为规则内容变化 → 整表 `reloadData`。`reloadData` 后 `contentSize` 先用 `estimatedRowHeight = 64` 估算，规则行真实高度是 70，列表在底部附近时 `restoreScrollOffset:` 把恢复的 offset 钳到偏小的 `maxY`，页面于是突然下跳；离底部远时不会触发钳制，所以只有底部附近复现。
+  - 修复一：`_refreshRulePresentation` 就地刷新可见行 / 分组头 / 概况后同步 `lastBuiltRulesFingerprint`，回声通知走轻量刷新，不再整表 `reloadData`；`setRule:enabled:`（左滑 / 长按菜单开关）也改为与拨开关一致的就地刷新路径。
+  - 修复二：实现 `tableView:estimatedHeightForRowAtIndexPath:` 返回与真实行高一致的值（规则行 70、搜索命中行 56），`estimatedRowHeight` 同步改为规则行高，任何 `reloadData` 路径都不会再因估算高度偏小在底部附近钳小 offset。
+- 修正交互风险归因：实测导致「页面无法划动点击」的不是上一轮推测的 contentOffsetY / cellHeight / 触摸手势类规则，而是对 `TBCCommercialAdSplashViewController` 的 `beganSplashAd`、`init`、`splashAdProcessFinishedWithAnimation:` 任意一条做 Skip（均为置顶规则）——开屏广告流程被打断，开屏页或透明遮罩 / 窗口残留在最上层吞掉触摸。`interactionRiskWarning` 改为优先识别：L1 对 `init` / `initWith…` 做 Skip / 覆盖返回值；对含 splash / beganAd / adProcess / processFinished / adFinished 等开屏广告流程方法做 Skip / 覆盖；对 `*ViewController` / `*Controller` 的生命周期方法（loadView、viewDidLoad、viewWillAppear:、viewDidAppear:、viewWillDisappear:、viewDidDisappear:、viewDidLayoutSubviews、dealloc 等）做 Skip / 覆盖。AI 分析包 `ruleEffects.interactionWarnings`、`evidenceFusion.questions[actionRisk]`、`coverage.recommendations` 与说明文字同步改为优先提示这类生命周期 / 开屏收尾风险；该预判只用于导出分析包归因，不阻止安装、不跳过智能分析候选、不弹窗。
+- 版本 3.7.17（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.16：批量启停与半自动定位排除置顶规则；AI 分析包增加交互风险归因并修复导出卡顿；智能分析跳过会破坏滚动 / 触摸的候选**
 

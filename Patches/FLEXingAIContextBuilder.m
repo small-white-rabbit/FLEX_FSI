@@ -3248,8 +3248,10 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
                  @"要归因「哪条规则在起作用」请启用目标规则复现后再导出，或直接看 interactionWarnings 的交互风险预判。"
                  @"dataFilterOutcomes 是数据层过滤前后的真实数量；placeholderHealerF6.protectedBy / exitCalls 说明 F6 放行或收缩的原因；"
                  @"collateralSuspects 是「非广告却被隐藏」的嫌疑行；configRewrite.paths 逐路径列出原始值与改写值；"
-                 @"interactionWarnings 列出可能破坏页面滚动 / 触摸 / 选择的高嫌疑规则（例如覆盖 contentOffsetY / cellHeight、跳过触摸手势清理、对通用 UIView 或模态容器做隐藏），"
-                 @"排查「启用规则后页面滑不动 / 点不了」时先看这一节。"
+                 @"interactionWarnings 列出可能破坏页面滚动 / 触摸 / 选择的高嫌疑规则：优先看对 ViewController 生命周期 / 开屏广告流程方法"
+                 @"（init、viewDidLoad、viewDidAppear、beganSplashAd、splashAdProcessFinishedWithAnimation: 等）做 Skip / 覆盖返回值的规则——"
+                 @"实测任意一条生效都会让开屏页或透明遮罩残留吞掉触摸，导致整页无法滑动、点击；也包括覆盖 contentOffsetY / cellHeight、"
+                 @"跳过触摸手势清理、对通用 UIView 或模态容器做隐藏。排查「启用规则后页面滑不动 / 点不了」时先看这一节。"
     };
 }
 
@@ -3529,7 +3531,10 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
             @"列表里的广告 Cell 与正常 Cell（如推荐 / 动态 Cell）同属一个 UITableView / UICollectionView 时，不要对广告 Cell 用 Hidden / PersistentHidden；优先在 isInsertionPoint 的出口上 FilterAdItems，其次 SkipAdInsertion。",
             @"protectedNeighbors 中的行必须在屏蔽后依然存在且位置正确；生成规则时在 note 中写明已核对。",
             @"不能只把广告行高设为 0 而不处理数据源数量与 indexPath 对应关系，否则列表刷新会异常。",
-            @"启用规则后页面无法滑动 / 点击 / 选择时，先看 ruleEffects.interactionWarnings：覆盖 contentOffsetY / cellHeight、跳过触摸手势清理、对通用 UIView 或模态容器做隐藏都属于高嫌疑，应先停用再复测。",
+            @"启用规则后页面无法滑动 / 点击 / 选择时，先看 ruleEffects.interactionWarnings：对 ViewController 生命周期 / 开屏广告流程方法"
+            @"（init、viewDidLoad、viewDidAppear、beganSplashAd、splashAdProcessFinishedWithAnimation: 等）做 Skip / 覆盖返回值的规则会让"
+            @"开屏页或透明遮罩残留吞掉触摸，是首要嫌疑；覆盖 contentOffsetY / cellHeight、跳过触摸手势清理、对通用 UIView 或模态容器做隐藏"
+            @"也属于高嫌疑，应先停用再复测。",
             @"不要因为某个对象出现在广告附近就把它判成广告；只认本节各问题对应层的证据。",
             @"模块 / 入口整块消失优先查 dataFlow.configOutlets 与 configCandidates：候选路径是「带广告语义开关的配置字段」，"
             @"确认前不会改写任何数据；需要用户确认后按该路径置 0，不要用逐个子视图 Hidden 代替。"
@@ -3701,8 +3706,10 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
         NSArray *interactionWarnings = [ruleEffects[@"interactionWarnings"] isKindOfClass:NSArray.class] ? ruleEffects[@"interactionWarnings"] : @[];
         if (interactionWarnings.count > 0) {
             [recs insertObject:[NSString stringWithFormat:
-                @"有 %lu 条规则可能破坏页面滚动 / 触摸 / 选择（ruleEffects.interactionWarnings）："
-                @"例如覆盖 contentOffsetY / cellHeight 返回 0、跳过触摸手势清理、对通用 UIView 或模态容器做隐藏。"
+                @"有 %lu 条规则可能破坏页面滚动 / 触摸 / 选择或打断页面生命周期（ruleEffects.interactionWarnings）："
+                @"优先检查对 ViewController 生命周期 / 开屏广告流程方法（init、viewDidLoad、viewDidAppear、beganSplashAd、"
+                @"splashAdProcessFinishedWithAnimation: 等）做 Skip / 覆盖返回值的规则——实测任意一条生效都会让开屏页或透明遮罩残留吞掉触摸；"
+                @"其余还包括覆盖 contentOffsetY / cellHeight 返回 0、跳过触摸手势清理、对通用 UIView 或模态容器做隐藏。"
                 @"若启用规则后页面滑不动或点不了，先逐条停用这些规则排查。",
                 (unsigned long)interactionWarnings.count] atIndex:0];
         }

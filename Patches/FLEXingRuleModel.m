@@ -1085,6 +1085,68 @@ static BOOL FLEXingRuleIsGenericSystemViewClass(NSString *cls) {
         ([self.ancestorSignature rangeOfString:@"UIDropShadowView"].location != NSNotFound ||
          [self.ancestorSignature rangeOfString:@"UITransitionView"].location != NSNotFound);
 
+    // 生命周期 / 开屏广告收尾被跳过：实测对 TBCCommercialAdSplashViewController 的
+    // beganSplashAd、init、splashAdProcessFinishedWithAnimation: 任意一条做 Skip（或覆盖返回 nil），
+    // 开屏广告流程就无法正常开始 / 结束，开屏页或透明遮罩/窗口残留在最上层吞掉触摸，
+    // 表现为整页无法滑动、点击。这类规则必须优先提示。
+    if (self.layer == FLEXingRuleLayerL1 &&
+        (action == FLEXingRuleActionSkip ||
+         action == FLEXingRuleActionReturnValue ||
+         action == FLEXingRuleActionCallOrigThenOverride)) {
+        NSString *clsLower = cls.lowercaseString;
+        NSString *selLower = sel.lowercaseString;
+        BOOL isControllerClass = [cls hasSuffix:@"ViewController"] || [cls hasSuffix:@"Controller"];
+        BOOL looksLikeSplashOrAdClass =
+            [clsLower rangeOfString:@"splash"].location != NSNotFound ||
+            [clsLower rangeOfString:@"commercialad"].location != NSNotFound ||
+            [clsLower rangeOfString:@"adcontroller"].location != NSNotFound ||
+            [clsLower rangeOfString:@"adviewcontroller"].location != NSNotFound;
+        BOOL isInitSelector = [sel isEqualToString:@"init"] || [sel hasPrefix:@"initWith"];
+        BOOL isLifecycleSelector =
+            [sel isEqualToString:@"loadView"] ||
+            [sel isEqualToString:@"viewDidLoad"] ||
+            [sel isEqualToString:@"viewWillAppear:"] ||
+            [sel isEqualToString:@"viewDidAppear:"] ||
+            [sel isEqualToString:@"viewWillDisappear:"] ||
+            [sel isEqualToString:@"viewDidDisappear:"] ||
+            [sel isEqualToString:@"viewWillLayoutSubviews"] ||
+            [sel isEqualToString:@"viewDidLayoutSubviews"] ||
+            [sel isEqualToString:@"dealloc"] ||
+            [sel isEqualToString:@"didReceiveMemoryWarning"];
+        BOOL isSplashFlowSelector =
+            [selLower rangeOfString:@"splash"].location != NSNotFound ||
+            [selLower rangeOfString:@"beganad"].location != NSNotFound ||
+            [selLower rangeOfString:@"adprocess"].location != NSNotFound ||
+            [selLower rangeOfString:@"processfinished"].location != NSNotFound ||
+            [selLower rangeOfString:@"adfinished"].location != NSNotFound ||
+            [selLower rangeOfString:@"finishad"].location != NSNotFound ||
+            [selLower rangeOfString:@"skipad"].location != NSNotFound ||
+            [selLower rangeOfString:@"closead"].location != NSNotFound ||
+            [selLower rangeOfString:@"dismissad"].location != NSNotFound;
+
+        if (isInitSelector) {
+            return [NSString stringWithFormat:
+                @"跳过 / 覆盖 %@.%@：对象初始化被拦截（调用方可能拿到 nil 或未初始化实例）；"
+                @"若目标是页面或开屏广告控制器，页面状态机走不完，开屏页 / 透明遮罩会残留并吞掉触摸，"
+                @"导致整页无法滑动、点击。",
+                cls, sel];
+        }
+        if (isSplashFlowSelector) {
+            return [NSString stringWithFormat:
+                @"跳过 / 覆盖 %@.%@：开屏广告流程方法被拦截后无法正常开始或收尾，"
+                @"开屏广告控制器及其全屏窗口 / 透明遮罩会残留并吞掉触摸，"
+                @"导致页面无法滑动、点击（实测对 TBCCommercialAdSplashViewController 的 "
+                @"beganSplashAd、splashAdProcessFinishedWithAnimation: 任意一条生效即可复现）。",
+                cls, sel];
+        }
+        if (isLifecycleSelector && (isControllerClass || looksLikeSplashOrAdClass)) {
+            return [NSString stringWithFormat:
+                @"跳过 / 覆盖 %@.%@：页面生命周期方法被拦截，视图控制器的创建 / 展示 / 销毁流程被打断，"
+                @"可能残留全屏透明页面或窗口覆盖正常内容，导致页面无法滑动、点击。",
+                cls, sel];
+        }
+    }
+
     if (self.layer == FLEXingRuleLayerL1) {
         if (action == FLEXingRuleActionReturnValue || action == FLEXingRuleActionCallOrigThenOverride) {
             if ([sel isEqualToString:@"contentOffset"] || [sel isEqualToString:@"contentOffsetY"] ||

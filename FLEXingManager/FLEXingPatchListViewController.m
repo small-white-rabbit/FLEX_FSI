@@ -450,7 +450,9 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
     self.recentBatchDisabledRuleIDs = [NSMutableSet set];
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 64;
+    // 估算高度必须贴近真实行高：reloadData 后 contentSize 先用估算值拼出来，
+    // 估算值偏小会在列表底部附近把恢复的 offset 钳小，表现为页面突然下跳。
+    self.tableView.estimatedRowHeight = [FLEXingRuleDisplayCell rowHeight];
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
 
     // 分组头抽屉 + 长按拖动排序
@@ -1678,6 +1680,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [self reloadVisibleRuleRows];
     [self _refreshVisibleRuleSectionHeaders];
     [self updateSummary];
+    // 就地刷新已经把 store 的最新启停状态画到界面上，同步「上次重建指纹」。
+    // 否则自己拨开关 / 批量启停落盘后的回声（rulesDidSync）会误判规则内容变了，
+    // 触发整表 reloadData；配合底部附近的滚动位置恢复，页面会突然下跳。
+    self.lastBuiltRulesFingerprint = FLEXingRuleChangeFingerprint(self.allRules ?: @[]);
 }
 
 /// 就地刷新分组头的「N 条 · 生效 M」：只改标签，不 reloadSections（避免整表重建）。
@@ -2187,7 +2193,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [store schedulePersistAfter:0];
     [self.recentBatchEnabledRuleIDs removeObject:rule.ruleUUID];
     [self.recentBatchDisabledRuleIDs removeObject:rule.ruleUUID];
-    [self reloadRules];
+    // 与拨开关走同一条就地刷新路径：不整表 reloadData，列表底部附近也不会跳动。
+    if (![store localRuleWithUUID:rule.ruleUUID]) {
+        [self reloadRulesFromStorePreservingScroll:YES];
+        return;
+    }
+    [self _syncRuleReferencesWithStore];
+    [self _refreshRulePresentation];
 }
 
 - (void)showAlert:(NSString *)title message:(NSString *)message {
@@ -3019,7 +3031,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [store applyEnabled:enabled toNonPinnedRulesForBundle:bundleID];
 
     NSMutableArray<NSString *> *uuids = [NSMutableArray array];
-    NSMutableArray<FLEXingRule *> *riskyRules = [NSMutableArray array];
     NSUInteger pinnedCount = 0;
     for (FLEXingRule *rule in [store localRulesForBundle:bundleID]) {
         if (rule.pinned) {
@@ -3027,9 +3038,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             continue;
         }
         if (rule.ruleUUID.length > 0) [uuids addObject:rule.ruleUUID];
-        if (enabled && rule.enabled && [rule interactionRiskWarning].length > 0) {
-            [riskyRules addObject:rule];
-        }
     }
     if (uuids.count == 0) {
         NSString *message = pinnedCount > 0
@@ -3042,21 +3050,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 也强制重写一次共享文件并广播热重载，避免「页面显示全部启用、实际仍是旧分组」。
     [store markEnabledStateDirty];
     [self _finishBulkEnabled:enabled uuids:uuids];
-    if (enabled && riskyRules.count > 0) {
-        NSMutableString *detail = [NSMutableString stringWithFormat:
-            @"已启用 %lu 条非置顶规则（置顶规则保持原状）。\n\n其中 %lu 条可能破坏滚动 / 触摸 / 选择：\n",
-            (unsigned long)uuids.count, (unsigned long)riskyRules.count];
-        NSUInteger shown = 0;
-        for (FLEXingRule *rule in riskyRules) {
-            if (shown++ >= 4) break;
-            [detail appendFormat:@"• %@（%@）\n", rule.name ?: @"未命名", rule.className ?: @"?"];
-        }
-        if (riskyRules.count > shown) {
-            [detail appendFormat:@"… 另有 %lu 条\n", (unsigned long)(riskyRules.count - shown)];
-        }
-        [detail appendString:@"\n若页面滑不动 / 点不了，请先停用以上规则再试。"];
-        [self showAlert:@"已启用全部非置顶规则" message:detail];
-    }
 }
 
 /// 多选工具栏批量启停。
@@ -3281,6 +3274,14 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 规则行固定三行高度；空态 / 跨 App 命中行继续自适应。
     if (self.sections.count > 0) return [FLEXingRuleDisplayCell rowHeight];
     return UITableViewAutomaticDimension;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    // reloadData 后的 contentSize 先用估算高度计算：这里返回与真实行高一致的值，
+    // 避免估算值偏小导致底部附近恢复 offset 时被钳小、页面突然下跳。
+    if ([self _hasAppSearchSection] && indexPath.section == 0) return 56.0;
+    if (self.sections.count > 0) return [FLEXingRuleDisplayCell rowHeight];
+    return 64.0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
