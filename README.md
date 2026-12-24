@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.21-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.22-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,14 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.22：修复分享扩展无法启动（点「分享 → FLEXing」屏幕暗一下弹回、无任何界面）；分享后打开管理端自动进入导入预览**
+
+- 根因：分享扩展 `FLEXingShare.appex` 用 Theos `bundle.mk` 默认参数（`-dynamiclib`）构建，二进制类型是 **MH_DYLIB**；系统拉起 App Extension 是直接 `exec` 扩展二进制，MH_DYLIB 无法执行，所以分享面板里点 FLEXing 后扩展进程瞬间失败、界面闪退回原 App（trace 里也不会有任何记录，因为根本没进入扩展代码）。
+- 修复（`FLEXingShare/Makefile`）：`FLEXingShare_DYNAMIC_LIBRARY = 0` 去掉 `-dynamiclib`，并加 `-Wl,-e,_NSExtensionMain` 指定 Foundation 的扩展入口，产出标准 MH_EXECUTE appex。
+- 扩展补诊断 trace：`share.ext.load` / `share.ext.saved` / `share.ext.save-failed` / `share.ext.complete`，便于下次确认扩展是否真的被拉起、内容写进哪个收件箱目录。
+- 管理端回前台新增 `manager.shareinbox.auto`：检测分享收件箱里最新一条可导入文件，自动切到「导入导出」并弹出导入预览（同一路径只自动弹一次，取消后不反复打扰）；与「用 FLEXing 打开」的 `Documents/Inbox` / `openURL` 交付 3 秒内互斥，避免一次操作推出两层预览。
+- 版本 3.7.22（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.21：修复全类扫描枚举越界导致的宿主 App 闪退（EXC_BAD_ACCESS / SIGBUS）；延迟规则补装增加 15 秒重扫**
 

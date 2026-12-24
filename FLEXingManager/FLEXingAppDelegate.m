@@ -17,12 +17,16 @@
 #import "../Shared/FLEXingAppConfig.h"
 #import "../Shared/FLEXingAdMemory.h"
 #import "../Shared/FLEXingNetworkRuleStore.h"
+#import "../Shared/FLEXingShareInbox.h"
 
 // 注入侧把规则写进目标 App 自己的沙盒后只会发 Darwin 通知；本 App 收到就立即导入，
 // 有新增时再广播 App 内通知，让首页 / 测试台 / App 详情页自动刷新（无需手动下拉）。
 // 本进程写盘 → Darwin 通知 → 再次导入，会形成自激回路：导入读到的容器镜像比刚写的
 // 共享文件旧，容易把启停改回旧值。用一个短时间窗识别「自己写的回声」。
 static BOOL FLEXingManagerSyncDeferred = NO;
+
+/// 最近一次「用 FLEXing 打开」外部文件的交付时间（与分享收件箱自动导入互斥）。
+static CFAbsoluteTime gFLEXingLastOpenFileDeliveryTime = 0;
 
 static void FLEXingManagerSyncRulesFromContainers(void) {
     [FLEXingRuleStore syncRulesInBackgroundWithCompletion:^(NSUInteger imported) {
@@ -261,6 +265,8 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     // 兜底：「打开方式 → FLEXing」若系统已把文件复制进容器 Documents/Inbox 却没有回调
     // openURL（部分系统版本 / 从文件 App 共享面板进入时会这样），回前台时扫一次收件箱。
     [self scanInboxForImportedFiles];
+    // 分享扩展（分享 → FLEXing）保存的内容：打开管理端自动进导入预览，不用再去收件箱里找。
+    [self autoImportPendingShareInboxItem];
     // 目标 App 在后台学习的新记忆，回到管理 App 时汇总进公共资料库。
     FLEXingManagerSyncAdMemoryPublicLibrary();
     // 目标 App 里 FLEX 面板添加的网络规则可能落在后台期间，回前台补一次导入。
@@ -331,10 +337,49 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     }
 }
 
+/// 分享扩展保存到收件箱的文件：打开管理端时自动接住最新一条并弹出导入预览。
+/// 与「用 FLEXing 打开」（Documents/Inbox / openURL）互斥：3 秒内刚交付过外部文件时
+/// 不再自动弹分享收件箱，避免一次操作推出两层预览。
+- (void)autoImportPendingShareInboxItem {
+    // 3 秒内刚交付过外部文件（openURL / Documents/Inbox）时不再自动弹分享收件箱，
+    // 避免一次操作推出两层预览。
+    if (CFAbsoluteTimeGetCurrent() - gFLEXingLastOpenFileDeliveryTime < 3.0) return;
+
+    NSArray<NSDictionary *> *items = FLEXingShareInboxItems();
+    if (items.count == 0) return;
+    NSString *path = [items.firstObject[@"path"] isKindOfClass:NSString.class] ? items.firstObject[@"path"] : nil;
+    if (path.length == 0) return;
+    NSString *extension = path.pathExtension.lowercaseString;
+    BOOL importable = [extension isEqualToString:@"json"]
+                   || [extension isEqualToString:@"gz"]
+                   || [extension isEqualToString:@"plist"]
+                   || [extension isEqualToString:@"txt"];
+    if (!importable) return;
+
+    // 与 FLEXingDataViewController 用同一去重键：同一条文件只自动弹一次。
+    // 这里只做预检，真正写入标记在 DataViewController 里（避免这里先标记后对方跳过导入）。
+    static NSString * const autoPromptedPathKey = @"FLEXingShareInboxLastAutoImportPath";
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([[defaults stringForKey:autoPromptedPathKey] isEqualToString:path]) return;
+
+    FLEXingTraceLaunch(@"manager.shareinbox.auto",
+                       [NSString stringWithFormat:@"name=%@", path.lastPathComponent ?: @""]);
+    __weak typeof(self) weakSelf = self;
+    // 等激活转场结束再切页推预览，避免布局中间态。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIViewController *root = weakSelf.window.rootViewController;
+        if ([root isKindOfClass:FLEXingTabBarController.class]) {
+            [(FLEXingTabBarController *)root openShareInboxAutoImport];
+        }
+    });
+}
+
 /// 文件默认进「导入导出」页的文件导入链路（解析 → 预览 → 勾选写入），
 /// 而不是让用户再去分享收件箱里手动找。
 - (void)openImportedFileURL:(NSURL *)url {
     if (!url.isFileURL) return;
+    gFLEXingLastOpenFileDeliveryTime = CFAbsoluteTimeGetCurrent();
 
     // 冷启动时同一个文件可能既出现在 launchOptions 又回调 openURL，
     // 用短时间窗去重，避免一次打开推出两层导入预览。

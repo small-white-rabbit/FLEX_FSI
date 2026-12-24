@@ -14,6 +14,10 @@
 /// 不再要求用户先去分享收件箱里手动找文件。
 - (void)importExternalFileAtURL:(NSURL *)url;
 
+/// 分享扩展写入收件箱后，打开管理端时自动接住最新一条并弹出导入预览；
+/// 同一路径只自动弹一次（用户取消后不再反复打扰）。
+- (void)autoImportNewestShareInboxItemIfNeeded;
+
 /// flexing:// 路由：network / subscriptions / test，在本页导航栈内推入对应功能页。
 /// 功能入口统一收口在「导入导出」页，复用既有页面，不另造新页面。
 - (void)handleRoute:(nullable NSString *)route;

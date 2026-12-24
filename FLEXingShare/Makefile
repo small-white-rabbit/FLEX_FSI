@@ -21,4 +21,15 @@ FLEXingShare_RESOURCE_DIRS = Resources
 # Makefile 的 before-package 兜底改名（两种都能落地，避免依赖特定 Theos 版本）。
 BUNDLE_EXTENSION = appex
 
+# 3.7.22：appex 的可执行文件必须是 MH_EXECUTE，入口为 Foundation 的
+# NSExtensionMain —— 系统（pluginkit / launchd）是直接 exec 扩展二进制来拉起
+# 扩展进程的。Theos 的 bundle.mk 默认追加 `-dynamiclib`，产出的是 MH_DYLIB，
+# 根本没法被 exec：表现就是分享面板里点「分享到 FLEXing」后屏幕暗一下又弹回，
+# 既没有扩展界面、也不会有任何日志（3.7.21 的真机现象）。
+#   · DYNAMIC_LIBRARY=0 让 bundle.mk 不再传 -dynamiclib，链接器按可执行文件输出；
+#   · -Wl,-e,_NSExtensionMain 指定扩展入口（Foundation 导出，等价 Xcode 的
+#     LD_ENTRY_POINT=_NSExtensionMain）。
+FLEXingShare_DYNAMIC_LIBRARY = 0
+FLEXingShare_LDFLAGS += -Wl,-e,_NSExtensionMain
+
 include $(THEOS_MAKE_PATH)/bundle.mk

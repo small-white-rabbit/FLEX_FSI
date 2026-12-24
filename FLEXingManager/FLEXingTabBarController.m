@@ -95,4 +95,17 @@
     [(FLEXingDataViewController *)root importExternalFileAtURL:url];
 }
 
+- (void)openShareInboxAutoImport {
+    [self loadViewIfNeeded];
+    self.selectedIndex = 2;
+
+    UINavigationController *navigation = (UINavigationController *)self.selectedViewController;
+    if (![navigation isKindOfClass:UINavigationController.class]) return;
+    [navigation popToRootViewControllerAnimated:NO];
+
+    UIViewController *root = navigation.viewControllers.firstObject;
+    if (![root isKindOfClass:FLEXingDataViewController.class]) return;
+    [(FLEXingDataViewController *)root autoImportNewestShareInboxItemIfNeeded];
+}
+
 @end

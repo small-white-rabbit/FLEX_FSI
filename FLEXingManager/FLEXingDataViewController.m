@@ -947,6 +947,25 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     [self documentPicker:nil didPickDocumentsAtURLs:@[[NSURL fileURLWithPath:path]]];
 }
 
+/// 分享扩展 → 打开 FLEXing 时的自动导入：取收件箱里最新一条可导入文件直接进预览。
+/// 用路径做去重标记：同一条文件只自动弹一次，用户取消/返回后不会再被反复弹窗。
+- (void)autoImportNewestShareInboxItemIfNeeded {
+    NSArray<NSDictionary *> *items = FLEXingShareInboxItems();
+    if (items.count == 0) return;
+    NSDictionary *newest = items.firstObject;
+    NSString *path = [newest[@"path"] isKindOfClass:NSString.class] ? newest[@"path"] : nil;
+    if (path.length == 0) return;
+
+    static NSString * const autoPromptedPathKey = @"FLEXingShareInboxLastAutoImportPath";
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([[defaults stringForKey:autoPromptedPathKey] isEqualToString:path]) return;
+    [defaults setObject:path forKey:autoPromptedPathKey];
+
+    FLEXingTraceLaunch(@"manager.shareinbox.auto",
+                       [NSString stringWithFormat:@"name=%@", path.lastPathComponent ?: @""]);
+    [self importShareInboxItemAtPath:path];
+}
+
 #pragma mark - Utilities
 
 - (void)showAlert:(NSString *)title message:(NSString *)message {

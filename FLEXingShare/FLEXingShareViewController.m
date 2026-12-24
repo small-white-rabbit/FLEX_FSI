@@ -5,6 +5,7 @@
 
 #import "FLEXingShareViewController.h"
 #import "../Shared/FLEXingShareInbox.h"
+#import "../Shared/FLEXingConfig.h"
 
 @interface FLEXingShareViewController ()
 
@@ -25,6 +26,9 @@
 
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.providers = [self collectProviders];
+    FLEXingTraceLaunch(@"share.ext.load",
+                       [NSString stringWithFormat:@"providers=%lu inbox=%@",
+                        (unsigned long)self.providers.count, FLEXingShareInboxDirectory() ?: @""]);
 
     UILabel *titleLabel = [[UILabel alloc] init];
     titleLabel.text = @"分享到 FLEXing";
@@ -34,7 +38,7 @@
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *detailLabel = [[UILabel alloc] init];
-    detailLabel.text = @"内容先存进分享收件箱，不会自动导入。打开 FLEXing → 「导入导出」→「方法规则」→「分享收件箱」即可逐条预览导入。";
+    detailLabel.text = @"内容保存后会出现在 FLEXing 的「导入预览」里：保存完直接打开 FLEXing 即可自动进入预览，无需手动找文件。";
     detailLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
     detailLabel.textColor = UIColor.secondaryLabelColor;
     detailLabel.numberOfLines = 0;
@@ -244,19 +248,27 @@
         self.statusLabel.text = errors.count > 0
             ? [NSString stringWithFormat:@"保存失败：%@", [errors componentsJoinedByString:@"；"]]
             : @"保存失败：没有可写入的内容。";
+        FLEXingTraceLaunch(@"share.ext.save-failed",
+                           [NSString stringWithFormat:@"providers=%lu errors=%@",
+                            (unsigned long)self.providers.count,
+                            [errors componentsJoinedByString:@" | "] ?: @""]);
         return;
     }
 
     self.statusLabel.textColor = UIColor.systemGreenColor;
     self.statusLabel.text = [NSString stringWithFormat:
-        @"已保存 %lu 项。打开 FLEXing → 「导入导出」→「方法规则」→「分享收件箱」导入。",
+        @"已保存 %lu 项。现在打开 FLEXing，会自动进入导入预览。",
         (unsigned long)saved];
+    FLEXingTraceLaunch(@"share.ext.saved",
+                       [NSString stringWithFormat:@"saved=%lu dir=%@",
+                        (unsigned long)saved, FLEXingShareInboxDirectory() ?: @""]);
 
     // 留一点时间让用户看到结果，再收起扩展。
     [self performSelector:@selector(completeRequest) withObject:nil afterDelay:1.1];
 }
 
 - (void)completeRequest {
+    FLEXingTraceLaunch(@"share.ext.complete", @"");
     [self.extensionContext completeRequestReturningItems:@[] completionHandler:nil];
 }
 
