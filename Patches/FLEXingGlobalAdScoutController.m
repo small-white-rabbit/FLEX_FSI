@@ -6691,7 +6691,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     NSArray<FLEXingAdControlSuggestion *> *packInferred =
         [FLEXingAdIntelligenceEngine inferGlobalControlPointsForBundle:suggestionBundleID limit:180];
     if (packInferred.count > 0) {
-        NSMutableDictionary<NSString *, NSUInteger> *indexByKey = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSNumber *> *indexByKey = [NSMutableDictionary dictionary];
         for (NSUInteger i = 0; i < suggestions.count; i++) {
             FLEXingAdControlSuggestion *s = suggestions[i];
             NSString *k = [NSString stringWithFormat:@"%d|%@|%@",

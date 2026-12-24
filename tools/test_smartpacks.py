@@ -98,6 +98,23 @@ def assert_no_bad_nested_message(path: Path) -> None:
     check(bad is None, f"{path.name}: 疑似嵌套消息缺少外层方括号（...: [a b] c]）")
 
 
+def assert_no_primitive_generics(path: Path) -> None:
+    """捕获 `NSMutableDictionary<NSString *, NSUInteger> *` 这类轻量泛型参数写成本地基本类型。
+
+    ObjC lightweight generics 的类型参数必须是对象指针或 block，写 `NSUInteger` / `BOOL` 等
+    会让 clang 报 `type argument ... is neither an Objective-C object nor a block type`；
+    应改为 `NSNumber *` / `NSValue *` 装箱类型。
+    """
+    txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
+    bad = re.search(
+        r"\b(?:NSDictionary|NSMutableDictionary|NSArray|NSMutableArray|NSSet|NSMutableSet|"
+        r"NSOrderedSet|NSMutableOrderedSet)\s*<[^>]*?\b(?:NSUInteger|NSInteger|BOOL|CGFloat|"
+        r"double|float|int|long|short|unsigned|size_t)\b",
+        txt,
+    )
+    check(bad is None, f"{path.name}: ObjC 轻量泛型参数不得为基本类型（应装箱为 NSNumber * 等）")
+
+
 def assert_balanced(path: Path) -> None:
     txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
     pairs = {"}": "{", ")": "(", "]": "["}
@@ -809,6 +826,7 @@ def main() -> int:
         p = ROOT / rel
         assert_balanced(p)
         assert_no_bad_nested_message(p)
+        assert_no_primitive_generics(p)
         for imp in re.findall(r'#import\s+"([^"]+)"', p.read_text(encoding="utf-8")):
             local_target = (p.parent / imp).resolve()
             root_target = (ROOT / imp).resolve()

@@ -426,7 +426,7 @@ python3 tools/test_smartpacks.py
 
 **LOO（Leave-One-App-Out，留一 App 交叉验证）口径**：评估某个 App 时，临时排除它的 `bundleHints`、它的 `knowledge.adClasses/launchClasses` 类画像，并用**其它 App** 重新计算 `selectorPriors`，只保留公开通用 SDK 前缀，模拟真正“没见过的 App”。Ground truth 剔除 delegate/回调/布局/纯视图高度等用户导出噪音（clean GT）。
 
-当前实测（全部作为硬断言通过，测试输出：**通过 30,282 项断言，失败 0 项**）：
+当前实测（全部作为硬断言通过，测试输出：**通过 30,301 项断言，失败 0 项**）：
 
 | 指标 | 结果 | 测试阈值 |
 | --- | --- | --- |
@@ -447,7 +447,7 @@ v2.1 新增单测段落覆盖：
 6. 反馈闭环：有效 +4 且写入依据；疑似无效 -18 后低分泛化候选被丢弃；仅旁证 +2 分档正确；
 7. 源码接线断言：引擎包含 `pat[@"tokensNot"]`、结构证据、反馈、镜像过滤；PackManager 解析 `tokensNot`；镜像包含 v2.1 门禁 / 反馈 / `tokensNot` / `referencedClasses` 对齐。
 
-其它既有断言：Schema（`tokensNot` 数组、线索小写等）、gzip 确定性、两目录字节一致且唯一产物、整合包规则归属与 0 广告/0 网络、旧拆分包自动卸载接线、`PackViewController.m` 的 `isInferencePack = (intelDict.count > 0)`、源码接线（ADS / SmartReport / SmartCenter / RuleBridge / PackManager / Engine 关键调用存在）、引擎文件不含 `class_getInstanceMethod(` / `class_getClassMethod(` / `isSubclassOfClass:`、`Makefile` 编译集、ObjC 文件括号平衡与 import 路径有效（另加 `assert_no_bad_nested_message` 静态检查，拦截 `... : [a b] c]` 这类漏写外层方括号的嵌套消息，防止 Windows 下漏掉 clang `expected ':'` 错误）、规则/越狱原有断言（VIP 零残留、Store / NetworkStore 归属隔离、条件 ABI 等）。
+其它既有断言：Schema（`tokensNot` 数组、线索小写等）、gzip 确定性、两目录字节一致且唯一产物、整合包规则归属与 0 广告/0 网络、旧拆分包自动卸载接线、`PackViewController.m` 的 `isInferencePack = (intelDict.count > 0)`、源码接线（ADS / SmartReport / SmartCenter / RuleBridge / PackManager / Engine 关键调用存在）、引擎文件不含 `class_getInstanceMethod(` / `class_getClassMethod(` / `isSubclassOfClass:`、`Makefile` 编译集、ObjC 文件括号平衡与 import 路径有效（另加 `assert_no_bad_nested_message` / `assert_no_primitive_generics` 静态检查，拦截 `... : [a b] c]` 这类漏写外层方括号的嵌套消息与 `NSMutableDictionary<NSString *, NSUInteger>` 这类轻量泛型基本类型参数，防止 Windows 下漏掉 clang `expected ':'` / `type argument ... is neither an Objective-C object` 错误）、规则/越狱原有断言（VIP 零残留、Store / NetworkStore 归属隔离、条件 ABI 等）。
 
 ---
 
@@ -556,7 +556,7 @@ v2.1 新增单测段落覆盖：
 
 - bundle id 统一小写规范化（`hint_bundle_of`），`bs_valid_hint_bundle` 只接受小写；清洗噪声线索与噪声先验（通知/旋转/状态栏/WebView/前后台等）。
 - 构建只输出唯一 `flexing-smart-pack-cn.fxpack`，版本 `2.1.0`，`builtAt 2026-12-25T00:00:00Z`；gzip 38,406 B / raw 218,462 B；621 先验 / 19 模式 / 1,476 线索 / 412 类类型 / 475 广告类 / 237 开屏类 / 7 SDK 组 / 26 条 ABC 越狱规则 / 0 广告规则 / 0 网络规则。
-- `test_smartpacks.py` 新增 v2.1 单测段（硬黑名单 11+4、线索体检、`tokensNot`、结构证据、第二参数广告类、反馈、源码接线与镜像对齐）；总断言数 **30,282**，全部通过。
+- `test_smartpacks.py` 新增 v2.1 单测段（硬黑名单 11+4、线索体检、`tokensNot`、结构证据、第二参数广告类、反馈、源码接线与镜像对齐）；总断言数 **30,301**，全部通过。
 
 **文档**：
 
@@ -605,6 +605,6 @@ v2.1 新增单测段落覆盖：
 ### 15.6 发布前检查
 
 - [ ] `python3 tools/build_smartpacks.py` 退出码 0，产物字节数与 §8.2 一致或已更新文档。
-- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,282 项断言）。
+- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,301 项断言）。
 - [ ] `git status` 确认只提交源码、文档、重生成的 `.fxpack` 与 `build-manifest.json`，不含临时文件。
 - [ ] 若改动越狱 C 层或规则 ABI，在 macOS Theos / GitHub Actions 上完成真机编译与冒烟。
