@@ -87,6 +87,17 @@ def strip_comments_and_strings(src: str) -> str:
     return "".join(out)
 
 
+def assert_no_bad_nested_message(path: Path) -> None:
+    """捕获 `[recv addObject:[NSBundle mainBundle] resourcePath]` 这类漏写外层方括号的嵌套消息。
+
+    ObjC 消息参数若本身是消息发送，必须整体用方括号包住；`... : [a b] c]` 会让 clang 报
+    `expected ':'`，在 Windows 静态阶段括号计数查不出来，这里补一道模式断言。
+    """
+    txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
+    bad = re.search(r":\s*\[[^\[\]]*\]\s*[A-Za-z_]\w*\s*\]", txt)
+    check(bad is None, f"{path.name}: 疑似嵌套消息缺少外层方括号（...: [a b] c]）")
+
+
 def assert_balanced(path: Path) -> None:
     txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
     pairs = {"}": "{", ")": "(", "]": "["}
@@ -797,6 +808,7 @@ def main() -> int:
     for rel in objc_files:
         p = ROOT / rel
         assert_balanced(p)
+        assert_no_bad_nested_message(p)
         for imp in re.findall(r'#import\s+"([^"]+)"', p.read_text(encoding="utf-8")):
             local_target = (p.parent / imp).resolve()
             root_target = (ROOT / imp).resolve()

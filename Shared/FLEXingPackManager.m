@@ -1418,7 +1418,8 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
     NSMutableArray<NSString *> *dirs = [NSMutableArray array];
     NSString *sub = [[NSBundle mainBundle] pathForResource:@"SmartPacks" ofType:nil];
     if (sub.length > 0) [dirs addObject:sub];
-    if ([[NSBundle mainBundle] resourcePath]) [dirs addObject:[NSBundle mainBundle] resourcePath];
+    NSString *resPath = [[NSBundle mainBundle] resourcePath];
+    if (resPath.length > 0) [dirs addObject:resPath];
 
     NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
     NSMutableSet<NSString *> *seenIDs = [NSMutableSet set];
