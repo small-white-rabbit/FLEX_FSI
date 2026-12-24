@@ -723,11 +723,14 @@ static NSUInteger FLEXingDFInstallHooksForClass(Class cls) {
 
 static NSUInteger FLEXingDFScanAllClasses(void) {
     if (!gDFEnabled) return 0;
-    int count = objc_getClassList(NULL, 0);
-    if (count <= 0) return 0;
-    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    int capacity = objc_getClassList(NULL, 0);
+    if (capacity <= 0) return 0;
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)capacity);
     if (!classes) return 0;
-    count = objc_getClassList(classes, count);
+    // objc_getClassList 返回的是「当前类总数」，可能大于传入容量；必须按容量截断，
+    // 否则并发新增类时会越界读到垃圾 Class 指针，class_getName 直接 SIGBUS。
+    int count = objc_getClassList(classes, capacity);
+    if (count > capacity) count = capacity;
 
     NSUInteger installed = 0;
     for (int i = 0; i < count; i++) {

@@ -453,11 +453,12 @@ static void FLEXingLATScheduleDiscoveryRetry(NSInteger attempt);
 /// 装 kind=3（返回 0 + 异步通知失败 = 广告不展示或立即结束）。
 /// 规模硬上限：40 个类 / 每类 3 个方法 / 总 24 个 hook；已装条目由 InstalledKeys 去重。
 static NSInteger FLEXingLATInstallDiscoveredEntries(NSString *tier) {
-    unsigned int n = objc_getClassList(NULL, 0);
-    if (n == 0) return 0;
-    Class *list = (Class *)malloc(sizeof(Class) * n);
+    unsigned int capacity = objc_getClassList(NULL, 0);
+    if (capacity == 0) return 0;
+    Class *list = (Class *)malloc(sizeof(Class) * capacity);
     if (!list) return 0;
-    n = objc_getClassList(list, n);
+    unsigned int n = objc_getClassList(list, capacity);
+    if (n > capacity) n = capacity;
     NSInteger scannedClasses = 0, installed = 0;
     for (unsigned int i = 0; i < n && scannedClasses < 40 && installed < 24; i++) {
         const char *cn = class_getName(list[i]);

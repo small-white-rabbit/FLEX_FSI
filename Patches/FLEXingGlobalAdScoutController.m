@@ -4665,6 +4665,7 @@ static NSArray<NSString *> *FLEXingScoutStaticClassNamesForBundle(NSString *bund
     Class *classes = (__unsafe_unretained Class *)calloc((size_t)capacity, sizeof(Class));
     if (!classes) return @[];
     int count = objc_getClassList(classes, capacity);
+    if (count > capacity) count = capacity;
     NSMutableSet<NSString *> *names = [NSMutableSet set];
     for (int i = 0; i < count; i++) {
         Class cls = classes[i];

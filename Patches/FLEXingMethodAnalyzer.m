@@ -984,12 +984,13 @@ static NSString *FLEXingCaseLibraryFingerprint(NSString *bundleID) {
     NSMutableDictionary<NSString *, FLEXingMethodCandidate *> *byKey = [NSMutableDictionary dictionary];
 
     NSString *bundlePath = NSBundle.mainBundle.bundlePath ?: @"";
-    int classCount = objc_getClassList(NULL, 0);
-    if (classCount <= 0) return @[];
+    int capacity = objc_getClassList(NULL, 0);
+    if (capacity <= 0) return @[];
 
-    Class *classes = (Class *)malloc(sizeof(Class) * (NSUInteger)classCount);
+    Class *classes = (Class *)malloc(sizeof(Class) * (NSUInteger)capacity);
     if (!classes) return @[];
-    classCount = objc_getClassList(classes, classCount);
+    int classCount = objc_getClassList(classes, capacity);
+    if (classCount > capacity) classCount = capacity;
 
     for (int i = 0; i < classCount; i++) {
         if (cancelled && cancelled()) break;

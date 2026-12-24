@@ -609,6 +609,11 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
                    dispatch_get_main_queue(), ^{
         [self _rescanDelayedClassRules];
     });
+    // 再补一次 15 秒重扫：部分安全 SDK 会在首屏后动态 class_addMethod / 延迟加载框架。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self _rescanDelayedClassRules];
+    });
 }
 
 /// 启动期的补装 + 补扫（幂等，可重复调用）。

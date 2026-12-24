@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.20-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.21-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,12 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.21：修复全类扫描枚举越界导致的宿主 App 闪退（EXC_BAD_ACCESS / SIGBUS）；延迟规则补装增加 15 秒重扫**
+
+- 修复 `MbapMPaaS` 闪退（崩溃线程 `com.flexpatch.feedad.datafilter`，栈顶 `objc_class::demangledName` ← `FLEXing.dylib`）：`objc_getClassList` 第二次调用返回的是「当前类总数」，可能大于传入缓冲区容量；原代码直接用它作为循环上界，并发新增类时会越界读到垃圾 `Class` 指针，`class_getName` 解引用即 SIGBUS。已在全部 6 处调用点（`FLEXingFeedAdDataFilter`、`FLEXingFeedAdHider`、`FLEXingAdSDKPresets`、`FLEXingLaunchAdTerminator`、`FLEXingMethodAnalyzer`、`FLEXingGlobalAdScoutController`）按容量截断返回数量。
+- 规则延迟补装除首屏 2 秒 / 5 秒外，增加 15 秒重扫，覆盖首屏之后才通过 `class_addMethod` 或延迟加载框架出现的方法；仍提示「方法不存在」的规则说明目标 App 当前版本确实没有该方法（逆向插件同样会跳过，不影响已生效的绕过规则）。
+- 版本 3.7.21（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.20：规则引擎支持返回 JSON 对象字面量（空容器/字典）与通配签名；方法延迟出现时自动重试；越狱绕过规则对齐逆向插件**
 

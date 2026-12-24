@@ -219,11 +219,12 @@ static void FLEXingFeedAdSweepAllWindows(void) {
 
 /// 在后台队列上挑类，主线程装钩子。
 static NSArray<NSString *> *FLEXingFeedAdCollectClassNames(void) {
-    int count = objc_getClassList(NULL, 0);
-    if (count <= 0) return @[];
-    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    int capacity = objc_getClassList(NULL, 0);
+    if (capacity <= 0) return @[];
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)capacity);
     if (!classes) return @[];
-    count = objc_getClassList(classes, count);
+    int count = objc_getClassList(classes, capacity);
+    if (count > capacity) count = capacity;
 
     NSMutableArray<NSString *> *result = [NSMutableArray array];
     for (int i = 0; i < count; i++) {

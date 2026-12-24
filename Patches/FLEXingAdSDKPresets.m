@@ -107,11 +107,12 @@ static void FLEXingLoadRuntimeSnapshot(void) {
         NSMutableArray<NSString *> *names = [NSMutableArray array];
         NSMutableDictionary<NSString *, NSString *> *images = [NSMutableDictionary dictionary];
 
-        int classCount = objc_getClassList(NULL, 0);
-        if (classCount > 0) {
-            Class *classes = (Class *)malloc(sizeof(Class) * (NSUInteger)classCount);
+        int capacity = objc_getClassList(NULL, 0);
+        if (capacity > 0) {
+            Class *classes = (Class *)malloc(sizeof(Class) * (NSUInteger)capacity);
             if (classes) {
-                classCount = objc_getClassList(classes, classCount);
+                int classCount = objc_getClassList(classes, capacity);
+                if (classCount > capacity) classCount = capacity;
                 for (int i = 0; i < classCount; i++) {
                     Class cls = classes[i];
                     if (!cls) continue;
