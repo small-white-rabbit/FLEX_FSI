@@ -341,7 +341,7 @@ static NSString * const FLEXingShareHostBundleID = @"com.github.devnoname120.fle
         @try {
             void (^noop)(BOOL) = ^(BOOL success) { };
             ((void (*)(id, SEL, NSURL *, id))[self.extensionContext methodForSelector:privateOpen])(
-                self.extensionContext, routeURL, noop);
+                self.extensionContext, privateOpen, routeURL, noop);
             return YES;
         } @catch (__unused NSException *e) { }
     }
