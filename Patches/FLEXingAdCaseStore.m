@@ -240,7 +240,7 @@ static const NSInteger kAdCaseSchemaVersion = 1;
 
     for (NSString *candidate in candidates) {
         NSString *directory = [candidate stringByDeletingLastPathComponent];
-        if (![fm fileExistsAtPath:directory]) {
+        if (!FLEXingPathExists(directory)) {
             NSError *dirError = nil;
             if (![fm createDirectoryAtPath:directory
                 withIntermediateDirectories:YES

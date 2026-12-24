@@ -237,7 +237,7 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
     for (NSString *child in children) {
         NSString *path = [directory stringByAppendingPathComponent:child];
         BOOL isDirectory = NO;
-        if (![fileManager fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) {
+        if (!FLEXingPathExistsAndIsDirectory(path, &isDirectory) || !isDirectory) {
             continue;
         }
 

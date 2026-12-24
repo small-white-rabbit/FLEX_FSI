@@ -69,7 +69,7 @@ static NSDictionary *_appDict(NSString *bundleID) {
 static void FLEXingBackupCorruptedPreferencesIfNeeded(void) {
     NSString *path = FLEXingPreferencesPath();
     if (path.length == 0) return;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
+    if (!FLEXingPathExists(path)) return;
     NSDictionary *existing = [NSDictionary dictionaryWithContentsOfFile:path];
     if ([existing isKindOfClass:NSDictionary.class]) return;
 

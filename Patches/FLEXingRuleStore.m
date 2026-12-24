@@ -407,7 +407,7 @@ static NSString * const FLEXingContainerRulesRelativePath =
     NSMutableArray<NSDictionary *> *sources = [NSMutableArray array];
     NSMutableArray<NSString *> *readFailures = [NSMutableArray array];
     for (NSString *path in containerPaths) {
-        if (![fileManager fileExistsAtPath:path]) {
+        if (!FLEXingPathExists(path)) {
             continue;
         }
         NSError *readError = nil;
@@ -666,7 +666,7 @@ static NSString * const FLEXingContainerRulesRelativePath =
          stringByAppendingPathComponent:@"com.roothide.flexpatch.action-history.json"],
     ];
     for (NSString *path in targets) {
-        if (path.length == 0 || ![fm fileExistsAtPath:path]) continue;
+        if (path.length == 0 || !FLEXingPathExists(path)) continue;
         chmod(path.fileSystemRepresentation, 0666);
     }
 #endif
@@ -862,7 +862,7 @@ static NSString * const FLEXingContainerRulesRelativePath =
                                           readError:(NSError *__autoreleasing *)readError {
     NSMutableArray<FLEXingRule *> *result = [NSMutableArray array];
     if (path.length == 0) return result;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return result;
+    if (!FLEXingPathExists(path)) return result;
 
     NSError *err = nil;
     NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&err];
@@ -979,7 +979,7 @@ static NSString * const FLEXingContainerRulesRelativePath =
 
     // 全新安装时 Preferences 目录可能还不存在；先补建，否则会被当成“没有权限写入”。
     NSString *directory = [path stringByDeletingLastPathComponent];
-    if (![fileManager fileExistsAtPath:directory]) {
+    if (!FLEXingPathExists(directory)) {
         NSError *dirErr = nil;
         if (![fileManager createDirectoryAtPath:directory
                     withIntermediateDirectories:YES
@@ -1062,7 +1062,7 @@ static NSString * const FLEXingContainerRulesRelativePath =
 - (BOOL)_removeProcessLocalRuleWithUUID:(NSString *)uuid error:(NSError *__autoreleasing *)error {
     NSString *path = [FLEXingRuleStore processLocalRulesPath];
     if (path.length == 0 || uuid.length == 0) return NO;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return NO;
+    if (!FLEXingPathExists(path)) return NO;
 
     NSMutableArray<FLEXingRule *> *rules = [self _loadRulesFromPath:path];
     NSUInteger before = rules.count;
@@ -1182,7 +1182,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     NSArray<NSString *> *containers = [self applicationContainerRulePaths];
     NSMutableArray<NSString *> *found = [NSMutableArray array];
     for (NSString *p in containers) {
-        if ([fm fileExistsAtPath:p]) [found addObject:p];
+        if (FLEXingPathExists(p)) [found addObject:p];
     }
     [lines addObject:[NSString stringWithFormat:@"[容器汇总] 检查 %lu 个路径，找到 %lu 份规则文件",
                       (unsigned long)containers.count, (unsigned long)found.count]];
@@ -1238,7 +1238,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     NSFileManager *fm = [NSFileManager defaultManager];
     NSUInteger removed = 0;
     for (NSString *path in [self allDiagnosticFilePaths]) {
-        if ([fm fileExistsAtPath:path] && [fm removeItemAtPath:path error:nil]) {
+        if (FLEXingPathExists(path) && [fm removeItemAtPath:path error:nil]) {
             removed += 1;
         }
     }
@@ -1289,7 +1289,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     for (NSString *rulePath in [self applicationContainerRulePaths]) {
         NSString *container = [rulePath stringByDeletingLastPathComponent]; // .../Library/Preferences
         NSString *diagPath = [container stringByAppendingPathComponent:@"com.roothide.flexpatch.diag.txt"];
-        if (![fm fileExistsAtPath:diagPath]) continue;
+        if (!FLEXingPathExists(diagPath)) continue;
 
         NSError *readError = nil;
         NSString *content = [NSString stringWithContentsOfFile:diagPath
@@ -1325,7 +1325,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     NSFileManager *fm = [NSFileManager defaultManager];
 
     for (NSString *path in [self applicationContainerRulePaths]) {
-        if (![fm fileExistsAtPath:path]) continue;
+        if (!FLEXingPathExists(path)) continue;
 
         NSMutableDictionary<NSString *, id> *item = [NSMutableDictionary dictionary];
         item[@"path"] = path;
@@ -1396,7 +1396,7 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     NSArray<NSString *> *candidates = [self localRulesPathCandidates];
 
     for (NSString *path in candidates) {
-        if ([fm fileExistsAtPath:path]) return YES;
+        if (FLEXingPathExists(path)) return YES;
     }
 
     for (NSString *path in candidates) {
@@ -2355,7 +2355,7 @@ static NSString * const kFLEXingHistoryEventDeleted = @"deleted";
 #ifdef FLEXING_MANAGER_APP
     for (NSString *path in [FLEXingRuleStore outcomeHistoryPathCandidates]) {
         NSString *directory = [path stringByDeletingLastPathComponent];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:directory]) return path;
+        if (FLEXingPathExists(directory)) return path;
     }
     return [FLEXingRuleStore outcomeHistoryPath];
 #else

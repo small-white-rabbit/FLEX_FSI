@@ -850,7 +850,7 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     FLEXingTraceLaunch(@"settings",
         [NSString stringWithFormat:@"prefs=%@ exists=%@ enabled=%@ patches=%@ admitted=%@ admitReason=%@ autoShow=%@ adSkipFallback=%@",
             FLEXingPreferencesPath(),
-            [[NSFileManager defaultManager] fileExistsAtPath:FLEXingPreferencesPath()] ? @"YES" : @"NO",
+            FLEXingPathExists(FLEXingPreferencesPath()) ? @"YES" : @"NO",
             FLEXingIsBundleEnabled(currentBundleIdentifier) ? @"YES" : @"NO",
             FLEXingIsPatchesEnabled(currentBundleIdentifier) ? @"YES" : @"NO",
             FLEXingIsBundleAdmittedForPatches(currentBundleIdentifier) ? @"YES" : @"NO",
@@ -894,9 +894,13 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     NSString *libreflex = nil;
     void *handle = nil;
 
-    if ([disk fileExistsAtPath:standardPath]) {
+    // 注意：这里必须用 FLEXingPathExists（stat）而不是 [disk fileExistsAtPath:]。
+    // 宿主 App 若装了越狱检测插件（如 ABCJailbreakBypass），会把含 /var/jb、
+    // .jbroot 的路径一律返回 NO；而 libFLEX.dylib 就在 jbroot 下，用被 hook 的
+    // 方法检查会误判为不存在，FLEX 面板永远无法加载。
+    if (FLEXingPathExists(standardPath)) {
         libflex = standardPath;
-        if ([disk fileExistsAtPath:reflexPath]) {
+        if (FLEXingPathExists(reflexPath)) {
             libreflex = reflexPath;
         }
     } else {
@@ -905,9 +909,9 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
         NSString *whereIam = executablePath.stringByDeletingLastPathComponent;
         NSString *possibleFlexPath = [whereIam stringByAppendingPathComponent:@"Frameworks/libFLEX.dylib"];
         NSString *possibleReflexPath = [whereIam stringByAppendingPathComponent:@"Frameworks/libreflex.dylib"];
-        if ([disk fileExistsAtPath:possibleFlexPath]) {
+        if (FLEXingPathExists(possibleFlexPath)) {
             libflex = possibleFlexPath;
-            if ([disk fileExistsAtPath:possibleReflexPath]) {
+            if (FLEXingPathExists(possibleReflexPath)) {
                 libreflex = possibleReflexPath;
             }
         } else {
@@ -918,7 +922,7 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     FLEXingTraceLaunch(libflex ? @"libflex.found" : @"skip.no-libflex",
         [NSString stringWithFormat:@"standard=%@ exists=%@ chosen=%@ reflex=%@",
             standardPath,
-            [[NSFileManager defaultManager] fileExistsAtPath:standardPath] ? @"YES" : @"NO",
+            FLEXingPathExists(standardPath) ? @"YES" : @"NO",
             libflex ?: @"(none)", libreflex ?: @"(none)"]);
     if (libflex) {
         // Hey Snapchat / Snap Inc devs,

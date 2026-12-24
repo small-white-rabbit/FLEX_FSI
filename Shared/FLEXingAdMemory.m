@@ -639,7 +639,7 @@ NSString *FLEXingAdMemoryDiagnostics(NSString *bundleIdentifier) {
     NSFileManager *manager = NSFileManager.defaultManager;
     NSUInteger files = 0, readable = 0;
     for (NSString *path in FLEXingAdMemoryPaths()) {
-        if (![manager fileExistsAtPath:path]) continue;
+        if (!FLEXingPathExists(path)) continue;
         files++;
         if ([NSDictionary dictionaryWithContentsOfFile:path]) readable++;
     }

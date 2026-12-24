@@ -41,6 +41,15 @@ NSArray<NSString *> *FLEXingRootPrefixCandidates(void);
 #endif
 
 NSString *FLEXingPreferencesPath(void);
+
+/// 与 -[NSFileManager fileExistsAtPath:] 语义一致，但直接走 stat(2)，不经过
+/// NSFileManager。宿主 App 的越狱检测插件常 hook fileExistsAtPath:，把含
+/// /var/jb、.jbroot 等子串的路径一律返回 NO；FLEXing 自身文件全在 jbroot 下，
+/// 用被 hook 的方法查会找不到 libFLEX.dylib（FLEX 面板打不开），规则文件也读不到。
+BOOL FLEXingPathExists(NSString *path);
+/// 同 FLEXingPathExists，并通过 isDirectory 返回是否为目录（对应
+/// -fileExistsAtPath:isDirectory: 的目录判定）。
+BOOL FLEXingPathExistsAndIsDirectory(NSString *path, BOOL * _Nullable isDirectory);
 NSDictionary *FLEXingLoadPreferences(void);
 /// 共享偏好读-改-写事务锁（可重入）。同一进程内多个线程/队列写偏好时，必须用
 /// `@synchronized(FLEXingPreferencesTransactionLock())` 包住整个「读全量 → 改键 →

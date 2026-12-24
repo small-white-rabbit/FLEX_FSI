@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.17-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.18-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,12 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.18：修复宿主越狱检测插件 hook fileExistsAtPath: 导致 FLEX 面板打不开、规则读不到**
+
+- 根因：越狱检测绕过插件（如 ABCJailbreakBypass）会 hook `-[NSFileManager fileExistsAtPath:]`，把路径中含 `/var/jb`、`.jbroot` 等子串的查询一律返回 NO。FLEXing 自身文件（libFLEX.dylib、共享规则/偏好、收件箱等）在 rootless / roothide 下都位于 jbroot 内，`%ctor` 与延迟加载用它检查 libFLEX.dylib 存在性时被误判为不存在，于是跳过 `dlopen`，FLEX 面板无法打开；规则文件、网络规则、启动 trace 的存在性检查也一并失效。
+- 修复：`FLEXingConfig` 新增 `FLEXingPathExists` / `FLEXingPathExistsAndIsDirectory`（直接走 `stat(2)`，不经过 NSFileManager），并替换注入侧与管理端自身代码中全部 `fileExistsAtPath:` 存在性检查（Tweak.xm、FLEXingLazyLoadController、FLEXingRuleStore、FLEXingConfig、FLEXingAppConfig、FLEXingNetworkRuleStore、FLEXingAdMemory、FLEXingAdCaseStore、FLEXingShareInbox、FLEXingAppEnumerator）。宿主 App 自己的检测调用仍由绕过插件正常拦截，FLEXing 不再受宿主 hook 影响。
+- 版本 3.7.18（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.17：移除智能分析跳过与批量启用弹窗提醒；修复测试台列表底部附近开关规则突然下跳；修正交互风险归因（开屏广告控制器生命周期 Skip）**
 

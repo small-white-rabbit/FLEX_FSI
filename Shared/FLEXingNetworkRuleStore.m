@@ -366,7 +366,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
     NSString *library = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
     if (library.length > 0) {
         NSString *legacyPath = [library stringByAppendingPathComponent:FLEXingNetContainerMirrorRelativePath];
-        if ([fm fileExistsAtPath:legacyPath]) {
+        if (FLEXingPathExists(legacyPath)) {
             NSDate *legacyDate = [fm attributesOfItemAtPath:legacyPath error:nil][NSFileModificationDate];
             NSDate *currentDate = [fm attributesOfItemAtPath:path error:nil][NSFileModificationDate];
             BOOL shouldMigrate = currentDate == nil ||
@@ -386,10 +386,10 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
             }
         }
     }
-    if (dir.length > 0 && [fm fileExistsAtPath:dir]) {
+    if (dir.length > 0 && FLEXingPathExists(dir)) {
         chmod(dir.fileSystemRepresentation, 0777);
     }
-    if ([fm fileExistsAtPath:path]) {
+    if (FLEXingPathExists(path)) {
         chmod(path.fileSystemRepresentation, 0666);
     }
 #endif
@@ -681,7 +681,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     NSString *best = nil;
     NSTimeInterval bestTime = 0;
     for (NSString *path in [FLEXingNetworkRuleStore storePathCandidates]) {
-        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) continue;
+        if (!FLEXingPathExists(path)) continue;
         NSTimeInterval t = FLEXingNetStoreFileTimestamp(path);
         if (!best || t > bestTime) {
             best = path;
@@ -791,7 +791,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
         NSTimeInterval sharedDate = 0;
         for (NSString *path in [FLEXingNetworkRuleStore storePathCandidates]) {
             if ([path isEqualToString:localPath]) continue;
-            if (![fm fileExistsAtPath:path]) continue;
+            if (!FLEXingPathExists(path)) continue;
             NSTimeInterval date = FLEXingNetStoreFileTimestamp(path);
             if (!sharedPath || date > sharedDate) {
                 sharedPath = path;
@@ -808,7 +808,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
         NSMutableArray<FLEXingNetworkSubscription *> *mirrorSubs = [NSMutableArray array];
         NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *mirrorOverrides = [NSMutableDictionary dictionary];
         NSTimeInterval mirrorDate = 0;
-        if ([fm fileExistsAtPath:localPath]) {
+        if (FLEXingPathExists(localPath)) {
             [self _loadStoreFileAtPath:localPath locals:mirrorLocals subscriptions:mirrorSubs overrides:mirrorOverrides savedAt:&mirrorDate];
         }
         BOOL mirrorHasData = mirrorLocals.count > 0 || mirrorSubs.count > 0 || mirrorOverrides.count > 0;

@@ -148,17 +148,18 @@ static Class (*LazyFLXWindowClass)(void) = NULL;
     NSString *standardPath = ROOT_PATH_NS(@"/Library/MobileSubstrate/DynamicLibraries/libFLEX.dylib");
     NSString *reflexPath   = ROOT_PATH_NS(@"/Library/MobileSubstrate/DynamicLibraries/libreflex.dylib");
 
-    NSFileManager *fm = NSFileManager.defaultManager;
+    // 用 stat 版存在性检查，绕开宿主越狱检测插件对 -fileExistsAtPath: 的 hook
+    // （它会把 jbroot 下的路径一律返回 NO，导致延迟加载永远找不到 libFLEX）。
     NSString *libflexPath = nil;
 
-    if ([fm fileExistsAtPath:standardPath]) {
+    if (FLEXingPathExists(standardPath)) {
         libflexPath = standardPath;
     } else {
         // 备选：与本 dylib 同目录的 Frameworks/
         NSString *execPath = NSProcessInfo.processInfo.arguments[0];
         NSString *fwDir    = [execPath.stringByDeletingLastPathComponent
                               stringByAppendingPathComponent:@"Frameworks/libFLEX.dylib"];
-        if ([fm fileExistsAtPath:fwDir]) libflexPath = fwDir;
+        if (FLEXingPathExists(fwDir)) libflexPath = fwDir;
     }
 
     if (!libflexPath) {
@@ -178,7 +179,7 @@ static Class (*LazyFLXWindowClass)(void) = NULL;
             return;
         }
         // 也加载 libreflex（可选）
-        if ([fm fileExistsAtPath:reflexPath]) {
+        if (FLEXingPathExists(reflexPath)) {
             dlopen(reflexPath.UTF8String, RTLD_NOW);
         }
     }

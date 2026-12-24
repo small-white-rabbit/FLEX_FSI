@@ -33,7 +33,7 @@ static BOOL FLEXingShareInboxEnsureDirectory(NSError **error) {
     BOOL isDirectory = NO;
     NSFileManager *manager = NSFileManager.defaultManager;
 
-    if ([manager fileExistsAtPath:directory isDirectory:&isDirectory]) {
+    if (FLEXingPathExistsAndIsDirectory(directory, &isDirectory)) {
         return isDirectory;
     }
 

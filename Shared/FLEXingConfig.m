@@ -67,6 +67,21 @@ NSString *FLEXingPreferencesPath(void) {
     return FLEXING_ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.github.devnoname120.flexing.plist");
 }
 
+BOOL FLEXingPathExists(NSString *path) {
+    return FLEXingPathExistsAndIsDirectory(path, NULL);
+}
+
+BOOL FLEXingPathExistsAndIsDirectory(NSString *path, BOOL * _Nullable isDirectory) {
+    if (isDirectory) *isDirectory = NO;
+    if (path.length == 0) return NO;
+    const char *fsPath = path.fileSystemRepresentation;
+    if (!fsPath) return NO;
+    struct stat st;
+    if (stat(fsPath, &st) != 0) return NO;
+    if (isDirectory) *isDirectory = S_ISDIR(st.st_mode);
+    return YES;
+}
+
 // 容器路径发现：给「启动诊断 trace / 规则审计 / 广告记忆」等共用。
 // 注意：实现在这里而非 FLEXingAppConfig.m，因为 FLEXingShare 扩展只编译
 // FLEXingConfig.m，引用 AppConfig 会链接失败（2.3.24 CI）。
@@ -532,7 +547,7 @@ static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
     // 页面只剩管理 App 自检探针写进共享目录的假记录。
     for (NSString *prefPath in FLEXingAppContainerPreferencePaths(FLEXingLaunchTraceFileName)) {
         NSFileManager *fm = [NSFileManager defaultManager];
-        if ([fm fileExistsAtPath:prefPath]) add(prefPath);
+        if (FLEXingPathExists(prefPath)) add(prefPath);
         // 倒推出容器根：<container>/Library/Preferences/<file>
         NSString *preferencesDir = [prefPath stringByDeletingLastPathComponent];
         NSString *libraryDir = [preferencesDir stringByDeletingLastPathComponent];
@@ -540,7 +555,7 @@ static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
         if (container.length > 0) {
             NSString *tmpCandidate = [[container stringByAppendingPathComponent:@"tmp"]
                                       stringByAppendingPathComponent:FLEXingLaunchTraceFileName];
-            if ([fm fileExistsAtPath:tmpCandidate]) add(tmpCandidate);
+            if (FLEXingPathExists(tmpCandidate)) add(tmpCandidate);
         }
     }
     // roothide 的 jbroot 下也可能存在容器根（不同版本前缀不一致），补一层前缀扫描。
@@ -552,10 +567,10 @@ static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
             NSString *container = [root stringByAppendingPathComponent:child];
             NSString *pref = [[container stringByAppendingPathComponent:@"Library/Preferences"]
                               stringByAppendingPathComponent:FLEXingLaunchTraceFileName];
-            if ([fileManager fileExistsAtPath:pref]) add(pref);
+            if (FLEXingPathExists(pref)) add(pref);
             NSString *tmp = [[container stringByAppendingPathComponent:@"tmp"]
                              stringByAppendingPathComponent:FLEXingLaunchTraceFileName];
-            if ([fileManager fileExistsAtPath:tmp]) add(tmp);
+            if (FLEXingPathExists(tmp)) add(tmp);
         }
     }
 #endif
@@ -582,7 +597,7 @@ NSArray<NSString *> *FLEXingLaunchTraceFileSnippets(void) {
     NSFileManager *fileManager = [NSFileManager defaultManager];
     const NSUInteger maxBytesPerFile = 64 * 1024;
     for (NSString *path in FLEXingLaunchTraceCandidatePaths()) {
-        if (![fileManager fileExistsAtPath:path]) continue;
+        if (!FLEXingPathExists(path)) continue;
         NSDictionary *attributes = [fileManager attributesOfItemAtPath:path error:nil];
         unsigned long long fileSize = [attributes[NSFileSize] unsignedLongLongValue];
         NSData *data = nil;
@@ -619,7 +634,7 @@ BOOL FLEXingClearLaunchTrace(void) {
     BOOL removed = NO;
     NSFileManager *fileManager = [NSFileManager defaultManager];
     for (NSString *path in FLEXingLaunchTraceCandidatePaths()) {
-        if ([fileManager fileExistsAtPath:path] && [fileManager removeItemAtPath:path error:nil]) {
+        if (FLEXingPathExists(path) && [fileManager removeItemAtPath:path error:nil]) {
             removed = YES;
         }
     }
@@ -682,7 +697,7 @@ NSString *FLEXingLaunchTraceWriteTestReport(void) {
             [report appendString:@"  · (路径解析为空)\n"];
             continue;
         }
-        BOOL exists = [fileManager fileExistsAtPath:path];
+        BOOL exists = FLEXingPathExists(path);
         NSDictionary *attributes = exists ? [fileManager attributesOfItemAtPath:path error:nil] : nil;
         unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
         int failure = 0;
@@ -703,7 +718,7 @@ NSString *FLEXingLaunchTraceWriteTestReport(void) {
     NSArray<NSString *> *containerPrefPaths = FLEXingAppContainerPreferencePaths(FLEXingLaunchTraceFileName);
     NSUInteger existingContainerTraces = 0;
     for (NSString *prefPath in containerPrefPaths) {
-        if ([fileManager fileExistsAtPath:prefPath]) existingContainerTraces++;
+        if (FLEXingPathExists(prefPath)) existingContainerTraces++;
     }
     [report appendFormat:@"\n【容器发现】候选容器 %lu 个 · 其中已有 trace 文件 %lu 个\n  NSHomeDirectory=%@\n",
      (unsigned long)containerPrefPaths.count, (unsigned long)existingContainerTraces, NSHomeDirectory()];
@@ -713,7 +728,7 @@ NSString *FLEXingLaunchTraceWriteTestReport(void) {
     NSUInteger readableFiles = 0;
     unsigned long long readableBytes = 0;
     for (NSString *path in FLEXingLaunchTraceCandidatePaths()) {
-        if (![fileManager fileExistsAtPath:path]) continue;
+        if (!FLEXingPathExists(path)) continue;
         NSDictionary *attributes = [fileManager attributesOfItemAtPath:path error:nil];
         readableFiles++;
         readableBytes += [attributes[NSFileSize] unsignedLongLongValue];
@@ -1003,14 +1018,14 @@ NSArray<NSString *> *FLEXingRootPrefixCandidates(void) {
         for (NSString *child in children) {
             if (![child hasPrefix:@".jbroot"]) continue;
             NSString *candidate = [root stringByAppendingPathComponent:child];
-            if ([fileManager fileExistsAtPath:[candidate stringByAppendingPathComponent:@"usr/lib"]]) {
+            if (FLEXingPathExists([candidate stringByAppendingPathComponent:@"usr/lib"])) {
                 addPrefix(candidate);
             }
         }
     }
 
     // rootless 布局。
-    if ([fileManager fileExistsAtPath:@"/var/jb/usr/lib"]) addPrefix(@"/var/jb");
+    if (FLEXingPathExists(@"/var/jb/usr/lib")) addPrefix(@"/var/jb");
     return prefixes;
 }
 #endif
