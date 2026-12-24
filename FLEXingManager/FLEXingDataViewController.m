@@ -191,6 +191,11 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
 
 - (void)handleRoute:(NSString *)route {
     NSString *normalized = [route isKindOfClass:NSString.class] ? route.lowercaseString : @"";
+    // flexing://import：分享扩展保存后唤起管理端，直接接住最新分享文件进导入预览。
+    if (normalized.length == 0 || [normalized isEqualToString:@"import"] || [normalized isEqualToString:@"share"]) {
+        [self autoImportNewestShareInboxItemIfNeeded];
+        return;
+    }
     if ([normalized isEqualToString:@"subscriptions"]) {
         [self openSubscriptions];
     } else if ([normalized isEqualToString:@"test"]) {

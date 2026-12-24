@@ -6,6 +6,10 @@
 #import "FLEXingShareViewController.h"
 #import "../Shared/FLEXingShareInbox.h"
 #import "../Shared/FLEXingConfig.h"
+#import <dlfcn.h>
+
+/// 宿主管理端 bundle id（FLEXingManager.app）。
+static NSString * const FLEXingShareHostBundleID = @"com.github.devnoname120.flexing.manager";
 
 @interface FLEXingShareViewController ()
 
@@ -31,14 +35,14 @@
                         (unsigned long)self.providers.count, FLEXingShareInboxDirectory() ?: @""]);
 
     UILabel *titleLabel = [[UILabel alloc] init];
-    titleLabel.text = @"分享到 FLEXing";
+    titleLabel.text = @"正在导入到 FLEXing";
     titleLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
     titleLabel.textColor = UIColor.labelColor;
     titleLabel.textAlignment = NSTextAlignmentCenter;
     titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *detailLabel = [[UILabel alloc] init];
-    detailLabel.text = @"内容保存后会出现在 FLEXing 的「导入预览」里：保存完直接打开 FLEXing 即可自动进入预览，无需手动找文件。";
+    detailLabel.text = @"内容会自动送进 FLEXing 的导入预览并直接打开管理端，无需手动选择文件。";
     detailLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
     detailLabel.textColor = UIColor.secondaryLabelColor;
     detailLabel.numberOfLines = 0;
@@ -63,16 +67,19 @@
     self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
 
     self.saveButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.saveButton setTitle:@"保存到收件箱" forState:UIControlStateNormal];
+    [self.saveButton setTitle:@"重试" forState:UIControlStateNormal];
     self.saveButton.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     self.saveButton.backgroundColor = UIColor.systemBlueColor;
     [self.saveButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     self.saveButton.layer.cornerRadius = 12.0;
     self.saveButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.saveButton addTarget:self action:@selector(saveTapped) forControlEvents:UIControlEventTouchUpInside];
+    // 3.7.23：点分享面板里的 FLEXing 后不再让用户再点一次按钮 —— 进入即自动保存并打开管理端；
+    // 只有保存失败时才把「重试」按钮露出来。
+    self.saveButton.hidden = YES;
 
     self.cancelButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.cancelButton setTitle:@"取消" forState:UIControlStateNormal];
+    [self.cancelButton setTitle:@"关闭" forState:UIControlStateNormal];
     self.cancelButton.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
     self.cancelButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.cancelButton addTarget:self action:@selector(cancelTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -99,6 +106,11 @@
 
     // 内边距：label 里的文字需要留白。
     listLabel.text = [NSString stringWithFormat:@"\n%@\n", [self providerSummaryText]];
+
+    // 进入扩展即自动保存 → 打开管理端 → 管理端自动弹出导入预览。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self saveTapped];
+    });
 }
 
 - (NSArray<NSItemProvider *> *)collectProviders {
@@ -241,6 +253,7 @@
     self.saving = NO;
 
     if (saved == 0) {
+        self.saveButton.hidden = NO;
         self.saveButton.enabled = YES;
         self.saveButton.alpha = 1.0;
         self.cancelButton.enabled = YES;
@@ -256,15 +269,83 @@
     }
 
     self.statusLabel.textColor = UIColor.systemGreenColor;
-    self.statusLabel.text = [NSString stringWithFormat:
-        @"已保存 %lu 项。现在打开 FLEXing，会自动进入导入预览。",
-        (unsigned long)saved];
+    self.statusLabel.text = [NSString stringWithFormat:@"已保存 %lu 项，正在打开 FLEXing…",
+                             (unsigned long)saved];
     FLEXingTraceLaunch(@"share.ext.saved",
                        [NSString stringWithFormat:@"saved=%lu dir=%@",
                         (unsigned long)saved, FLEXingShareInboxDirectory() ?: @""]);
 
-    // 留一点时间让用户看到结果，再收起扩展。
-    [self performSelector:@selector(completeRequest) withObject:nil afterDelay:1.1];
+    // 直接拉起管理端：它回前台时自动把刚保存的文件弹成导入预览。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self launchHostAppThenFinish];
+    });
+}
+
+/// 自动唤起 FLEXingManager（管理端）。按可靠性依次尝试：
+///   1) SpringBoardServices 的 SBSLaunchApplicationWithIdentifier（越狱设备最稳）；
+///   2) LSApplicationWorkspace -openApplicationWithBundleID:；
+///   3) NSExtensionContext 的私有 openURL:completionHandler:（flexing://import）。
+/// 全部失败时保留界面并提示手动打开（文件已在收件箱，打开后同样自动进预览）。
+- (void)launchHostAppThenFinish {
+    BOOL launched = [self launchHostApplication];
+    FLEXingTraceLaunch(@"share.ext.openhost", launched ? @"ok" : @"failed");
+    if (!launched) {
+        self.cancelButton.enabled = YES;
+        self.statusLabel.textColor = UIColor.systemGreenColor;
+        self.statusLabel.text = @"已保存。请手动打开 FLEXing，会自动进入导入预览。";
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self completeRequest];
+    });
+}
+
+- (BOOL)launchHostApplication {
+    // 1) SBSLaunchApplicationWithIdentifier(bundleID, suspended)
+    void *sb = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+    if (sb) {
+        typedef int (*FLEXingSBSLaunchFn)(CFStringRef, Boolean);
+        FLEXingSBSLaunchFn launch = (FLEXingSBSLaunchFn)dlsym(sb, "SBSLaunchApplicationWithIdentifier");
+        if (launch) {
+            @try {
+                int rc = launch((__bridge CFStringRef)FLEXingShareHostBundleID, false);
+                if (rc == 0) return YES;
+            } @catch (__unused NSException *e) { }
+        }
+    }
+
+    // 2) LSApplicationWorkspace
+    @try {
+        Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+        if (!workspaceClass) {
+            dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+            workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+        }
+        SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+        SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+        if (workspaceClass && [workspaceClass respondsToSelector:defaultSel]) {
+            id workspace = ((id (*)(id, SEL))[workspaceClass methodForSelector:defaultSel])(workspaceClass, defaultSel);
+            if (workspace && [workspace respondsToSelector:openSel]) {
+                BOOL ok = ((BOOL (*)(id, SEL, id))[workspace methodForSelector:openSel])(workspace, openSel, FLEXingShareHostBundleID);
+                if (ok) return YES;
+            }
+        }
+    } @catch (__unused NSException *e) { }
+
+    // 3) NSExtensionContext 私有 openURL:completionHandler:（flexing://import 路由）
+    NSURL *routeURL = [NSURL URLWithString:@"flexing://import"];
+    SEL privateOpen = NSSelectorFromString(@"openURL:completionHandler:");
+    if (routeURL && [self.extensionContext respondsToSelector:privateOpen]) {
+        @try {
+            void (^noop)(BOOL) = ^(BOOL success) { };
+            ((void (*)(id, SEL, NSURL *, id))[self.extensionContext methodForSelector:privateOpen])(
+                self.extensionContext, routeURL, noop);
+            return YES;
+        } @catch (__unused NSException *e) { }
+    }
+    return NO;
 }
 
 - (void)completeRequest {

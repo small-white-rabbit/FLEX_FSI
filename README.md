@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.22-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.23-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,14 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.23：分享面板点 FLEXing 即自动导入——不再需要手动点「保存到收件箱」再手动打开管理端**
+
+- 分享扩展进入后自动保存（无需再点按钮），保存成功立即唤起 FLEXingManager 并收起扩展；管理端回前台自动切到「导入导出」并弹出导入预览，体感就是「点 FLEXing 直接跳导入」。
+- 唤起管理端按可靠性依次尝试：SpringBoardServices `SBSLaunchApplicationWithIdentifier` → `LSApplicationWorkspace -openApplicationWithBundleID:` → `NSExtensionContext` 私有 `openURL:completionHandler:`（`flexing://import` 路由）；全部失败时才显示「已保存，请手动打开 FLEXing」，文件仍在收件箱、打开后同样自动进预览。
+- 新增 `flexing://import` 路由：管理端收到后直接接住分享收件箱最新文件进预览（空 host / `share` 同义）。
+- 扩展界面改为状态页：进入即显示「正在导入到 FLEXing」，仅在保存失败时露出「重试」按钮，保留「关闭」。
+- 版本 3.7.23（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.22：修复分享扩展无法启动（点「分享 → FLEXing」屏幕暗一下弹回、无任何界面）；分享后打开管理端自动进入导入预览**
 
