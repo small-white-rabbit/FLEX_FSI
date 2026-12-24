@@ -13,6 +13,7 @@
 #import "FLEXingMethodAnalyzer.h"
 #import "FLEXingAdSDKPresets.h"
 #import "FLEXingAdControlHeuristics.h"
+#import "FLEXingAdIntelligenceEngine.h"
 #import "FLEXingRuleStore.h"
 #import "FLEXingViewEngine.h"
 #import "FLEXingAdControlChainAnalyzer.h"
@@ -340,6 +341,13 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
         candidate.score = candidate.priorityScore;
     }
 
+    // 智能扩展包多证据推理增强：围绕选中视图关联对象图（视图/父链/宿主Cell/列表dataSource/响应链VC/
+    // model/ivar）做不受类名广告词门禁限制的关键方法推理，补入原方法词表漏掉的「数据注入 / 广告模型」
+    // 关键方法并融合重排；扩展包未启用时原样返回。
+    merged = [[FLEXingAdIntelligenceEngine enhanceMethodCandidates:merged
+                                                           forView:view
+                                                          bundleID:report.bundleID] mutableCopy];
+
     [merged sortUsingComparator:^NSComparisonResult(FLEXingMethodCandidate *a,
                                                     FLEXingMethodCandidate *b) {
         if (a.priorityScore != b.priorityScore) {
@@ -379,6 +387,39 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
         candidate.ruleUUID = rule.ruleUUID;
     }
     report.methodCandidates = merged;
+
+    // ── 扩展包关键元素地图标注：父链 / 子树节点若被画像 + 方法指纹交叉确认为广告关键容器，
+    // 直接标为关键点并把依据写进节点理由，用户不必只看模糊的总分。 ──
+    if ([FLEXingAdIntelligenceEngine isActiveForBundle:report.bundleID]) {
+        NSMutableArray<FLEXingElementMapNode *> *mapNodes = [NSMutableArray arrayWithArray:report.ancestorNodes];
+        NSUInteger annotatedBudget = 90;
+        NSMutableArray<FLEXingElementMapNode *> *stack = [report.descendantRoots mutableCopy];
+        while (stack.count > 0 && annotatedBudget-- > 0) {
+            FLEXingElementMapNode *nd = stack.lastObject;
+            [stack removeLastObject];
+            [mapNodes addObject:nd];
+            if (nd.children.count > 0) [stack addObjectsFromArray:nd.children];
+        }
+        for (FLEXingElementMapNode *nd in mapNodes) {
+            UIView *v = nd.view;
+            if (!v) continue;
+            NSString *cn = NSStringFromClass(v.class);
+            if (cn.length == 0) continue;
+            NSDictionary *assess = [FLEXingAdIntelligenceEngine assessKeyElementForClassName:cn bundleID:report.bundleID];
+            if ([assess[@"score"] integerValue] >= 68 || [assess[@"hasProfile"] boolValue]) {
+                NSMutableArray *rs = [NSMutableArray arrayWithArray:nd.reasons ?: @[]];
+                for (NSString *ev in assess[@"evidence"] ?: @[]) {
+                    NSString *tagged = [NSString stringWithFormat:@"🧠 扩展包关键元素识别：%@", ev];
+                    if (![rs containsObject:tagged]) [rs insertObject:tagged atIndex:0];
+                }
+                nd.reasons = rs;
+                nd.isKeyPoint = YES;
+                if (assess[@"score"] && [assess[@"score"] floatValue] > nd.score) {
+                    nd.score = [assess[@"score"] floatValue];
+                }
+            }
+        }
+    }
 
     // ── 广告 SDK ─────────────────────────────────────────────────────────────
     report.sdkPresences = [FLEXingAdSDKPresets detectPresencesForBundle:report.bundleID];

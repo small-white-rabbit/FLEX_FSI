@@ -1843,6 +1843,147 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     return @{@"added": @(added), @"updated": @(updated), @"removed": @(removed), @"skipped": @(skipped), @"ok": @YES};
 }
 
+- (NSDictionary<NSString *, NSNumber *> *)replacePackRules:(NSArray<FLEXingRule *> *)rules
+                                      packSubscriptionID:(NSString *)subscriptionID
+                                        subscriptionName:(NSString *)subscriptionName
+                                          enabledByBundle:(NSDictionary<NSString *, NSNumber *> *)enabledByBundle
+                                               deletedKeys:(NSArray<NSString *> *)deletedKeys
+                                                     error:(NSError *__autoreleasing *)error {
+    NSDictionary *failed = @{@"added": @0, @"updated": @0, @"removed": @0, @"skipped": @0, @"ok": @NO};
+    if (subscriptionID.length == 0) {
+        if (error) *error = [NSError errorWithDomain:@"FLEXingRuleStore" code:11
+                                            userInfo:@{NSLocalizedDescriptionKey: @"扩展包规则归属 ID 为空"}];
+        return failed;
+    }
+    NSRecursiveLock *ioLock = FLEXingRuleIOLock();
+    [ioLock lock];
+    // 写前先重读共享盘：避免 Manager 内存快照落后时把其它进程刚写入的规则覆盖回去。
+    [self reloadFromDisk];
+    NSUInteger enabledGeneration = [self _pendingEnabledGenerationSnapshot];
+    NSSet<NSString *> *deletedSet = [NSSet setWithArray:deletedKeys ?: @[]];
+
+    [_lock lock];
+    NSArray<FLEXingRule *> *previousRules = [_localRules copy];
+    NSMutableArray<FLEXingRule *> *oldRules = [NSMutableArray array];
+    for (FLEXingRule *rule in _localRules) {
+        if ([self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID]) [oldRules addObject:rule];
+    }
+    NSMutableDictionary<NSString *, FLEXingRule *> *oldByKey = [NSMutableDictionary dictionary];
+    for (FLEXingRule *rule in oldRules) {
+        NSString *key = [rule deduplicationKey];
+        if (key.length > 0 && !oldByKey[key]) oldByKey[key] = rule;
+    }
+
+    NSMutableArray<FLEXingRule *> *prepared = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSUInteger added = 0, updated = 0, skipped = 0;
+    BOOL changed = NO;
+    for (FLEXingRule *incoming in rules ?: @[]) {
+        if (![incoming isKindOfClass:FLEXingRule.class]) { skipped++; continue; }
+        if (incoming.bundleIdentifier.length == 0) { skipped++; continue; }
+        FLEXingRule *copy = [incoming copy];
+        copy.schemaVersion = FLEXingRuleCurrentSchemaVersion;
+        copy.enabled = incoming.enabled;
+        // 已下线动作（旧 L3 约束/frame/行高归零、BlockAdHosts）不写入执行表。
+        if (FLEXingRuleActionIsSuperseded(copy.action) || copy.layer == FLEXingRuleLayerL3) {
+            skipped++;
+            continue;
+        }
+        NSString *key = [copy deduplicationKey];
+        if (key.length == 0 || [seen containsObject:key] || [deletedSet containsObject:key]) {
+            skipped++;
+            continue;
+        }
+        [seen addObject:key];
+
+        FLEXingRule *existing = oldByKey[key];
+        copy.source = FLEXingRuleSourceSubscription;
+        copy.subscriptionID = subscriptionID;
+        copy.subscriptionName = subscriptionName;
+        if (existing) {
+            copy.ruleUUID = existing.ruleUUID;
+            copy.pinned = existing.pinned;
+        } else {
+            copy.ruleUUID = [NSUUID UUID].UUIDString;
+            copy.pinned = NO;
+        }
+        NSNumber *bundleEnabled = enabledByBundle[copy.bundleIdentifier];
+        if (bundleEnabled) {
+            copy.enabled = bundleEnabled.boolValue;
+        } else if (existing) {
+            copy.enabled = existing.enabled;
+        } else {
+            copy.enabled = NO; // 新规则默认停用，必须由用户开启包或对应 App。
+        }
+        if (existing) {
+            if (![[existing toDictionary] isEqualToDictionary:[copy toDictionary]]) changed = YES;
+            updated++;
+        } else {
+            changed = YES;
+            added++;
+        }
+        [prepared addObject:copy];
+    }
+    NSUInteger removed = 0;
+    for (FLEXingRule *old in oldRules) {
+        NSString *key = [old deduplicationKey];
+        if (key.length > 0 && [seen containsObject:key]) continue;
+        removed++;
+        changed = YES;
+    }
+
+    if (changed) {
+        NSMutableArray<FLEXingRule *> *merged = [NSMutableArray arrayWithCapacity:_localRules.count + prepared.count];
+        BOOL inserted = NO;
+        for (FLEXingRule *rule in _localRules) {
+            if ([self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID]) {
+                if (!inserted) {
+                    [merged addObjectsFromArray:prepared];
+                    inserted = YES;
+                }
+            } else {
+                [merged addObject:rule];
+            }
+        }
+        if (!inserted) [merged addObjectsFromArray:prepared];
+        _localRules = merged;
+    }
+    NSArray<FLEXingRule *> *snapshot = [_localRules copy];
+    [_lock unlock];
+
+    if (!changed) {
+        [ioLock unlock];
+        return @{@"added": @0, @"updated": @(updated), @"removed": @0, @"skipped": @(skipped), @"ok": @YES};
+    }
+
+#ifndef FLEXING_MANAGER_APP
+    [self _writeRules:snapshot
+        toCandidates:@[[FLEXingRuleStore processLocalRulesPath]]
+               error:nil];
+#endif
+    NSError *sharedError = nil;
+    BOOL sharedOK = [self _writeRules:snapshot
+                        toCandidates:[FLEXingRuleStore localRulesPathCandidates]
+                               error:&sharedError];
+    if (!sharedOK) {
+#ifdef FLEXING_MANAGER_APP
+        [_lock lock];
+        _localRules = [previousRules mutableCopy];
+        [_lock unlock];
+        [ioLock unlock];
+        if (error) *error = sharedError;
+        return failed;
+#else
+        NSLog(@"[FlexPatch] 共享目录不可写，扩展包方法规则已镜像到本进程沙盒");
+        [ioLock unlock];
+        return @{@"added": @(added), @"updated": @(updated), @"removed": @(removed), @"skipped": @(skipped), @"ok": @YES};
+#endif
+    }
+    [self _clearPendingEnabledIfGenerationMatches:enabledGeneration];
+    [ioLock unlock];
+    return @{@"added": @(added), @"updated": @(updated), @"removed": @(removed), @"skipped": @(skipped), @"ok": @YES};
+}
+
 - (BOOL)deleteSubscriptionRulesWithID:(NSString *)subscriptionID
                                 error:(NSError *__autoreleasing *)error {
     if (subscriptionID.length == 0) return NO;

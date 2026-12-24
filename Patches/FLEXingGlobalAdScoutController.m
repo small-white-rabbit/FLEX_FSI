@@ -61,6 +61,7 @@
 #import "FLEXingDataFlowAnalyzer.h"
 #import "FLEXingSmartReport.h"
 #import "FLEXingAdControlHeuristics.h"
+#import "FLEXingAdIntelligenceEngine.h"
 #import "FLEXingFeedStructureAnalyzer.h"
 #import "FLEXingLaunchLifecycleAnalyzer.h"
 #import "FLEXingRuleModel.h"
@@ -71,6 +72,7 @@
 #import "FLEXingViewEngine.h"
 #import "FLEXingLaunchAdTerminator.h"
 #import "Shared/FLEXingExternalAdLexicon.h"
+#import "Shared/FLEXingPackManager.h"
 #import "FLEXingAppConfig.h"
 #import "Shared/FLEXingConfig.h"
 #import <objc/runtime.h>
@@ -5650,6 +5652,8 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 @property (nonatomic) NSInteger countRejectedHost;
 /// 启动广告视图项按实例合并掉的数量（同类族子视图不再各占一行）。
 @property (nonatomic) NSInteger countMergedLaunchGroups;
+/// 扩展包推理为方法区净新增的控制点数量（用于分区标题说明）。
+@property (nonatomic) NSInteger packInferredControlCount;
 /// 本次收敛出的启动链路方法（≤3 条）的 "类名|selector" 键。
 /// 用途：a) 清扫阶段据此判定已有「方法级根除」，不再写多余的类级隐藏规则；
 ///       b) 默认勾选只勾这 3 个关键点；c) 潜在类分区按链路类名折叠。
@@ -6680,6 +6684,36 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     }
     suggestions = converged;
 
+    // ── 智能扩展包多证据推理：把本 App 精确线索（已运行时核验）+ 画像/方法指纹推理解出的
+    // 高确定性控制点并入方法控制点池。同方法若已在原池里，用推理建议替换（动作经真实编码校验，
+    // 且附带确定性分值与依据）。覆盖内嵌 Framework 与类名不含英文 Ad 词的业务宿主类。
+    self.packInferredControlCount = 0;
+    NSArray<FLEXingAdControlSuggestion *> *packInferred =
+        [FLEXingAdIntelligenceEngine inferGlobalControlPointsForBundle:suggestionBundleID limit:180];
+    if (packInferred.count > 0) {
+        NSMutableDictionary<NSString *, NSUInteger> *indexByKey = [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < suggestions.count; i++) {
+            FLEXingAdControlSuggestion *s = suggestions[i];
+            NSString *k = [NSString stringWithFormat:@"%d|%@|%@",
+                           s.isClassMethod ? 1 : 0, s.className, s.selector];
+            indexByKey[k] = @(i);
+        }
+        NSMutableArray<FLEXingAdControlSuggestion *> *merged = [suggestions mutableCopy];
+        for (FLEXingAdControlSuggestion *inf in packInferred) {
+            NSString *k = [NSString stringWithFormat:@"%d|%@|%@",
+                           inf.isClassMethod ? 1 : 0, inf.className, inf.selector];
+            NSNumber *existingIdx = indexByKey[k];
+            if (existingIdx) {
+                merged[existingIdx.unsignedIntegerValue] = inf;
+            } else {
+                indexByKey[k] = @(merged.count);
+                [merged addObject:inf];
+                self.packInferredControlCount++;
+            }
+        }
+        suggestions = merged;
+    }
+
     NSMutableDictionary<NSString *, FLEXingGlobalAdMethodGroup *> *groupByClass =
         [NSMutableDictionary dictionary];
     for (FLEXingAdControlSuggestion *suggestion in suggestions) {
@@ -6719,13 +6753,27 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     NSMutableSet<NSString *> *staticLaunchFamilies = [NSMutableSet set];
     NSMutableArray<FLEXingGlobalAdGroup *> *launchHostGroups = [NSMutableArray array];
     NSArray<NSString *> *staticClassNames = FLEXingScoutStaticClassNamesForBundle(self.bundleID ?: @"");
-    for (NSString *className in staticClassNames) {
+    NSArray<NSString *> *packAdClasses = FLEXingPackAdClassesForBundle(self.bundleID ?: @"");
+    NSSet *packAdClassSet = [NSSet setWithArray:packAdClasses];
+    NSSet *packLaunchClassSet = [NSSet setWithArray:FLEXingPackLaunchClassesForBundle(self.bundleID ?: @"")];
+    NSMutableArray<NSString *> *combinedClassNames = [staticClassNames mutableCopy] ?: [NSMutableArray array];
+    if (packAdClasses.count > 0) [combinedClassNames addObjectsFromArray:packAdClasses];
+    NSMutableSet<NSString *> *seenStaticCandidates = [NSMutableSet set];
+    for (NSString *className in combinedClassNames) {
+        if ([seenStaticCandidates containsObject:className]) continue;
+        [seenStaticCandidates addObject:className];
         if ([liveNames containsObject:className]) continue;
         // CocoaPods 的链接占位类，没有任何广告行为，只是名字里带了 Pod 名。
         if ([className hasPrefix:@"PodsDummy_"]) continue;
+        BOOL fromPackProfile = [packAdClassSet containsObject:className] ||
+                               [packLaunchClassSet containsObject:className];
+        // 画像里未在当前进程加载的类先不进静态候选（画像常来自多个 tweak dylib 并集），
+        // 避免产生一批「类不存在」的草稿；开屏预防层仍按名字自行探测。
+        if (fromPackProfile && NSClassFromString(className) == nil) continue;
         BOOL launchMeta = FLEXingScoutClassNameHasLaunchAdMetadata(className);
-        BOOL launchToken = FLEXingScoutClassLooksLaunchRelated(className) || launchMeta;
-        BOOL adClassToken = FLEXingScoutClassNameHasExplicitAdMarker(className);
+        BOOL launchToken = FLEXingScoutClassLooksLaunchRelated(className) || launchMeta ||
+                           (fromPackProfile && [packLaunchClassSet containsObject:className]);
+        BOOL adClassToken = FLEXingScoutClassNameHasExplicitAdMarker(className) || fromPackProfile;
         // 启动流程类（SNBLaunchModule / SNBStartupTool / LaunchRulesEngine…）不是广告，
         // 只凭 "Launch / Startup / Boot" 命名进清单会把「启动广告」撑成几十条。
         // 只有 Splash / 开屏广告词，或类名本身带广告标记，才允许作为静态候选。
@@ -6734,8 +6782,10 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
                            [staticLower containsString:@"openscreen"] ||
                            [staticLower containsString:@"flashscreen"] ||
                            [staticLower containsString:@"kaiping"];
-        if (!launchToken && !adClassToken) continue;
-        if (!adClassToken && !splashToken && !launchMeta) continue;
+        if (!fromPackProfile) {
+            if (!launchToken && !adClassToken) continue;
+            if (!adClassToken && !splashToken && !launchMeta) continue;
+        }
         if (launchToken) {
             NSString *family = [FLEXingAdControlHeuristics classNameFamilyKey:className];
             if (family.length > 0) {
@@ -6748,11 +6798,18 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         group.sdkName = [FLEXingAdSDKPresets sdkNameForClassName:className];
         group.isStatic = YES;
         group.isLaunchHost = launchMeta;
-        group.adType = launchMeta ? FLEXingAdTypeLaunch : FLEXingScoutClassAdType(className);
+        group.adType = ([packLaunchClassSet containsObject:className]) ? FLEXingAdTypeLaunch
+                    : (launchMeta ? FLEXingAdTypeLaunch : FLEXingScoutClassAdType(className));
         // 宿主来自运行时协议 / 成员指纹，比纯类名候选强得多：给推荐档，
         // 让它成为「只改 1 个元素」的那个关键点，而不是埋在潜在类里。
+        // 扩展包画像类仍放「潜在广告类」人工确认（不默认勾选、不进自动清扫），但理由写清来源。
+        NSDictionary *elementAssess = [FLEXingAdIntelligenceEngine assessKeyElementForClassName:className
+                                                                                      bundleID:self.bundleID ?: @""];
+        NSInteger confirmedMethods = [elementAssess[@"confirmedMethods"] integerValue];
         group.score = launchMeta ? 88
-                    : ((launchToken && adClassToken) ? 65 : (launchToken ? 62 : 60));
+                    : ((fromPackProfile && confirmedMethods >= 2) ? MIN(84, [elementAssess[@"score"] integerValue])
+                    : (fromPackProfile ? 68
+                    : ((launchToken && adClassToken) ? 65 : (launchToken ? 62 : 60))));
         group.tier = launchMeta ? FLEXingScoutTierRecommend
                    : (group.score >= 60 ? FLEXingScoutTierSuspect : FLEXingScoutTierObserve);
         group.action = launchMeta ? FLEXingScoutActionSkipControl
@@ -6764,8 +6821,17 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
             [reasons addObject:@"该容器同时承载 SDK 广告视图与非广告启动兜底图；只拦 SDK 子视图方法会残留启动图，宿主级隐藏才能一次性清掉"];
             [reasons addObject:@"类名不含 splash/launch，纯类名探测会漏掉；本条由运行时元数据识别"];
         }
-        if (launchToken) [reasons addObject:@"运行时类表命中开屏 / 启动类名线索"];
-        if (adClassToken) [reasons addObject:@"运行时类表命中广告容器 / 广告控件类名线索"];
+        if (fromPackProfile) {
+            [reasons addObject:@"命中智能扩展包广告类画像（来自逆向 tweak / 实测规则的类级情报，不受类名英文词表限制）"];
+            for (NSString *ev in elementAssess[@"evidence"] ?: @[]) {
+                if ([ev containsString:@"控制方法"]) [reasons addObject:[NSString stringWithFormat:@"交叉验证：%@", ev]];
+            }
+            if (confirmedMethods >= 1) {
+                [reasons addObject:@"提示：此类已识别出高置信关键方法，建议优先在上方「全局方法/数据控制点」中按方法根治"];
+            }
+        }
+        if (launchToken && !fromPackProfile) [reasons addObject:@"运行时类表命中开屏 / 启动类名线索"];
+        if (adClassToken && !fromPackProfile) [reasons addObject:@"运行时类表命中广告容器 / 广告控件类名线索"];
         if (group.sdkName.length > 0) [reasons addObject:[NSString stringWithFormat:@"SDK 类指纹：%@（仅弱旁证，不单独触发 Hook）", group.sdkName]];
         if (!launchMeta) [reasons addObject:@"当前页面没有该类实例，尚未取得尺寸 / 层级 / 子树 / 交互证据"];
         group.reasons = reasons;
@@ -6779,7 +6845,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
             continue;
         }
         [staticGroups addObject:group];
-        if (staticGroups.count >= 120) break;
+        if (staticGroups.count >= 220) break;
     }
     // 启动广告潜在类再收一层：多 SDK 聚合 App 会同时带 GDT / CSJ / 百度 / 聚合 SDK
     // 的十几个开屏类，按家族去重后仍有十几条。一个开屏真正只需要 1~3 个关键点，
@@ -7665,12 +7731,18 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
             // 启动链路（已收敛到 ≤3 个根点）无论角色一律默认勾选：
             // 这正是「只需改 3 个以内的关键元素即可控制启动广告」的落点。
             BOOL launchChain = NO;
+            BOOL packHighConfidence = NO;
             for (FLEXingAdControlSuggestion *suggestion in group.suggestions) {
+                if (suggestion.inferenceConfidence >= 90.0) packHighConfidence = YES;
                 NSString *key = [NSString stringWithFormat:@"%d|%@|%@",
                                  suggestion.isClassMethod ? 1 : 0,
                                  suggestion.className, suggestion.selector];
                 if ([self.launchMethodKeys containsObject:key]) { launchChain = YES; break; }
             }
+            if (packHighConfidence && !launchChain) {
+                // 扩展包高确定性方法（本 App 精确核验线索 / 参数类型铁证），无开屏宿主冲突时默认勾选。
+                select = YES;
+            } else
             // 已识别出开屏宿主时，不再默认勾选 SDK 子视图的方法链路：
             // 实测只拦 CSJNativeExpressAdView -nativeAd 会残留启动图，宿主整页
             // 隐藏才是那个真正「1 个就够」的关键点。非启动类方法建议保持原规则。
@@ -8006,9 +8078,15 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         return self.evidenceRows.count > 0 ? @"三类候选：视图 / 数据 / 配置（只读，各自置信度，不参与清扫）" : nil;
     }
     if ([self _isMethodSection:section]) {
-        return [NSString stringWithFormat:
+        NSString *base = [NSString stringWithFormat:
             @"全局方法 / 数据控制点（含启动·信息流关键点，权限更高）· %lu 类 · 扫描 %ld 个广告类",
             (unsigned long)self.methodGroups.count, (long)self.scannedClassCount];
+        if (self.packInferredControlCount > 0 ||
+            [FLEXingAdIntelligenceEngine isActiveForBundle:self.bundleID ?: @""]) {
+            base = [base stringByAppendingString:[NSString stringWithFormat:
+                @"\n🧠 扩展包智能推理已参与：标〔xx%〕的方法带推理置信度与依据，≥90% 默认勾选"]];
+        }
+        return base;
     }
     if ([self _isStaticSection:section]) {
         NSInteger added = 0, disabled = 0;
@@ -8073,11 +8151,28 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         cell.editingAccessoryType = cell.accessoryType;
         NSMutableArray<NSString *> *selectors = [NSMutableArray array];
         NSMutableArray<NSString *> *explanations = [NSMutableArray array];
+        NSInteger maxInferenceConf = 0;
         for (FLEXingAdControlSuggestion *suggestion in group.suggestions) {
-            [selectors addObject:[NSString stringWithFormat:@"%@%@",
-                                  suggestion.isClassMethod ? @"+" : @"-", suggestion.selector]];
+            if (suggestion.inferenceConfidence > maxInferenceConf) {
+                maxInferenceConf = (NSInteger)lrint(suggestion.inferenceConfidence);
+            }
+            if (suggestion.inferenceConfidence > 0) {
+                [selectors addObject:[NSString stringWithFormat:@"%@%@〔%d%%〕",
+                                      suggestion.isClassMethod ? @"+" : @"-", suggestion.selector,
+                                      (int)lrint(suggestion.inferenceConfidence)]];
+            } else {
+                [selectors addObject:[NSString stringWithFormat:@"%@%@",
+                                      suggestion.isClassMethod ? @"+" : @"-", suggestion.selector]];
+            }
         }
-        for (FLEXingAdControlSuggestion *suggestion in group.suggestions) {
+        // 推理建议排在解释前列，优先展示确定性最高的两条依据
+        NSArray<FLEXingAdControlSuggestion *> *orderedForWhy = [group.suggestions sortedArrayUsingComparator:^NSComparisonResult(FLEXingAdControlSuggestion *a, FLEXingAdControlSuggestion *b) {
+            if (a.inferenceConfidence != b.inferenceConfidence) {
+                return a.inferenceConfidence > b.inferenceConfidence ? NSOrderedAscending : NSOrderedDescending;
+            }
+            return NSOrderedSame;
+        }];
+        for (FLEXingAdControlSuggestion *suggestion in orderedForWhy) {
             if (explanations.count >= 2) break;
             NSString *why = suggestion.explanation.length > 0 ? suggestion.explanation : @"";
             NSString *method = [NSString stringWithFormat:@"%@%@",
@@ -8100,7 +8195,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
                    ? [NSString stringWithFormat:@"（停用 %ld）", (long)group.disabledAddedCount]
                    : @""]
             : @"";
-        NSString *header = [NSString stringWithFormat:@"%@%@ · 权威 %ld · %@ · %@",
+        NSString *header = [NSString stringWithFormat:@"%@%@%@ · 权威 %ld · %@ · %@",
+                            maxInferenceConf > 0 ? [NSString stringWithFormat:@"🧠 推理最高 %ld%% · ", (long)maxInferenceConf] : @"",
                             added,
                             [FLEXingAdControlHeuristics roleDisplayName:group.role],
                             (long)group.authority, scope,

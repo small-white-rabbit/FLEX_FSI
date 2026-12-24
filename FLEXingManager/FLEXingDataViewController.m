@@ -12,6 +12,7 @@
 #import "FLEXingNetworkRuleListViewController.h"
 #import "FLEXingNetworkMatchTestViewController.h"
 #import "FLEXingSubscriptionViewController.h"
+#import "FLEXingPackViewController.h"
 #import "../Patches/FLEXingRuleModel.h"
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Shared/FLEXingNoticePanel.h"
@@ -20,6 +21,7 @@
 #import "../Shared/FLEXingNavigationController.h"
 #import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Shared/FLEXingNetworkRuleModel.h"
+#import "../Shared/FLEXingPackManager.h"
 
 /// 把 App 名转成可安全用于文件名的片段：去掉路径分隔符与非法字符，保留中文。
 /// 全部导出不使用它，文件名保持 FLEXingRules-日期.json 不变。
@@ -53,6 +55,7 @@ typedef NS_ENUM(NSInteger, FLEXingExternalImportKind) {
     FLEXingExternalImportKindUnknown = 0,
     FLEXingExternalImportKindMethodRules = 1,   // 方法规则 JSON / Flex3 patches.plist
     FLEXingExternalImportKindNetworkRules = 2,  // 网络规则 / 订阅导出 JSON / 文本规则
+    FLEXingExternalImportKindSmartPack = 3,     // 智能扩展包 .fxpack / FLEXing.Pack/v1 JSON
 };
 
 /// 判断一份已解压数据是方法规则还是网络规则 / 订阅：
@@ -70,6 +73,11 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
             candidates = json;
         } else if ([json isKindOfClass:NSDictionary.class]) {
             NSDictionary *dict = json;
+            // 智能扩展包同时含 methodRules / networkRules / knowledge 字段，必须先于普通规则分流识别，
+            // 否则含 networkRules 的包会被误当成普通网络规则包导进本地规则表。
+            if ([dict[@"format"] isEqualToString:FLEXingPackFormatIdentifier]) {
+                return FLEXingExternalImportKindSmartPack;
+            }
             candidates = [dict[@"rules"] isKindOfClass:NSArray.class] ? dict[@"rules"] : @[dict];
         }
         for (id item in candidates ?: @[]) {
@@ -186,10 +194,17 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     [self.navigationController pushViewController:subscriptions animated:YES];
 }
 
+- (void)openSmartPacks {
+    FLEXingPackViewController *packs = [[FLEXingPackViewController alloc] init];
+    [self.navigationController pushViewController:packs animated:YES];
+}
+
 - (void)handleRoute:(NSString *)route {
     NSString *normalized = [route isKindOfClass:NSString.class] ? route.lowercaseString : @"";
     if ([normalized isEqualToString:@"subscriptions"]) {
         [self openSubscriptions];
+    } else if ([normalized isEqualToString:@"packs"]) {
+        [self openSmartPacks];
     } else if ([normalized isEqualToString:@"test"]) {
         [self applyDisplayMode:1];
         [self openNetworkMatchTest];
@@ -341,6 +356,11 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     if (json) {
         if ([json isKindOfClass:NSDictionary.class]) {
             NSDictionary *dict = json;
+            if ([dict[@"format"] isEqualToString:FLEXingPackFormatIdentifier]) {
+                [FLEXingPackViewController presentImportPreviewForData:[trimmed dataUsingEncoding:NSUTF8StringEncoding]
+                                                            sourceName:sourceName host:self onInstalled:nil];
+                return;
+            }
             BOOL isSingleSubscription = dict[@"url"] != nil && dict[@"pattern"] == nil &&
                 dict[@"type"] == nil && dict[@"subscriptions"] == nil;
             if (isSingleSubscription) {
@@ -477,6 +497,17 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
                        [NSString stringWithFormat:@"name=%@ kind=%ld fallbackNetwork=%@",
                         sourceName ?: @"", (long)kind, fallbackToNetwork ? @"YES" : @"NO"]);
 
+    if (kind == FLEXingExternalImportKindSmartPack) {
+        // .fxpack（gzip）与明文扩展包 JSON 都统一交给扩展包三选一安装确认框，绝不落入普通规则导入。
+        [FLEXingPackViewController presentImportPreviewForData:rawData
+                                                    sourceName:sourceName
+                                                          host:self
+                                                    onInstalled:^(NSString *packID) {
+                                                        [self reloadData];
+                                                    }];
+        return;
+    }
+
     BOOL network = (kind == FLEXingExternalImportKindNetworkRules) ||
                    (kind == FLEXingExternalImportKindUnknown && fallbackToNetwork);
     if (kind == FLEXingExternalImportKindUnknown && !fallbackToNetwork) {
@@ -507,6 +538,12 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
 
     NSError *error = nil;
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+    if ([json isKindOfClass:NSDictionary.class] &&
+        [(NSDictionary *)json[@"format"] isKindOfClass:NSString.class] &&
+        [json[@"format"] isEqualToString:FLEXingPackFormatIdentifier]) {
+        [FLEXingPackViewController presentImportPreviewForData:data sourceName:sourceName host:self onInstalled:nil];
+        return;
+    }
     if (!json) {
         // 不是 JSON 时尝试按 Flex3 patches.plist 解析（同一个导入入口）。
         NSUInteger flex3Skipped = 0;
@@ -739,7 +776,7 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 1;
+    if (section == 0) return 2;
     return self.displayMode == 1 ? 6 : 4;
 }
 
@@ -758,6 +795,13 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     cell.detailTextLabel.text = nil;
 
     if (indexPath.section == 0) {
+        if (indexPath.row == 1) {
+            NSUInteger packCount = [[[FLEXingPackManager sharedManager] installedPackSummaries] count];
+            cell.textLabel.text = @"智能扩展包";
+            cell.detailTextLabel.text = [NSString stringWithFormat:
+                @"已安装 %lu 个 · 广告/开屏类画像、SDK 指纹、越狱检测兼容模板（.fxpack）", (unsigned long)packCount];
+            return cell;
+        }
         NSUInteger subCount = [[[FLEXingNetworkRuleStore sharedStore] subscriptions] count];
         cell.textLabel.text = @"订阅管理";
         cell.detailTextLabel.text = [NSString stringWithFormat:
@@ -812,7 +856,8 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
     if (indexPath.section == 0) {
-        [self openSubscriptions];
+        if (indexPath.row == 1) [self openSmartPacks];
+        else [self openSubscriptions];
         return;
     }
 

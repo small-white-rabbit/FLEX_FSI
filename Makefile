@@ -91,6 +91,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Shared/FLEXingShareCenter.m \
 	Shared/FLEXingAdMemory.m \
 	Shared/FLEXingExternalAdLexicon.m \
+	Shared/FLEXingPackManager.m \
 	Shared/FLEXingRuleDisplayCell.m \
 	Patches/FLEXingRuleModel.m \
 	Patches/FLEXingTypeEncoding.m \
@@ -125,6 +126,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Patches/FLEXingGlobalClassPickerController.m \
 	Patches/FLEXingGlobalAdScoutController.m \
 	Patches/FLEXingAdControlHeuristics.m \
+	Patches/FLEXingAdIntelligenceEngine.m \
 	Patches/FLEXingLaunchLifecycleAnalyzer.m \
 	Patches/FLEXingFeedStructureAnalyzer.m \
 	Patches/FLEXingAdCandidate.m \
@@ -149,7 +151,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 $(TWEAK_NAME)_FRAMEWORKS = UIKit Foundation CoreFoundation WebKit
 $(TWEAK_NAME)_CFLAGS += -fobjc-arc -w -IShared -IPatches
 # Link against libsubstrate (provided by ellekit on roothide) for MSHookMessageEx
-$(TWEAK_NAME)_LDFLAGS += -lsubstrate
+$(TWEAK_NAME)_LDFLAGS += -lsubstrate -lz
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
@@ -177,6 +179,7 @@ FLEXingManager_FILES = \
 	FLEXingManager/FLEXingNetworkSubscriptionManager.m \
 	FLEXingManager/FLEXingNetworkPermission.m \
 	FLEXingManager/FLEXingSubscriptionViewController.m \
+	FLEXingManager/FLEXingPackViewController.m \
 	FLEXingManager/FLEXingNetworkRuleListViewController.m \
 	FLEXingManager/FLEXingNetworkRuleEditorViewController.m \
 	FLEXingManager/FLEXingAppNetworkRulesViewController.m \
@@ -192,6 +195,7 @@ FLEXingManager_FILES = \
 	Shared/FLEXingShareCenter.m \
 	Shared/FLEXingAdMemory.m \
 	Shared/FLEXingExternalAdLexicon.m \
+	Shared/FLEXingPackManager.m \
 	Shared/FLEXingRuleDisplayCell.m \
 	Patches/FLEXingRuleModel.m \
 	Patches/FLEXingTypeEncoding.m \
@@ -236,10 +240,23 @@ before-stage::
 # （FLEXingPrefs.bundle 与 /Library/PreferenceLoader/Preferences/FLEXingPrefs.plist）。
 
 
+# 内置智能扩展包：不依赖 RESOURCE_DIRS 的扁平化细节，显式落到
+# FLEXingManager.app/SmartPacks/（PackManager.builtInPacks 首个查找目录），缺失即报错。
 before-package::
-	@if [ -f "$(THEOS_STAGING_DIR)/DEBIAN/postinst" ]; then \
+	@smartdir="$(THEOS_STAGING_DIR)/Applications/FLEXingManager.app/SmartPacks"; \
+	mkdir -p "$$smartdir"; \
+	rm -f "$$smartdir"/*.fxpack; \
+	cp -f FLEXingManager/Resources/SmartPacks/*.fxpack "$$smartdir/"; \
+	count=$$(ls -1 "$$smartdir"/*.fxpack 2>/dev/null | wc -l | tr -d ' '); \
+	if [ "$$count" != "1" ]; then \
+		echo "ERROR: expected exactly 1 built-in .fxpack in $$smartdir, got $$count"; \
+		exit 1; \
+	fi; \
+	echo "OK: built-in SmartPacks staged ($$count pack)"; \
+	if [ -f "$(THEOS_STAGING_DIR)/DEBIAN/postinst" ]; then \
+		python3 -c "import sys,gzip,json,pathlib; p=json.loads(gzip.decompress(pathlib.Path('FLEXingManager/Resources/SmartPacks/flexing-smart-pack-cn.fxpack').read_bytes()))['version']; f=pathlib.Path(sys.argv[1]); s=f.read_text(); s=s.replace('__BUILTIN_PACK_VERSION__', p); f.write_text(s)" "$(THEOS_STAGING_DIR)/DEBIAN/postinst"; \
 		chmod 0755 "$(THEOS_STAGING_DIR)/DEBIAN/postinst"; \
-		echo "OK: DEBIAN/postinst chmod 0755"; \
+		echo "OK: DEBIAN/postinst chmod 0755 (builtin pack version injected)"; \
 	fi
 
 # 防回归：独立 App 二进制绝不能硬链 libroothide（install_name 指向沙盒内不存在的

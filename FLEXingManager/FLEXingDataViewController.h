@@ -10,7 +10,7 @@
 
 @interface FLEXingDataViewController : UITableViewController
 
-/// flexing:// 路由：network / subscriptions / test，在本页导航栈内推入对应功能页。
+/// flexing:// 路由：network / subscriptions / packs / test，在本页导航栈内推入对应功能页。
 /// 功能入口统一收口在「导入导出」页，复用既有页面，不另造新页面。
 - (void)handleRoute:(nullable NSString *)route;
 

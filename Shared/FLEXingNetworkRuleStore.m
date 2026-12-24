@@ -1791,6 +1791,135 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     return @{@"added": @(added), @"updated": @(updated), @"skipped": @(skipped)};
 }
 
+- (NSDictionary *)applyPackRules:(NSArray<FLEXingNetworkRule *> *)rules
+                     ownedUUIDs:(NSArray<NSString *> *)ownedUUIDs
+                    removedUUIDs:(NSArray<NSString *> *)removedUUIDs
+            preferIncomingEnabled:(BOOL)preferIncomingEnabled
+                           error:(NSError **)outError {
+    [self.lock lock];
+    [self reloadFromDisk];
+    NSDictionary *snapshot = [self _fullStateSnapshotLocked];
+
+    NSMutableSet<NSString *> *ownedSet = [NSMutableSet setWithArray:ownedUUIDs ?: @[]];
+    NSMutableSet<NSString *> *removedSet = [NSMutableSet setWithArray:removedUUIDs ?: @[]];
+    [removedSet intersectSet:ownedSet]; // 只允许删账本确认属于本包的 UUID。
+
+    NSMutableArray<FLEXingNetworkRule *> *remaining = [NSMutableArray arrayWithCapacity:self.localStorage.count];
+    NSMutableArray<NSString *> *removedKeys = [NSMutableArray array];
+    NSUInteger removedCount = 0;
+    for (FLEXingNetworkRule *rule in self.localStorage) {
+        if (rule.ruleUUID.length > 0 && [removedSet containsObject:rule.ruleUUID]) {
+            [removedKeys addObject:[rule dedupeKey]];
+            removedCount++;
+        } else {
+            [remaining addObject:rule];
+        }
+    }
+    self.localStorage = remaining;
+
+    NSMutableDictionary<NSString *, FLEXingNetworkRule *> *byKey = [NSMutableDictionary dictionary];
+    for (FLEXingNetworkRule *rule in self.localStorage) {
+        if (!byKey[[rule dedupeKey]]) byKey[[rule dedupeKey]] = rule;
+    }
+
+    NSUInteger added = 0, updated = 0, skipped = 0;
+    for (FLEXingNetworkRule *incoming in rules ?: @[]) {
+        if (![incoming isKindOfClass:FLEXingNetworkRule.class] || [incoming validationError] != nil) {
+            skipped++;
+            continue;
+        }
+        NSString *key = [incoming dedupeKey];
+        FLEXingNetworkRule *existing = byKey[key];
+        if (existing) {
+            if (![ownedSet containsObject:existing.ruleUUID] || [removedSet containsObject:existing.ruleUUID]) {
+                // 撞上用户自己的本地规则（或本次已明确移除的键）：跳过，绝不覆盖。
+                skipped++;
+                continue;
+            }
+            existing.type = incoming.type;
+            existing.action = incoming.action;
+            existing.pattern = incoming.pattern;
+            existing.hostsIP = incoming.hostsIP;
+            existing.priority = incoming.priority;
+            existing.appScope = incoming.appScope ?: @"";
+            if (incoming.note.length > 0) existing.note = incoming.note;
+            if (preferIncomingEnabled) existing.enabled = incoming.enabled;
+            existing.source = @"local";
+            existing.subscriptionID = nil;
+            existing.subscriptionName = nil;
+            existing.updatedAt = [[NSDate date] timeIntervalSince1970];
+            updated++;
+        } else {
+            FLEXingNetworkRule *copy = [incoming copy];
+            copy.ruleUUID = [NSUUID UUID].UUIDString;
+            copy.source = @"local";
+            copy.subscriptionID = nil;
+            copy.subscriptionName = nil;
+            copy.updatedAt = [[NSDate date] timeIntervalSince1970];
+            [self.localStorage addObject:copy];
+            byKey[key] = copy;
+            [ownedSet addObject:copy.ruleUUID];
+            added++;
+        }
+    }
+
+    // 清理本次移除规则残留的「仅此 App」覆盖（前提是没有其它同键规则仍在用该键）。
+    for (NSString *key in [NSSet setWithArray:removedKeys]) {
+        BOOL stillUsed = NO;
+        for (FLEXingNetworkRule *rule in self.localStorage) {
+            if ([[rule dedupeKey] isEqualToString:key]) { stillUsed = YES; break; }
+        }
+        if (!stillUsed) [self _removeOverrideLockedForKey:key];
+    }
+
+    NSMutableSet<NSString *> *liveOwned = [NSMutableSet set];
+    for (FLEXingNetworkRule *rule in self.localStorage) {
+        if (rule.ruleUUID.length > 0 && [ownedSet containsObject:rule.ruleUUID]) {
+            [liveOwned addObject:rule.ruleUUID];
+        }
+    }
+    NSArray<NSString *> *activeUUIDs = [liveOwned allObjects];
+
+    BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok) [self _restoreFullStateLocked:snapshot];
+    [self.lock unlock];
+
+    return @{
+        @"ok": @(ok),
+        @"added": @(added),
+        @"updated": @(updated),
+        @"skipped": @(skipped),
+        @"removed": @(removedCount),
+        @"activeUUIDs": activeUUIDs ?: @[],
+    };
+}
+
+- (BOOL)applyPackEnabledByBundle:(NSDictionary<NSString *, NSNumber *> *)enabledByBundle
+                   globalEnabled:(BOOL)globalEnabled
+                     ownedUUIDs:(NSArray<NSString *> *)ownedUUIDs
+                          error:(NSError **)outError {
+    if (ownedUUIDs.count == 0) return YES;
+    [self.lock lock];
+    [self reloadFromDisk];
+    NSDictionary *snapshot = [self _fullStateSnapshotLocked];
+    NSSet<NSString *> *ownedSet = [NSSet setWithArray:ownedUUIDs];
+    for (FLEXingNetworkRule *rule in self.localStorage) {
+        if (rule.ruleUUID.length == 0 || ![ownedSet containsObject:rule.ruleUUID]) continue;
+        NSString *scope = FLEXingNetStoreNormalizedScope(rule.appScope);
+        NSNumber *overrideValue = scope.length > 0 ? enabledByBundle[scope] : nil;
+        BOOL desired = overrideValue ? overrideValue.boolValue : globalEnabled;
+        if (rule.enabled != desired) {
+            rule.enabled = desired;
+            rule.updatedAt = [[NSDate date] timeIntervalSince1970];
+            [self _removeOverrideLockedForKey:[rule dedupeKey]];
+        }
+    }
+    BOOL ok = [self _persistLocked:YES error:outError];
+    if (!ok) [self _restoreFullStateLocked:snapshot];
+    [self.lock unlock];
+    return ok;
+}
+
 #pragma mark 订阅 CRUD
 
 - (BOOL)saveSubscription:(FLEXingNetworkSubscription *)subscription error:(NSError **)outError {

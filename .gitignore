@@ -17,3 +17,5 @@ __pycache__/
 .vscode/
 # 资料迁移：第三方 App 解包产物（dylib/plist）与崩溃附件不入库
 资料/_reverse/extracted/
+# 本地逆向分析产物（第三方 App 解包 dylib / 反汇编 / 日志 / 内存转储）不入库
+_re_abc/

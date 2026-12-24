@@ -42,6 +42,12 @@ typedef NS_ENUM(NSInteger, FLEXingAdControlRole) {
 @property (nonatomic) NSInteger argumentIndex;      // SetArgument 专用
 @property (nonatomic, copy) NSString *explanation;  // 为什么有效、影响范围
 @property (nonatomic, copy) NSString *riskText;     // 风险提示
+/// 扩展包智能推理置信度（0~100；0 表示来自传统硬编码启发式，非扩展包推理产出）。
+@property (nonatomic) CGFloat inferenceConfidence;
+/// 推理依据摘要（如「本 App 实测线索」「参数类型=广告模型」），用于列表展示确定性来源。
+@property (nonatomic, copy, nullable) NSString *packEvidence;
+/// 推断的广告类型（对应 FLEXingAdType 枚举值，0 = 未分类）。
+@property (nonatomic) NSInteger inferredAdType;
 @end
 
 @interface FLEXingAdControlHeuristics : NSObject

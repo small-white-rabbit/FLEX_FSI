@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingElementPriors.h"
+#import "../Shared/FLEXingPackManager.h"
 
 @interface FLEXingElementPriors ()
 + (BOOL)_matchesProtectedClassOfView:(UIView *)view;
@@ -340,6 +341,12 @@ static NSString *FLEXingLevelName(NSInteger level) {
     if ([lower hasPrefix:@"flexing"] || [lower hasPrefix:@"flexpatch"] ||
         [lower hasPrefix:@"flex"] || [lower hasPrefix:@"fhs"]) {
         return NO;
+    }
+
+    // 用户已安装并为本 App 启用的扩展包精确广告类画像：不依赖英文 CamelCase 词表，
+    // 混淆 / 拼音 / 缩写类名（逆向 deb 画像）也能识别。O(1) 集合查询，缓存由包通知失效。
+    if (FLEXingPackIsKnownAdClass(NSBundle.mainBundle.bundleIdentifier, className)) {
+        return YES;
     }
 
     // 1) 分词后整词匹配：ad / ads / banner / gdt ...

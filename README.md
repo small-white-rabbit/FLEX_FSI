@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.25-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.8.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -166,11 +166,32 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 
 ---
 
+## 智能扩展包（.fxpack）
+
+「智能扩展包」的核心定位是 **ADS 全局广告探索与智能识别中心的“识别与推理情报包”**——资料只用来离线提炼 selector 先验、方法模式与类画像，运行时通过多证据推理提升「快速、准确找到广告关键元素与关键方法」的确定性，**而不是往里塞几千条预置 Hook 规则**。凡最终落盘的规则都是标准 L1/L2 规则（`schemaVersion = 1`），仍由现有规则引擎执行，且必须由用户在 ADS 勾选确认或在智能识别中心点击采纳后才写入。
+
+- **入口**：管理 App「导入导出」顶部「智能扩展包」（与订阅管理并列），支持路由 `flexing://packs`。在普通规则导入里误选了 `.fxpack` 或 `FLEXing.Pack/v1` JSON 也会自动转入扩展包安装预览，不会污染本地规则。
+- **广告识别与推理增强（核心）**：
+  - **ADS 全局广告探索**：推理引擎（`FLEXingAdIntelligenceEngine`）按「本 App 精确线索核验 + 泛化模式/参数类型信号/selector 先验融合」输出带置信度（`inferenceConfidence`）与依据的方法控制点建议，候选显示 `🧠 推理最高 xx%` / `〔xx%〕`；画像与类类型图补充关键元素候选（只列当前进程已加载类、进入潜在档供确认）。只有 `inferenceConfidence >= 90%` 的非启动链高置信项才默认勾选，**绝不自动安装**。
+  - **智能识别中心**：选中任意元素后，从宿主 VC/Cell、响应链、子树、dataSource 与关联 model 对象图中推理控制显示的关键方法，**不受类名必须含英文 `Ad` 的限制**；关键元素在元素地图上标注 `🧠 扩展包关键元素识别`，批量选择时自动预选 `>= 88%` 置信度的前 6 条未添加候选供一键采纳。
+  - **安全门禁**：硬黑名单拦截生命周期、布局/约束、VIP/支付（含 `paid/paywall`）、静音（`mute`）与直接关闭广告类 selector；参数类型与返回类型经完整 typeEncoding 解析与签名预检；泛化推理不对倒计时 `tick/countdown` void 方法做 Skip 防止冻住倒计时；全程纯 C 安全反射（不向宿主自定义类发 `isSubclassOfClass:`、不在全类表调 `class_getInstanceMethod:`）。
+- **启停与安全边界**：
+  - 只要包带 `intelligence` 推理模型，安装即推荐开启。内置整合包**随 deb 打包进 `FLEXingManager.app/SmartPacks/`，无需单独导入**：`postinst` 在装包时预写共享目录与初始索引（全新安装即开启），管理 App 每次启动也会后台自动安装/对齐版本（保留用户手动关闭的状态）；「一键安装内置智能增强包」仅作手动重装兜底。开启推理只增强推荐、不自动 Hook 任何广告方法；**不含推理模型的纯规则包安装后默认关闭**，按需启用或按 App 覆盖。
+  - 包格式 `FLEXing.Pack/v1`（标准 gzip，兼容明文 JSON，解压上限 64MB）；支持包总开关（切换即清空按 App 覆盖 `bundleOverrides`）与按 App 单独覆盖；对某 App 生效还需该 App 已授权注入且非安全模式。
+  - **不包含 VIP/会员/付费破解、不内嵌 dylib、不执行脚本**。包内预置规则归属 `subscriptionID = pack:<id>`（不进网络订阅表、不联网更新），手动删过的规则升级不复活，卸载只删本包归属规则。
+- **全盘只产出 1 个扩展包文件**：`flexing-smart-pack-cn.fxpack`（约 38KB gzip）同时放在 `Packs/` 与 App 内置 `SmartPacks/`（同一份文件，不再生成 `measured-ad-rules-cn` / `flex3-ad-patches-cn` 等额外规则包 `.fxpack`）。它把广告识别推理（621 个先验、19 个模式、1,476 条经 v2.1 三重噪音过滤后的线索、475 个广告类/237 个开屏类画像，**0 条广告拦截规则、0 网络规则**）与越狱兼容合并到一个包里——包内 26 条预置规则与专属 C 路径只对农行 `com.bankabc.iphonerelease` 生效，通用越狱模板与通用 C 路径只有手动绑定 App 后才生效；安装成功后还会自动卸载旧版曾拆开的 3 个内置包 ID。
+- **离线量化验证**：用与 ObjC 逐一对齐的 Python 镜像做留一 App（LOO）交叉验证：未见 App 泛化 clean GT 方法召回 **83.0%**（44/53）、关键类覆盖 **87.5%**（28/32），开启本 App 线索后召回 **100%**（88/88），负样本套件 **0 误报**，全部线索 100% 可被引擎安全采纳。
+
+格式规范、存储隔离细节、运行原理与离线构建命令见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)；重建与测试脚本为 `tools/build_smartpacks.py` 和 `tools/test_smartpacks.py`。
+
+---
+
 ## 目录
 
 - [English](#english)
 - [中文简介](#中文简介)
 - [外部情报库：默认空库，用户主动导入](#外部情报库默认空库用户主动导入)
+- [智能扩展包（.fxpack）](#智能扩展包fxpack)
 - [功能特性](#功能特性)
 - [注入侧入口地图](#注入侧入口地图)
 - [规则引擎](#规则引擎)
@@ -308,7 +329,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 - **首页**：运行状态（已授权 App、已启用方法规则、已启用网络规则）、已添加应用列表（真实图标、名称、总开关），右上角「+」进入应用选择/搜索。
 - **应用设置**：FLEX 状态、自动打开 FLEX、Hook 引擎策略、FLEX UI 加载时机、单 App 备用跳过开关（开启即自动学习位置，关闭即清除）、单 App 列表占位自愈开关、该应用全部规则、备注；右上角「+」直接启动目标 App。这两个开关没有全局总开关。
 - **测试台**：顶部 App 图标滚轮只列出有规则的 App，首次进入停在最后一条规则所属的 App；**正中间的图标才是选中项**，App 多时首尾相接循环滚动，少时整组居中对称平铺；再点一次已选中的图标直接启动该 App。此后按**规则内容指纹**实时感知「哪个 App 的规则刚变过」并自动切过去（无论变动来自本页、应用设置页、导入还是目标 App 内新建），概况行会说明「已自动切到本 App」几秒；搜索中 / 多选编辑中不抢焦点。滚轮下方有可收起的 FLEX 快速开关（与首页的 FLEX 状态共用配置）。下方的规则列表只显示该 App 的规则，默认展开；导航栏搜索框常驻且只在当前选中 App 的规则内检索，切换 App 会清空关键词——**当前 App 0 命中但其它 App 有命中时**，空态会直接列出那些 App，点一行就切过去且保留当前关键词。每个 App 分组头右侧的「…」菜单可**收纳该组 / 倒序显示规则 / 删除该 App 未置顶规则（保留置顶规则）**：倒序时非置顶规则按添加倒序排列（最新加的排最前，置顶仍固定最上），带勾选态且自动记忆，下次进入沿用。左滑规则可**创建副本或删除**，置顶也在左滑菜单里（置顶行浅橙底），长按复制规则 JSON。多选沿用 iOS 原生交互（两指拖动 / 编辑态沿勾选框滑选）。
-- **导入导出**：页面顶部是独立的「订阅管理」入口，下方用「方法规则 / 网络规则」分段控件分页：方法规则分页可从剪贴板 / 文件（支持 `.json.gz`，自动解压）/ Flex3 补丁 plist / 目标 App 沙盒 / **分享收件箱**导入，导出为文件或复制 JSON 到剪贴板；网络规则分页含网络规则管理、匹配测试与网络规则 / 订阅的剪贴板 / 文件导入导出。导出统一为紧凑 JSON（省略与缺省值相同的字段、不缩进，读回值不变，约为完整字段 + 缩进的一半），导出范围选择页可开启 gzip 压缩输出 `.json.gz`（体积约 1/10，导入时按文件头自动解压）；导出后可走系统分享面板或「存储到文件」，见 [分享](#分享share-extension-与三通道导出)。
+- **导入导出**：页面顶部是「订阅管理」与「智能扩展包」入口（扩展包支持总开关、按 App 覆盖、越狱模板绑定、导出与卸载，详见 [智能扩展包](#智能扩展包fxpack)），下方用「方法规则 / 网络规则」分段控件分页：方法规则分页可从剪贴板 / 文件（支持 `.json.gz`，自动解压）/ Flex3 补丁 plist / 目标 App 沙盒 / **分享收件箱**导入，导出为文件或复制 JSON 到剪贴板；网络规则分页含网络规则管理、匹配测试与网络规则 / 订阅的剪贴板 / 文件导入导出。导出统一为紧凑 JSON（省略与缺省值相同的字段、不缩进，读回值不变，约为完整字段 + 缩进的一半），导出范围选择页可开启 gzip 压缩输出 `.json.gz`（体积约 1/10，导入时按文件头自动解压）；导出后可走系统分享面板或「存储到文件」，见 [分享](#分享share-extension-与三通道导出)。
 - **设置**：默认规则（Hook 引擎、FLEX UI 加载时机）、应用列表、数据与诊断（本地规则 / 偏好文件路径、**规则检查（含自动清理）**、**注入诊断（每次冷启动的启动结果与规则条数）**）、关于（版本、使用说明）。启动广告备用跳过 / 列表占位自愈不再有全局总开关，只在单 App 设置里开关；广告类族记忆不再有单独分区与入口（公共资料库自动积累）。
 
 ---
@@ -684,6 +705,14 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.8.0：新增智能扩展包（`.fxpack`）与广告识别推理引擎**
+
+- 管理端「导入导出」新增「智能扩展包」入口（`flexing://packs`）：支持包总开关、按 App 覆盖、越狱模板绑定、导出与卸载；包格式 `FLEXing.Pack/v1`（gzip / 明文 JSON，解压上限 64MB），误选 `.fxpack` 会自动转入扩展包安装预览，不污染本地规则。
+- 内置整合包 `flexing-smart-pack-cn.fxpack` 随 deb 打包进 `FLEXingManager.app/SmartPacks/`，`postinst` 预写共享目录与初始索引，App 启动自动对齐版本；含 621 个 selector 先验、19 个模式、1,476 条线索与 475 个广告类 / 237 个开屏类画像，**0 条广告拦截规则、0 网络规则**，仅对农行 `com.bankabc.iphonerelease` 的 26 条预置规则与通用手动绑定模板生效；不含 VIP/付费破解、不内嵌 dylib、不执行脚本。
+- 推理引擎 `FLEXingAdIntelligenceEngine`：ADS 全局广告探索输出带置信度的方法控制点建议（仅 `>= 90%` 非启动链高置信项默认勾选，绝不自动安装）；智能识别中心从宿主 VC/Cell、响应链、子树与 dataSource/model 对象图推理关键方法，不受类名含 `Ad` 限制，并带生命周期 / 布局 / 支付 / 静音 / 关闭广告等安全黑名单与签名预检。
+- 离线量化验证：留一 App 泛化 clean GT 方法召回 83.0%（44/53）、关键类覆盖 87.5%（28/32），开启本 App 线索后召回 100%（88/88），负样本 0 误报。格式与构建命令见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)。
+- 版本 3.8.0（control / Info.plist / README 徽章+章节）。
 
 **3.7.25：移除「分享到 FLEXing / 用管理端打开」入口，统一改用「导入导出 → 从文件导入」**
 

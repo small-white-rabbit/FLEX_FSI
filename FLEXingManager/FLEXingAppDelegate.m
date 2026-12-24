@@ -17,6 +17,7 @@
 #import "../Shared/FLEXingAppConfig.h"
 #import "../Shared/FLEXingAdMemory.h"
 #import "../Shared/FLEXingNetworkRuleStore.h"
+#import "../Shared/FLEXingPackManager.h"
 
 // 注入侧把规则写进目标 App 自己的沙盒后只会发 Darwin 通知；本 App 收到就立即导入，
 // 有新增时再广播 App 内通知，让首页 / 测试台 / App 详情页自动刷新（无需手动下拉）。
@@ -30,6 +31,57 @@ static void FLEXingManagerSyncRulesFromContainers(void) {
                                              (__bridge CFStringRef)FLEXingManagerRulesDidSyncNotification,
                                              NULL, NULL, YES);
     }];
+}
+
+/// 内置智能扩展包免手动导入：管理 App 启动时后台静默对齐内置整合包。
+/// 未安装 → 自动安装并开启（含 intelligence 的包只增强推理推荐）；
+/// 内置版本变化（含 postinst 预置的 0.0.0-seeded 占位版本）→ 调 installPackData 升级，
+/// 由 installPackData 保留用户原 enabled / bundleOverrides，不会把用户手动关掉的包重新打开。
+static void FLEXingManagerAutoSyncBuiltInPacks(void) {
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        @try {
+            FLEXingPackManager *mgr = [FLEXingPackManager sharedManager];
+            NSArray<NSDictionary *> *builtIns = [mgr builtInPacks];
+            if (builtIns.count == 0) return;
+
+            NSMutableDictionary<NSString *, NSDictionary *> *installedByID = [NSMutableDictionary dictionary];
+            for (NSDictionary *s in [mgr installedPackSummaries]) {
+                NSString *pid = s[@"id"];
+                if (pid.length > 0) installedByID[pid] = s;
+            }
+
+            for (NSDictionary *item in builtIns) {
+                NSDictionary *pack = item[@"pack"];
+                NSString *pid = pack[@"id"];
+                NSString *bundledVer = pack[@"version"];
+                NSString *path = item[@"path"];
+                if (pid.length == 0 || path.length == 0) continue;
+
+                NSDictionary *existing = installedByID[pid];
+                NSString *installedVer = existing[@"version"];
+                BOOL upToDate = (existing != nil && bundledVer.length > 0 && [installedVer isEqualToString:bundledVer]);
+                if (upToDate) continue;
+
+                NSData *data = [NSData dataWithContentsOfFile:path];
+                if (data.length == 0) continue;
+                BOOL hasIntelligence = [pack[@"intelligence"] isKindOfClass:NSDictionary.class] &&
+                                       [pack[@"intelligence"] count] > 0;
+                [mgr installPackData:data enableImmediately:hasIntelligence error:nil];
+            }
+
+            // 清理旧版拆分内置包（仅在整合包当前确实已安装时执行，避免误删用户依赖包）。
+            NSDictionary *unified = [mgr installedPackWithID:@"flexing-smart-pack-cn"];
+            if (unified) {
+                for (NSString *legacyID in @[@"ad-intel-engine-cn", @"jailbreak-bypass-generic", @"jailbreak-bypass-abc"]) {
+                    if ([mgr installedPackWithID:legacyID]) {
+                        [mgr uninstallPackWithID:legacyID error:nil];
+                    }
+                }
+            }
+        } @catch (__unused NSException *e) {
+            // 自动同步失败不影响管理 App 正常使用，用户仍可在「智能扩展包」页一键安装。
+        }
+    });
 }
 
 /// 广告类族记忆已改成跨 App 的公共资料库：管理 App 启动 / 回前台时把各 App 容器里
@@ -195,6 +247,8 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
 
     // 先建立共享规则文件：目标 App 容器受沙盒保护读不了，只能靠这份文件同步。
     [FLEXingRuleStore prepareSharedRuleStorage];
+    // 内置智能扩展包自动安装 / 对齐版本（免手动导入，后台执行不拖慢首屏）。
+    FLEXingManagerAutoSyncBuiltInPacks();
 
     // 启动即 dump，便于和注入侧日志对比定位规则落点。
     // 容器导入与诊断 dump 都可能扫全部 App 容器，放到首帧之后的后台执行，避免拖慢启动。

@@ -55,6 +55,56 @@ for candidate in /Applications/FLEXingManager.app "$JBROOT/Applications/FLEXingM
     fi
 done
 
+# ─── 预置内置智能扩展包（免手动导入，装上 deb 即生效）─────────────────────────
+# 推理情报与类画像直接由注入侧从共享索引 + payload 文件读取，因此这里把内置整合包
+# 先写进共享 Preferences（只在没有同名索引文件时写初始索引，避免覆盖用户已有启停）。
+# 初始索引 version 写 0.0.0-seeded，管理 App 下次启动发现与内置版本不一致会自动走一次
+# installPackData 补齐 26 条 ABC 越狱规则落库，同时保留 enabled=YES。
+PACK_SRC=""
+if [ -n "$APP" ]; then
+    for candidate in "$APP/SmartPacks/flexing-smart-pack-cn.fxpack" "$APP/flexing-smart-pack-cn.fxpack"; do
+        if [ -f "$candidate" ]; then
+            PACK_SRC="$candidate"
+            break
+        fi
+    done
+fi
+if [ -n "$PACK_SRC" ]; then
+    PREF_DIRS="/var/mobile/Library/Preferences"
+    if [ -n "$JBROOT" ]; then
+        PREF_DIRS="$PREF_DIRS $JBROOT/var/mobile/Library/Preferences"
+    fi
+    PAYLOAD_NAME="com.github.devnoname120.flexing.pack.flexing-smart-pack-cn.fxpack"
+    INDEX_NAME="com.github.devnoname120.flexing.packs.json"
+    SEEN_DIRS=""
+    ANY_INDEX=0
+    for d in $PREF_DIRS; do
+        if [ -f "$d/$INDEX_NAME" ]; then ANY_INDEX=1; break; fi
+    done
+    for d in $PREF_DIRS; do
+        case " $SEEN_DIRS " in *" $d "*) continue ;; esac
+        SEEN_DIRS="$SEEN_DIRS $d"
+        mkdir -p "$d" 2>/dev/null || continue
+        if cp -f "$PACK_SRC" "$d/$PAYLOAD_NAME" 2>/dev/null; then
+            chmod 0666 "$d/$PAYLOAD_NAME" 2>/dev/null || true
+            chown mobile:mobile "$d/$PAYLOAD_NAME" 2>/dev/null || true
+            if [ "$ANY_INDEX" -eq 0 ] && [ ! -f "$d/$INDEX_NAME" ]; then
+                NOW_TS=$(date +%s)
+                cat > "$d/$INDEX_NAME.tmp" <<EOF
+{"version":1,"updatedAt":$NOW_TS,"packs":{"flexing-smart-pack-cn":{"id":"flexing-smart-pack-cn","version":"0.0.0-seeded","title":"FLEXing 智能增强包（广告识别推理 + 越狱兼容）","summary":"自动预置内置整合包","category":"mixed","author":"FLEXing","enabled":true,"bundleOverrides":{},"installedAt":$NOW_TS,"updatedAt":$NOW_TS,"networkRuleUUIDs":[],"methodDedupeKeys":[],"removedMethodKeys":[],"jailbreakBindings":{}}}}
+EOF
+                if mv -f "$d/$INDEX_NAME.tmp" "$d/$INDEX_NAME"; then
+                    chmod 0666 "$d/$INDEX_NAME" 2>/dev/null || true
+                    chown mobile:mobile "$d/$INDEX_NAME" 2>/dev/null || true
+                    log "pre-seeded built-in pack flexing-smart-pack-cn into $d"
+                fi
+            fi
+        fi
+    done
+else
+    log "built-in flexing-smart-pack-cn.fxpack not found in app bundle; Manager will sync on launch"
+fi
+
 REGISTERED=0
 if [ -n "$UICACHE" ]; then
     if [ -n "$APP" ]; then

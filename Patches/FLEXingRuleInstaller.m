@@ -23,6 +23,7 @@
 #import "FLEXingAdConfigRewriter.h"
 #import "Shared/FLEXingConfig.h"
 #import "Shared/FLEXingAppConfig.h"
+#import "Shared/FLEXingPackManager.h"
 #import <mach-o/dyld.h>
 
 #define DISABLE_ROOTLESS_COMPAT_WARNING 1
@@ -409,6 +410,9 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // 独立网络规则引擎（DNS + URL Loading + WKContentRuleList）：与旧域名拦截互不相关，
     // 在这里（准入 + 安全模式之后）启动；内部幂等并自行监听网络规则 Darwin 通知。
     [FLEXingNetworkFilterRuntime startForBundle:bundleID];
+    // 扩展包越狱 C 层路径过滤（stat/lstat/access/fopen/opendir + DYLD 环境变量）：
+    // 同样在「准入 + 非安全模式」之后启动；无启用中的越狱画像时内部保持空表直接放行。
+    [FLEXingPackRuntime startForBundle:bundleID];
 
     // 服务端广告配置键改写：红果这类「剧集中间插入广告 / 直播间 / 商品卡」由服务端
     // 配置开关控制，视图和数据条目上都没有广告标记。只改写用户导入情报里的已知
@@ -904,6 +908,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     [FLEXingNetworkAdBlocker setEnabled:NO hostKeywords:nil];
     // 独立网络规则引擎同步停机（撤销授权 / 安全模式 / 全部卸载共用此清单）。
     [FLEXingNetworkFilterRuntime stop];
+    [FLEXingPackRuntime stop];
     [[FLEXingPlaceholderHealer sharedHealer] stop];
     [[FLEXingFeedAdHider sharedHider] stop];
     [[FLEXingFeedAdDataFilter sharedFilter] stop];

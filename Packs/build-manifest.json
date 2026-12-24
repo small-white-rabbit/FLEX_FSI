@@ -1,0 +1,53 @@
+{
+  "buildStats": {
+    "abc_dedup_dropped": 0,
+    "abc_filter_counts": {},
+    "flex3_dedup_dropped": 7,
+    "flex3_filter_counts": {
+      "non-ad-or-system-bundle-patch": 14,
+      "struct-return": 11,
+      "vip-or-non-ad-unit": 367
+    },
+    "flex3_pre_dedup": 953,
+    "intel_hint_bundles": 67,
+    "intel_hint_class_types": 412,
+    "intel_hint_methods": 1476,
+    "intel_method_patterns": 19,
+    "intel_selector_priors": 621,
+    "knowledge_ad_classes_total": 475,
+    "knowledge_launch_classes_total": 237,
+    "knowledge_reject_generic": 54,
+    "knowledge_reject_shape": 118,
+    "knowledge_sdk_groups": 7,
+    "measured_dedup_dropped": 51,
+    "measured_skipped": {
+      "invoke-finish-admission": 29
+    },
+    "unified_builtin_jb_paths": 21,
+    "unified_builtin_method_rules": 26,
+    "unified_builtin_templates": 2
+  },
+  "builtAt": "2026-12-25T00:00:00Z",
+  "format": "FLEXing.Pack/v1",
+  "packs": [
+    {
+      "adClassBundles": 108,
+      "adClasses": 475,
+      "bundledInApp": true,
+      "category": "mixed",
+      "file": "flexing-smart-pack-cn.fxpack",
+      "gzipBytes": 38406,
+      "hintBundles": 67,
+      "hintMethods": 1476,
+      "id": "flexing-smart-pack-cn",
+      "launchClasses": 237,
+      "methodPatterns": 19,
+      "methodRules": 26,
+      "networkRules": 0,
+      "rawBytes": 218462,
+      "sdkGroups": 7,
+      "selectorPriors": 621,
+      "version": "2.1.0"
+    }
+  ]
+}

@@ -1,0 +1,844 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+inference_mirror.py — 与 Patches/FLEXingAdIntelligenceEngine.m 对齐的纯 Python 推理镜像。
+
+用途：
+  1. 构建脚本（build_smartpacks.py）离线清洗 selectorPriors / bundleHints（硬黑名单、签名兼容、ABI 预检）；
+  2. 离线回归测试（test_smartpacks.py）做留一交叉验证（LOO）与误报率断言。
+
+只依赖 Python 标准库；逻辑与 ObjC C 函数一一对应，修改 ObjC 推理规则时需同步修改本文件。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+# FLEXingRuleValueType
+VT_VOID, VT_OBJECT, VT_BOOL, VT_INT, VT_FLOAT, VT_STRING, VT_NULL, VT_CLASS, VT_CGRECT, VT_JSON = range(10)
+# 本模块用到的 FLEXingRuleAction
+ACT_RETURN, ACT_SKIP, ACT_SET_ARG, ACT_FILTER_ITEMS, ACT_SKIP_INSERT = 0, 1, 2, 13, 17
+
+SCALAR_CHARS = {"B", "c", "q", "i", "I", "Q", "l", "L", "s", "S", "f", "d", "C"}
+INT_CHARS = {"q", "i", "I", "Q", "l", "L", "s", "S", "C"}
+
+BAD_PREFIXES = [
+    "init", "dealloc", "setframe", "setbounds", "setcenter", "sethidden", "setalpha",
+    "settransform", "setuserinteractionenabled", "setcontentmode", "setopaque",
+    "addsubview", "insertsubview", "removefromsuperview", "bringsubviewtofront", "sendsubviewtoback",
+    "layout", "drawrect", "setneeds", "sizetofit", "awake", "encode", "initwith",
+    "viewdid", "viewwill", "willmoveto", "didmoveto", "willtransition",
+    "setdelegate", "setdatasource", "constraintsvisualformat", "addconstraint", "removeconstraint",
+    "observevalue", "willchangevalue", "didchangevalue",
+    "methodsignature", "forwardinvocation", "resolvesinstance", "resolveinstance",
+    "setvalueforkey", "setcustom", "register", "unregister", "addobserver", "removeobserver",
+    "notificationcenter", "defaultcenter", "postnotification",
+]
+# 与 ObjC 保持一致：bringSubviewToFront / sendSubviewToBack 在 ObjC lower 后也会被 lower 前缀匹配
+BAD_PREFIXES_LOWER = [b.lower() for b in BAD_PREFIXES]
+
+# v2.1 追加：生命周期 / 通知 / 旋转 / 状态栏 / WebView / 前后台切换 语义一律不进入候选。
+# 仅靠前缀挡不住 shouldAutorotate / supportedInterfaceOrientations / applicationWillTerminateNotification:
+# 这类方法，这里统一改为「前缀 + 子串 + token」三重拦截（与 ObjC FLEXingInferHardBlocked 逐条对齐）。
+BAD_PREFIXES_V21 = [
+    "application", "addnotification", "removenotification", "shouldautorotate", "supportedinterface",
+    "sendwin", "sendloss", "enterbackground", "enterforeground", "becomeactive", "resignactive",
+    "webview", "setwebview", "statusbar", "memorywarning", "prefersstatusbar",
+    "viewwilltransition", "viewwilllayout", "viewdidlayout",
+]
+BAD_PREFIXES_LOWER = BAD_PREFIXES_LOWER + BAD_PREFIXES_V21
+BAD_CONTAINS_V21 = [
+    "webview", "notification", "autorotate", "interfaceorientation", "statusbar",
+    "memorywarning", "terminate", "enterbackground", "enterforeground",
+    "becomeactive", "resignactive", "keyboard",
+]
+BAD_TOKENS_V21 = {
+    "notification", "notifications", "observer", "observers", "terminate",
+    "background", "foreground", "becomeactive", "resignactive",
+    "autorotate", "orientation", "orientations", "statusbar", "memorywarning",
+    "webview", "keyboard", "application",
+}
+
+# 运行期「规则检查」反馈的置信度修正（与 ObjC 引擎 FLEXingInferApplyFeedback 对齐）
+FEEDBACK_EFFECTIVE_DELTA = 4
+FEEDBACK_PROBABLE_DELTA = 2
+FEEDBACK_SUSPECT_DELTA = -18
+
+BAD_EXACT_LOWER = {
+    "hash", "self", "class", "superclass", "description", "debugdescription", "isequal",
+    "iskindofclass", "ismemberofclass", "respondstoselector", "conformstoprotocol",
+    "retain", "release", "autorelease", "retaincount", "lock", "unlock", "trylock",
+    "valueforkey", "intrinsiccontentsize", "systemlayoutsizetofittingsize",
+}
+VIP_PAY_TOKENS = {
+    "vip", "svip", "premium", "member", "membership", "subscribe", "subscription",
+    "purchase", "iap", "pay", "payment", "receipt", "trial", "order", "recharge",
+    "billing", "storekit", "productid", "sku", "paid", "paywall",
+}
+RISK_TOKENS = {
+    "password", "passwd", "credential", "captcha", "login", "logout", "signin",
+    "token", "auth", "account", "risk", "securitycheck", "mute", "muted",
+}
+ANALYTICS_TOKENS = {
+    "track", "tracking", "log", "logger", "report", "analytics", "metric", "metrics",
+    "telemetry", "monitor", "monitoring", "impression", "exposure",
+}
+AD_CORE_TOKENS = {
+    "ad", "ads", "advert", "adview", "admodel", "adinfo", "addata", "admanager",
+    "splash", "splashad", "interstitial", "bannerad", "nativead", "guanggao", "kaiping",
+}
+
+# 模式内允许的 action（与 PackManager FLEXingPackIntelligenceActionAllowed 对齐）
+INTEL_ALLOWED_ACTIONS = {0, 1, 2, 13, 17}
+INTEL_STRATEGIES = {
+    "skipOrBoolNo", "returnBoolNo", "returnZero", "returnNilObject", "emptyArrayOrFilter",
+    "setBoolArgSafe", "setNumericArgSafe", "skipVoid", "filterAdItems", "skipAdInsertion", "safeByReturn",
+}
+
+Plan = Tuple[int, int, Optional[str], int, bool]  # action, valueType, value, argumentIndex, ok
+NO_PLAN: Plan = (0, 0, None, 1, False)
+
+
+def skip_qualifiers(s: str, p: int) -> int:
+    n = len(s)
+    while p < n and (s[p] in "rnNoORV" or s[p].isdigit()):
+        p += 1
+    return p
+
+
+def skip_one_type(s: str, p: int) -> int:
+    p = skip_qualifiers(s, p)
+    if p >= len(s):
+        return p
+    c = s[p]
+    if c == "^":
+        return skip_one_type(s, p + 1)
+    if c == "@":
+        p += 1
+        if p < len(s) and s[p] == "?":
+            return p + 1
+        if p < len(s) and s[p] == '"':
+            p += 1
+            while p < len(s) and s[p] != '"':
+                p += 1
+            return p + 1 if p < len(s) else p
+        return p
+    if c in "{([":
+        close = {"{": "}", "(": ")", "[": "]"}[c]
+        depth = 1
+        p += 1
+        while p < len(s) and depth > 0:
+            if s[p] == '"':
+                p += 1
+                while p < len(s) and s[p] != '"':
+                    p += 1
+                if p < len(s):
+                    p += 1
+                continue
+            if s[p] == close:
+                depth -= 1
+            elif s[p] == c:
+                depth += 1
+            p += 1
+        return p
+    if c == "b":
+        p += 1
+        while p < len(s) and s[p].isdigit():
+            p += 1
+        return p
+    return p + 1
+
+
+def parse_encoding(enc: Any) -> Optional[Tuple[str, List[str]]]:
+    if not isinstance(enc, str) or not enc or "..." in enc:
+        return None
+    p = skip_qualifiers(enc, 0)
+    if p >= len(enc):
+        return None
+    ret = enc[p]
+    if ret in "{([b\0":
+        return None
+    p = skip_one_type(enc, p)
+    for _ in range(2):
+        p = skip_one_type(enc, p)
+        while p < len(enc) and enc[p].isdigit():
+            p += 1
+    args: List[str] = []
+    while p < len(enc) and enc[p] != "\0" and len(args) < 16:
+        st = p
+        end = skip_one_type(enc, p)
+        if end <= st:
+            break
+        args.append(enc[st:end])
+        p = end
+        while p < len(enc) and enc[p].isdigit():
+            p += 1
+        if len(args) >= 12:
+            break
+    return ret, args
+
+
+def arg_char(arg_type: str) -> str:
+    p = skip_qualifiers(arg_type or "", 0)
+    return arg_type[p] if p < len(arg_type) else ""
+
+
+def object_class_from_type(arg_type: str) -> Optional[str]:
+    p = skip_qualifiers(arg_type or "", 0)
+    if arg_type[p:p + 2] != '@"':
+        return None
+    rest = arg_type[p + 2:]
+    q = rest.find('"')
+    if q <= 0:
+        return None
+    name = rest[:q].split("<")[0]
+    return name if len(name) >= 2 else None
+
+
+def infer_tokens(text: Optional[str]) -> Set[str]:
+    """与 FLEXingInferTokens 完全一致的手写 camelCase 分词。"""
+    text = text or ""
+    toks: Set[str] = set()
+    cur: List[str] = []
+    prev = ""
+    for i, ch in enumerate(text):
+        ok = ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ord(ch) >= 0x80
+        if not ok:
+            if cur:
+                toks.add("".join(cur).lower())
+                cur = []
+            prev = ch
+            continue
+        cu = "A" <= ch <= "Z"
+        pl = ("a" <= prev <= "z") or ("0" <= prev <= "9")
+        pu = "A" <= prev <= "Z"
+        nl = i + 1 < len(text) and ("a" <= text[i + 1] <= "z")
+        if cur and ((cu and pl) or (cu and pu and nl)):
+            toks.add("".join(cur).lower())
+            cur = []
+        cur.append(ch)
+        prev = ch
+    if cur:
+        toks.add("".join(cur).lower())
+    return toks
+
+
+def has_ad_core_token(tokens: Set[str]) -> bool:
+    return bool(tokens & AD_CORE_TOKENS)
+
+
+def hard_blocked(sel: str) -> bool:
+    if not isinstance(sel, str) or len(sel) < 3:
+        return True
+    low = sel.lower()
+    if any(low.startswith(b) for b in BAD_PREFIXES_LOWER):
+        return True
+    if low in BAD_EXACT_LOWER:
+        return True
+    toks = infer_tokens(sel)
+    if toks & (VIP_PAY_TOKENS | RISK_TOKENS | ANALYTICS_TOKENS | BAD_TOKENS_V21):
+        return True
+    if any(s in low for s in BAD_CONTAINS_V21):
+        return True
+    if "vip" in low or "subscription" in low or "inapppurchase" in low or "paywall" in low:
+        return True
+    return False
+
+
+def unsupported_encoding(enc: str) -> bool:
+    """对齐 FLEXingTypeEncoding unsupportedReasonForTypeEncoding: 的现行实际行为。
+
+    注意：ObjC 中 FLEXingAIReturnTypeLength 对非结构体返回返回整串长度，导致后面的参数循环
+    从不执行；这里忠实复现「只检查 enc[0] 返回类型」的现行口径（不擅自改变公共函数行为）。
+    参数与变参的结构安全由 parse_encoding + passes_signature_gate 兜底。
+    """
+    if not isinstance(enc, str) or not enc:
+        return True
+    c = enc[0]
+    if c == "{":
+        return not enc.startswith("{CGRect")
+    supported_ret = {"v", "@", "B", "#", "i", "l", "q", "I", "L", "Q", "c", "C", "s", "S", "f", "d"}
+    return c not in supported_ret
+
+
+def passes_type_engine_support(enc: str) -> bool:
+    """FLEXingInferValidatePlan 中 unsupportedReasonForTypeEncoding == nil 的部分。"""
+    return not unsupported_encoding(enc)
+
+
+def bool_literal_for_selector(sel: str) -> str:
+    low = (sel or "").lower()
+    if any(x in low for x in ("hide", "hidden", "block", "disable", "close", "skip", "forbid", "notallow")):
+        return "YES"
+    return "NO"
+
+
+def plan_for_strategy(strategy: str, sel: str, ret: str, args: List[str],
+                      ins_elig: bool, filt_elig: bool, prefer_filter: bool = True) -> Plan:
+    n = len(args)
+    a1 = arg_char(args[0]) if n >= 1 else ""
+
+    def rv(vt: int, v: str) -> Plan:
+        return (ACT_RETURN, vt, v, 1, True)
+
+    def pv(vt: int, v: str) -> Plan:
+        return (ACT_SET_ARG, vt, v, 1, True)
+
+    def skip_p() -> Plan:
+        return (ACT_SKIP, VT_VOID, None, 1, True)
+
+    if strategy == "filterAdItems":
+        return (ACT_FILTER_ITEMS, VT_VOID, None, 1, True) if filt_elig else NO_PLAN
+    if strategy == "skipAdInsertion":
+        return (ACT_SKIP_INSERT, VT_VOID, None, 1, True) if ins_elig else NO_PLAN
+    if strategy == "emptyArrayOrFilter":
+        if ret != "@":
+            return NO_PLAN
+        if prefer_filter and filt_elig:
+            return (ACT_FILTER_ITEMS, VT_VOID, None, 1, True)
+        return rv(VT_JSON, "[]")
+    if strategy == "returnBoolNo":
+        return rv(VT_BOOL, "NO") if ret in ("B", "c") else NO_PLAN
+    if strategy == "returnZero":
+        if ret not in SCALAR_CHARS:
+            return NO_PLAN
+        if ret in ("B", "c"):
+            return rv(VT_BOOL, "NO")
+        if ret in ("f", "d"):
+            return rv(VT_FLOAT, "0")
+        return rv(VT_INT, "0")
+    if strategy == "returnNilObject":
+        return rv(VT_OBJECT, "nil") if ret == "@" else NO_PLAN
+    if strategy == "setBoolArgSafe":
+        if ret == "v" and n == 1 and a1 in ("B", "c"):
+            return pv(VT_BOOL, bool_literal_for_selector(sel))
+        return NO_PLAN
+    if strategy == "setNumericArgSafe":
+        if ret == "v" and n == 1 and a1 in SCALAR_CHARS and a1 not in ("B", "c"):
+            return pv(VT_FLOAT if a1 in ("f", "d") else VT_INT, "0")
+        return NO_PLAN
+    if strategy == "skipVoid":
+        return skip_p() if ret == "v" else NO_PLAN
+    if strategy == "skipOrBoolNo":
+        if ret == "v":
+            return skip_p()
+        if ret in ("B", "c"):
+            return rv(VT_BOOL, "NO")
+        return NO_PLAN
+
+    # safeByReturn
+    if ret == "v":
+        return skip_p()
+    if ret == "@":
+        if prefer_filter and filt_elig:
+            return (ACT_FILTER_ITEMS, VT_VOID, None, 1, True)
+        return rv(VT_OBJECT, "nil")
+    if ret in ("B", "c"):
+        return rv(VT_BOOL, bool_literal_for_selector(sel))
+    if ret in SCALAR_CHARS:
+        return rv(VT_FLOAT if ret in ("f", "d") else VT_INT, "0")
+    return NO_PLAN
+
+
+def _objc_bool_value(raw: Optional[str]) -> bool:
+    s = str(raw or "").strip().upper()
+    return s in ("YES", "1", "TRUE")
+
+
+def adapt_hint_plan(action: int, value_type: int, raw_value: Optional[str],
+                    sel: str, ret: str, args: List[str],
+                    ins_elig: bool, filt_elig: bool) -> Plan:
+    fb = plan_for_strategy("safeByReturn", sel, ret, args, ins_elig, filt_elig, False)
+    if ret not in SCALAR_CHARS and ret != "v" and ret != "@":
+        return fb
+
+    def rv(vt: int, v: str) -> Plan:
+        return (ACT_RETURN, vt, v, 1, True)
+
+    def pv(vt: int, v: str) -> Plan:
+        return (ACT_SET_ARG, vt, v, 1, True)
+
+    if action == ACT_FILTER_ITEMS:
+        return (ACT_FILTER_ITEMS, VT_VOID, None, 1, True) if filt_elig else fb
+    if action == ACT_SKIP_INSERT:
+        return (ACT_SKIP_INSERT, VT_VOID, None, 1, True) if ins_elig else fb
+    if action == ACT_SKIP:
+        return (ACT_SKIP, VT_VOID, None, 1, True) if ret == "v" else fb
+    if action == ACT_SET_ARG:
+        if ret != "v" or not args:
+            return fb
+        a1 = arg_char(args[0])
+        if value_type == VT_BOOL and a1 in ("B", "c"):
+            return pv(VT_BOOL, "YES" if _objc_bool_value(raw_value) else "NO")
+        if value_type == VT_INT and a1 in INT_CHARS:
+            return pv(VT_INT, str(raw_value) if raw_value else "0")
+        if value_type == VT_FLOAT and a1 in ("f", "d"):
+            return pv(VT_FLOAT, str(raw_value) if raw_value else "0")
+        return fb
+    if action == ACT_RETURN:
+        if ret == "@":
+            if value_type in (VT_OBJECT, VT_NULL):
+                return rv(VT_OBJECT, "nil")
+            if value_type == VT_JSON:
+                return rv(VT_JSON, raw_value if raw_value else "[]")
+            if value_type == VT_STRING and raw_value and len(raw_value) <= 200:
+                return rv(VT_STRING, raw_value)
+            return fb
+        if ret in ("B", "c") and value_type == VT_BOOL:
+            return rv(VT_BOOL, "YES" if _objc_bool_value(raw_value) else "NO")
+        if ret in SCALAR_CHARS and ret not in ("B", "c"):
+            if value_type == VT_INT and ret in INT_CHARS:
+                return rv(VT_INT, str(raw_value) if raw_value else "0")
+            if value_type == VT_FLOAT and ret in ("f", "d"):
+                return rv(VT_FLOAT, str(raw_value) if raw_value else "0")
+        return fb
+    return fb
+
+
+def passes_signature_gate(p: Plan, ret: str, args: List[str], cls_name: str, enc: str) -> bool:
+    if not p[4] or not enc:
+        return False
+    act, vt, _val, idx, _ = p
+    if ret not in ("v", "@") and ret not in SCALAR_CHARS:
+        return False
+    if act == ACT_FILTER_ITEMS:
+        if ret != "@" or len(args) > 1 or (len(args) == 1 and arg_char(args[0]) != "@"):
+            return False
+    elif act == ACT_SKIP_INSERT:
+        if cls_name.startswith(("UI", "_UI", "WK", "NS")):
+            return False
+        if ret not in ("v", "B", "c") or not (1 <= len(args) <= 2):
+            return False
+        has_obj = False
+        for at in args:
+            c = arg_char(at)
+            if c == "@":
+                has_obj = True
+            elif c not in SCALAR_CHARS:
+                return False
+        if not has_obj:
+            return False
+    elif act == ACT_SET_ARG:
+        if not (1 <= idx <= len(args)):
+            return False
+        ac = arg_char(args[idx - 1])
+        if vt == VT_BOOL and ac not in ("B", "c"):
+            return False
+        if vt == VT_INT and ac not in INT_CHARS:
+            return False
+        if vt == VT_FLOAT and ac not in ("f", "d"):
+            return False
+        if vt not in (VT_BOOL, VT_INT, VT_FLOAT):
+            return False
+    elif act == ACT_SKIP:
+        if ret != "v":
+            return False
+    elif act == ACT_RETURN:
+        if vt == VT_BOOL and ret not in ("B", "c"):
+            return False
+        if vt in (VT_OBJECT, VT_NULL) and ret != "@":
+            return False
+        if vt == VT_JSON and ret != "@":
+            return False
+        if vt == VT_STRING and ret != "@":
+            return False
+        if vt == VT_INT and ret not in INT_CHARS:
+            return False
+        if vt == VT_FLOAT and ret not in ("f", "d"):
+            return False
+        if vt not in (VT_BOOL, VT_OBJECT, VT_NULL, VT_JSON, VT_STRING, VT_INT, VT_FLOAT):
+            return False
+    return True
+
+
+def validate_plan(p: Plan, cls_name: str, enc: str) -> bool:
+    parsed = parse_encoding(enc)
+    if not parsed:
+        return False
+    ret, args = parsed
+    if not passes_signature_gate(p, ret, args, cls_name, enc):
+        return False
+    if p[0] == ACT_RETURN and p[1] == VT_JSON:
+        try:
+            j = json.loads(p[2] or "")
+        except Exception:
+            return False
+        if not isinstance(j, (list, dict)):
+            return False
+    if not passes_type_engine_support(enc):
+        return False
+    return True
+
+
+def normalize_action_value(action: int, value_type: int, raw_value: Any) -> Optional[str]:
+    """与 PackManager FLEXingPackNormalizeActionValue 对齐。"""
+    v = raw_value if isinstance(raw_value, str) else None
+    vb = _objc_bool_value(v)
+    if action in (ACT_SKIP, ACT_FILTER_ITEMS, ACT_SKIP_INSERT):
+        return None
+    if action == ACT_SET_ARG:
+        if value_type == VT_BOOL:
+            return "YES" if vb else "NO"
+        if value_type in (VT_INT, VT_FLOAT):
+            return v if v else "0"
+        return None
+    # ReturnValue
+    if value_type == VT_VOID:
+        return None
+    if value_type == VT_BOOL:
+        return "YES" if vb else "NO"
+    if value_type in (VT_OBJECT, VT_NULL, 7):
+        return "nil"
+    if value_type == VT_JSON:
+        return v if v else "[]"
+    return v if (v and len(v) <= 200) else "0"
+
+
+def _is_known_ad_class(model: Dict[str, Any], cls_name: str) -> bool:
+    if cls_name in (model.get("hintClassTypes") or {}):
+        return True
+    if cls_name in (model.get("knownAdClasses") or set()):
+        return True
+    for p in model.get("adPrefixes") or []:
+        if p and cls_name.startswith(p):
+            return True
+    if cls_name in (model.get("sdkExact") or set()):
+        return True
+    for p in model.get("sdkPrefixes") or []:
+        if p and len(p) >= 2 and cls_name.startswith(p):
+            return True
+    return False
+
+
+def _is_launch_class(model: Dict[str, Any], cls_name: str) -> bool:
+    return cls_name in (model.get("launchClasses") or set())
+
+
+def _is_strong_ad_class(model: Dict[str, Any], cls_name: str) -> bool:
+    return _is_known_ad_class(model, cls_name) or _is_launch_class(model, cls_name)
+
+
+def _weak_ad_name(cls_name: str) -> bool:
+    if not cls_name:
+        return False
+    toks = infer_tokens(cls_name)
+    low = cls_name.lower()
+    if has_ad_core_token(toks):
+        return True
+    return any(x in low for x in ("splash", "launchad", "startad", "openad", "bannerview", "adloader", "admanager"))
+
+
+def _class_ad_context_level(model: Dict[str, Any], cls_name: str, cls_tokens: Set[str],
+                            meta: Optional[Dict[str, Any]] = None) -> int:
+    """类级广告上下文等级（2 强画像 / 1 弱名字线索 / 0 无）。
+
+    meta 为可选的运行时结构证据（ObjC 端通过 class_copyIvarList / 父类链读取，离线镜像可显式传入）：
+      - superClasses: 父类链类名列表（含混淆子类继承已知广告类的情况）
+      - referencedClasses: 属性/ivar/方法签名里出现的对象类名列表
+    """
+    if _is_strong_ad_class(model, cls_name):
+        return 2
+    if meta:
+        for sup in meta.get("superClasses") or []:
+            if _is_strong_ad_class(model, sup):
+                return 2
+        for ref in meta.get("referencedClasses") or []:
+            if _is_strong_ad_class(model, ref):
+                return 2
+        for ref in meta.get("referencedClasses") or []:
+            if _weak_ad_name(ref):
+                return 1
+        for sup in meta.get("superClasses") or []:
+            if _weak_ad_name(sup):
+                return 1
+    if _weak_ad_name(cls_name):
+        return 1
+    return 0
+
+
+def _param_ad_signal(model: Dict[str, Any], arg_type: str) -> Tuple[int, Optional[str]]:
+    p_cls = object_class_from_type(arg_type)
+    if p_cls:
+        if p_cls in (model.get("hintClassTypes") or {}) or _is_known_ad_class(model, p_cls):
+            return 2, p_cls
+    src = (p_cls or arg_type).lower()
+    if any(s in src for s in (
+            "admodel", "adinfo", "addata", "aditem", "adentity", "adconfig",
+            "splashad", "nativead", "adrequest", "advert", "adparam")):
+        return 1, p_cls
+    return 0, p_cls
+
+
+def _contains_any(low: str, needles: List[str]) -> bool:
+    return any(n in low for n in needles)
+
+
+def match_pattern(pat: Dict[str, Any], sel_lower: str, sel_tokens: Set[str],
+                  ret: str, args: List[str], ctx_level: int, is_uiview: bool,
+                  model: Dict[str, Any]) -> Tuple[int, str, int, Optional[str]]:
+    ret_chars = pat.get("returnChars") or []
+    if ret_chars and ret not in ret_chars:
+        return 0, "", 0, None
+    max_params = int(pat.get("maxParams", 2))
+    if len(args) > max_params:
+        return 0, "", 0, None
+    if pat.get("excludeUIView") and is_uiview:
+        return 0, "", 0, None
+    if pat.get("needAdContext") and ctx_level == 0:
+        return 0, "", 0, None
+
+    for t in pat.get("tokensAll") or []:
+        if t in sel_tokens:
+            continue
+        if t == "ad" and "ads" in sel_tokens:
+            continue
+        if t == "ads" and "ad" in sel_tokens:
+            continue
+        return 0, "", 0, None
+    for t in pat.get("tokensNot") or []:
+        if t in sel_tokens:
+            return 0, "", 0, None
+    tokens_any = pat.get("tokensAny") or []
+    if tokens_any:
+        hit = any((t in sel_tokens or (t == "ad" and "ads" in sel_tokens) or (t == "ads" and "ad" in sel_tokens))
+                  for t in tokens_any)
+        if not hit:
+            return 0, "", 0, None
+    sub_any = pat.get("substringsAny") or []
+    if sub_any and not _contains_any(sel_lower, sub_any):
+        return 0, "", 0, None
+
+    param_toks = pat.get("paramTypeTokens") or []
+    p_signal = 0
+    p_class = None
+    if param_toks:
+        p_idx = int(pat.get("paramIndex", 1)) or 1
+        if p_idx < 1:
+            p_idx = 1
+        if p_idx > len(args):
+            return 0, "", 0, None
+        arg_l = args[p_idx - 1].lower()
+        if not any(pt in arg_l for pt in param_toks):
+            return 0, "", 0, None
+        p_signal, p_class = _param_ad_signal(model, args[p_idx - 1])
+
+    if param_toks:
+        pc = p_class or "广告数据模型"
+        evidence = f"参数类型为已知广告类 {pc}" if p_signal == 2 else f"参数类型含广告数据特征（{pc}）"
+    elif sub_any:
+        evidence = f"命中「{pat.get('label') or pat.get('id') or ''}」模式"
+    else:
+        evidence = f"方法语义命中「{pat.get('label') or ''}」"
+    return int(pat.get("score", 0)), evidence, p_signal, p_class
+
+
+def usage_bucket(sel: str, action: int) -> str:
+    low = (sel or "").lower()
+    if action in (ACT_FILTER_ITEMS, ACT_SKIP_INSERT) or _contains_any(low, ["numberof", "array", "list", "items", "datasource", "insert", "append"]):
+        return "data"
+    if _contains_any(low, ["countdown", "remain", "lefttime", "duration", "skiptime"]):
+        return "time"
+    if _contains_any(low, ["load", "request", "fetch", "preload", "prepare", "init"]):
+        return "load"
+    if _contains_any(low, ["show", "present", "display", "render"]):
+        return "show"
+    if action == ACT_SET_ARG or low.startswith("set"):
+        return "config"
+    if _contains_any(low, ["close", "dismiss", "skip", "finish", "end"]):
+        return "end"
+    return "other"
+
+
+def feedback_from_verdicts(verdicts: Optional[Dict[str, int]]) -> Optional[Dict[str, Any]]:
+    """把规则检查的聚合计数转成 evaluate_method(feedback=...) 入参（与 ObjC 端取值口径一致）。
+
+    verdicts: {"effective": n, "probable": n, "suspect": n}
+    优先级：直接有效(+4) > 疑似无效(-18) > 仅旁证有效(+2)。
+    """
+    if not isinstance(verdicts, dict):
+        return None
+    eff = int(verdicts.get("effective", 0) or 0)
+    prob = int(verdicts.get("probable", 0) or 0)
+    sus = int(verdicts.get("suspect", 0) or 0)
+    if eff > 0:
+        return {"delta": FEEDBACK_EFFECTIVE_DELTA, "label": "规则检查：有效"}
+    if sus > 0:
+        return {"delta": FEEDBACK_SUSPECT_DELTA, "label": "规则检查：疑似无效"}
+    if prob > 0:
+        return {"delta": FEEDBACK_PROBABLE_DELTA, "label": "规则检查：有效旁证"}
+    return None
+
+
+def _apply_feedback(conf: float, evidence: str, feedback: Optional[Dict[str, Any]]) -> Tuple[float, str]:
+    if not isinstance(feedback, dict):
+        return conf, evidence
+    delta = int(feedback.get("delta", 0) or 0)
+    label = feedback.get("label")
+    if delta:
+        conf = min(99, max(1, conf + delta))
+    if isinstance(label, str) and label:
+        evidence = f"{evidence} · {label}" if evidence else label
+    return conf, evidence
+
+
+def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
+                    is_cm: bool = False, is_uiview: bool = False,
+                    min_general_conf: float = 62.0,
+                    cls_meta: Optional[Dict[str, Any]] = None,
+                    feedback: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """与 FLEXingInferEvaluateMethod 对齐的单方法推理。返回 None 或候选字典。
+
+    cls_meta: 可选结构证据（superClasses / referencedClasses，ObjC 端由运行时读取）。
+    feedback: 可选规则检查反馈（{delta, label}，ObjC 端由 FLEXingRuleAudit 快照生成）。
+    """
+    parsed = parse_encoding(enc)
+    if not parsed or not sel:
+        return None
+    ret, args = parsed
+    sel_tokens = infer_tokens(sel)
+    sel_lower = sel.lower()
+    if hard_blocked(sel):
+        return None
+
+    ctx_level = _class_ad_context_level(model, cls_name, infer_tokens(cls_name), cls_meta)
+    ins_elig, filt_elig = eligibility(cls_name, ret, args, is_uiview)
+
+    matched_hint = None
+    for h in (model.get("hintMethodsByClass") or {}).get(cls_name, []):
+        if h.get("selector") == sel and bool(h.get("isClassMethod")) == bool(is_cm):
+            matched_hint = h
+            break
+
+    if matched_hint:
+        w = int(matched_hint.get("weight", 85))
+        h_act = int(matched_hint.get("action", 1))
+        h_vt = int(matched_hint.get("valueType", 0))
+        h_val = matched_hint.get("value") if isinstance(matched_hint.get("value"), str) else None
+        plan = adapt_hint_plan(h_act, h_vt, h_val, sel, ret, args, ins_elig, filt_elig)
+        if not validate_plan(plan, cls_name, enc):
+            plan = plan_for_strategy("safeByReturn", sel, ret, args, ins_elig, filt_elig, False)
+            if not validate_plan(plan, cls_name, enc):
+                return None
+        conf = min(99, w + (3 if ctx_level == 2 else 0))
+        evidence = f"{matched_hint.get('source') or '本 App 历史线索'} · 已核验当前类存在该 selector"
+        conf, evidence = _apply_feedback(conf, evidence, feedback)
+    else:
+        # 防倒计时冻结只约束泛化猜测；精确 bundleHints 是已验证线索，不在此拦截。
+        countdown_word = _contains_any(sel_lower, ["countdown", "remain", "lefttime", "skiptime", "tick", "timerfire"])
+        if countdown_word and ret == "v":
+            is_end_action = _contains_any(sel_lower, ["skip", "end", "finish", "complete", "stop", "timeup"])
+            if not is_end_action:
+                return None
+        best_score = 0
+        best_strategy = None
+        best_ev = None
+        best_psig = 0
+        best_pcls = None
+        pats = sorted(model.get("patterns") or [], key=lambda p: (-int(p.get("score", 0)), str(p.get("id", ""))))
+        for pat in pats:
+            score, ev, psig, pcls = match_pattern(pat, sel_lower, sel_tokens, ret, args, ctx_level, is_uiview, model)
+            if score <= 0:
+                continue
+            if score > best_score:
+                best_score = score
+                best_strategy = pat.get("strategy")
+                best_ev = ev
+                best_psig = psig
+                best_pcls = pcls
+
+        if best_psig == 0 and 1 <= len(args) <= 2:
+            # 扫描全部参数（≤2 个），取广告信号最强者：广告模型常作为第二参数传入
+            ps, pc = 0, None
+            for arg_t in args:
+                s_val, c_val = _param_ad_signal(model, arg_t)
+                if s_val > ps:
+                    ps, pc = s_val, c_val
+            if ps >= 1:
+                plausible = (sel_lower.startswith(("set", "update", "bind", "render", "config", "fill", "load", "apply", "show"))
+                             or len(args) == 1)
+                if plausible and ret in ("v", "B", "c"):
+                    sig_score = 92 if ps == 2 else 80
+                    if sig_score > best_score:
+                        best_score = sig_score
+                        best_strategy = "skipVoid" if ret == "v" else "returnBoolNo"
+                        best_ev = f"参数类型为已知广告类 {pc}，属广告数据注入点" if ps == 2 else f"参数类型含广告数据特征（{pc}），切断参数即阻断广告"
+                        best_psig = ps
+                        best_pcls = pc
+
+        if best_score <= 0 or not best_strategy:
+            return None
+
+        prior = (model.get("priorBySelector") or {}).get(sel)
+        p_score = int(prior.get("score", 0)) if prior else 0
+        p_support = int(prior.get("support", 0)) if prior else 0
+
+        plan = plan_for_strategy(best_strategy, sel, ret, args, ins_elig, filt_elig, True)
+        if prior and p_support >= 2:
+            pa = int(prior.get("action", 1))
+            pvt = int(prior.get("valueType", 0))
+            pval = prior.get("value") if isinstance(prior.get("value"), str) else None
+            same_dir = (plan[0] == pa) or (plan[0] == ACT_SKIP and pa == ACT_RETURN and ret == "@") or (best_strategy == "safeByReturn")
+            if same_dir or pa == plan[0]:
+                cand = adapt_hint_plan(pa, pvt, pval, sel, ret, args, ins_elig, filt_elig)
+                if validate_plan(cand, cls_name, enc):
+                    plan = cand
+
+        if not validate_plan(plan, cls_name, enc):
+            plan = plan_for_strategy("safeByReturn", sel, ret, args, ins_elig, filt_elig, False)
+            if not validate_plan(plan, cls_name, enc):
+                return None
+
+        c = best_score * 0.78
+        if ctx_level == 2:
+            c += 14
+        elif ctx_level == 1:
+            c += 8
+        if best_psig == 2:
+            c += 10
+        elif best_psig == 1:
+            c += 4
+        if p_score > 0:
+            c += (p_score - 50) * 0.16
+        c = min(97, max(0, round(c)))
+        ev_parts = [best_ev or "扩展包方法模式命中"]
+        if ctx_level == 2:
+            ev_parts.append("类命中广告画像")
+        if p_support >= 2:
+            ev_parts.append(f"同类方法在资料中 {p_support} 次用于去广告")
+        evidence = " · ".join(ev_parts)
+        c, evidence = _apply_feedback(c, evidence, feedback)
+        if c < min_general_conf:
+            return None
+        conf = c
+
+    return {
+        "className": cls_name,
+        "selector": sel,
+        "typeEncoding": enc,
+        "isClassMethod": is_cm,
+        "action": plan[0],
+        "valueType": plan[1],
+        "value": plan[2],
+        "argumentIndex": plan[3],
+        "inferenceConfidence": conf,
+        "packEvidence": evidence,
+    }
+
+
+def eligibility(cls_name: str, ret: str, args: List[str], is_uiview: bool = False) -> Tuple[bool, bool]:
+    """返回 (insertionEligible, filterEligible)。"""
+    filt = (ret == "@" and len(args) <= 1 and (len(args) == 0 or arg_char(args[0]) == "@")) \
+        and not is_uiview and not cls_name.startswith(("UI", "NS"))
+    ins = False
+    if ret in ("v", "B", "c") and 1 <= len(args) <= 2 and not cls_name.startswith(("UI", "NS", "WK")):
+        has_obj = False
+        all_white = True
+        for at in args:
+            ac = arg_char(at)
+            if ac == "@":
+                has_obj = True
+            elif ac not in SCALAR_CHARS:
+                all_white = False
+        ins = has_obj and all_white
+    return ins, filt

@@ -64,6 +64,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) NSString *controlText;
 /// 综合排序分（元素绑定 + 用途 + 控制力，0~100）。score 会被同步成这个值，供旧排序与角标复用。
 @property (nonatomic) CGFloat priorityScore;
+/// 扩展包智能推理置信度（0~100；0 表示未经过扩展包推理增强）。
+@property (nonatomic) CGFloat inferenceConfidence;
+/// 扩展包推理依据（多证据融合说明，展示在候选理由中）。
+@property (nonatomic, copy, nullable) NSString *packEvidence;
 
 /// 规则联动（由识别报告 / 选择器回填）。
 @property (nonatomic) BOOL hasRule;

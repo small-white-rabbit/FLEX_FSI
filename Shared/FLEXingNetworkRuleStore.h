@@ -130,6 +130,25 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 /// 合并导入本地规则（按 dedupeKey 去重；已有规则保留 UUID 与启停状态）
 - (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules;
 
+/// 智能扩展包网络规则专用接口（写入本地规则表 source=local，但严格按 UUID 账本归属隔离）：
+///  · removedUUIDs 只会删除同时出现在 ownedUUIDs 中的规则（绝不误删用户规则）；
+///  · incoming 若与「非本包拥有」的本地规则 dedupeKey 冲突，直接跳过，绝不修改用户那条规则；
+///  · preferIncomingEnabled=YES 时采用传入规则的 enabled（包总开关 / 按 App 启停同步），否则保留已有启停；
+///  · 单次落盘 + 通知，失败回滚；返回 {ok, added, updated, skipped, removed, activeUUIDs}，
+///    activeUUIDs 供调用方更新账本（卸载只删这些 UUID）。
+- (NSDictionary *)applyPackRules:(NSArray<FLEXingNetworkRule *> *)rules
+                     ownedUUIDs:(NSArray<NSString *> *)ownedUUIDs
+                    removedUUIDs:(NSArray<NSString *> *)removedUUIDs
+            preferIncomingEnabled:(BOOL)preferIncomingEnabled
+                           error:(NSError *__autoreleasing _Nullable *)outError;
+
+/// 轻量按 App 启停本包拥有的网络规则（只改 ownedUUIDs 中的本地规则，一次落盘 + 通知）：
+/// appScope 专属规则查 enabledByBundle[scope]，未列出的专属规则与全局规则用 globalEnabled。
+- (BOOL)applyPackEnabledByBundle:(NSDictionary<NSString *, NSNumber *> *)enabledByBundle
+                   globalEnabled:(BOOL)globalEnabled
+                     ownedUUIDs:(NSArray<NSString *> *)ownedUUIDs
+                          error:(NSError *__autoreleasing _Nullable *)outError;
+
 // ─── 订阅 CRUD ────────────────────────────────────────────────────────────────
 - (BOOL)saveSubscription:(FLEXingNetworkSubscription *)subscription
                    error:(NSError *__autoreleasing _Nullable *)error;

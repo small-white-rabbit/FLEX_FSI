@@ -14,6 +14,7 @@
 #import "FLEXingAdCaseStore.h"
 #import "FLEXingAdEvidenceModel.h"
 #import "FLEXingAdControlChainAnalyzer.h"
+#import <math.h>
 
 typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     FLEXingSmartCenterSectionOverview = 0,
@@ -584,7 +585,12 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
         case FLEXingSmartCenterSectionControlChain:
             return self.report.controlChainCandidates.count > 0
                 ? @"广告控制链（控件 → Target → Action）" : nil;
-        case FLEXingSmartCenterSectionMethods:  return @"方法候选";
+        case FLEXingSmartCenterSectionMethods: {
+            if (self.report.methodCandidates.firstObject.inferenceConfidence > 0) {
+                return @"方法候选（🧠 扩展包智能推理已重排）";
+            }
+            return @"方法候选";
+        }
         case FLEXingSmartCenterSectionGlobalClasses: return @"全局类";
         case FLEXingSmartCenterSectionSDK:      return [self _integratedPresences].count > 0 ? @"广告 SDK" : nil;
         default: return nil;
@@ -854,12 +860,14 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     }
 
     FLEXingMethodCandidate *candidate = candidates[(NSUInteger)row];
-    NSString *badge = candidate.score >= 70 ? @"🔴" : (candidate.score >= 40 ? @"🟠" : @"⚪");
+    NSString *badge = candidate.inferenceConfidence > 0
+        ? [NSString stringWithFormat:@"🧠%d", (int)lrint(candidate.inferenceConfidence)]
+        : (candidate.score >= 70 ? @"🔴" : (candidate.score >= 40 ? @"🟠" : @"⚪"));
     NSString *ruleTag = candidate.hasRule
         ? (candidate.ruleEnabled ? @"  ✅已添加" : @"  ⚠️已停用")
         : @"";
-    cell.textLabel.text = [NSString stringWithFormat:@"%@ %.0f · %@%@%@",
-                           badge, candidate.score,
+    cell.textLabel.text = [NSString stringWithFormat:@"%@ · %@%@%@",
+                           badge,
                            candidate.isClassMethod ? @"+" : @"-",
                            candidate.selector, ruleTag];
     cell.textLabel.textColor = candidate.hasRule ? UIColor.secondaryLabelColor : UIColor.labelColor;
@@ -881,17 +889,32 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
 
 - (NSString *)_suggestionTextForCandidate:(FLEXingMethodCandidate *)candidate {
     if (candidate.suggestedAction == FLEXingRuleActionReturnValue) {
-        return [candidate.returnTypeName isEqualToString:@"BOOL"]
-            ? [NSString stringWithFormat:@"建议：返回值 %@",
-               [candidate.suggestedValue boolValue] ? @"YES" : @"NO"]
-            : @"建议：返回值 0";
+        if (candidate.suggestedValueType == FLEXingRuleValueTypeBoolean || [candidate.returnTypeName isEqualToString:@"BOOL"]) {
+            return [NSString stringWithFormat:@"建议：返回值 %@",
+                    [candidate.suggestedValue boolValue] ? @"YES" : @"NO"];
+        }
+        if (candidate.suggestedValueType == FLEXingRuleValueTypeObject ||
+            candidate.suggestedValueType == FLEXingRuleValueTypeNull) {
+            return @"建议：返回值 nil";
+        }
+        if (candidate.suggestedValueType == FLEXingRuleValueTypeJSON) {
+            return [NSString stringWithFormat:@"建议：返回空集合 %@", candidate.suggestedValue ?: @"[]"];
+        }
+        return [NSString stringWithFormat:@"建议：返回值 %@", candidate.suggestedValue.length > 0 ? candidate.suggestedValue : @"0"];
     }
     if (candidate.suggestedAction == FLEXingRuleActionSetArgument) {
+        if (candidate.suggestedValueType == FLEXingRuleValueTypeInteger ||
+            candidate.suggestedValueType == FLEXingRuleValueTypeFloating) {
+            return [NSString stringWithFormat:@"建议：参数改为 %@", candidate.suggestedValue ?: @"0"];
+        }
         return [NSString stringWithFormat:@"建议：强制参数 = %@",
                 [candidate.suggestedValue boolValue] ? @"YES" : @"NO"];
     }
     if (candidate.suggestedAction == FLEXingRuleActionFilterAdItems) {
         return @"建议：过滤广告条目";
+    }
+    if (candidate.suggestedAction == FLEXingRuleActionSkipAdInsertion) {
+        return @"建议：拦截广告插入（仅广告条目跳过）";
     }
     return @"建议：跳过调用";
 }

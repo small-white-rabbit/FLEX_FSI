@@ -7,6 +7,7 @@
 
 #import "FLEXingAdSDKPresets.h"
 #import "../Shared/FLEXingExternalAdLexicon.h"
+#import "../Shared/FLEXingPackManager.h"
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 
@@ -94,15 +95,27 @@ static NSArray<NSDictionary<NSString *, id> *> *FLEXingSDKGroups(void) {
     return groups;
 }
 
-// ─── 运行时类 / 镜像快照（进程内只扫一次）───────────────────────────────────
+// ─── 运行时类 / 镜像快照（镜像数变化或超时后刷新，不再 dispatch_once 永久只扫一次）──
+// 原因：广告 SDK 常由广告模块按需 dlopen / 延迟加载 Framework；只在启动早期扫一次会漏掉
+// 后续加载的 SDK 类，导致集成度误判为「未安装」。
 
 static NSArray<NSString *> *gFLEXingRuntimeClassNames;
 static NSDictionary<NSString *, NSString *> *gFLEXingImageByClassName;
 static NSArray<NSString *> *gFLEXingBundleImagePaths;
+static uint32_t gFLEXingSnapshotImageCount = 0;
+static NSTimeInterval gFLEXingSnapshotTime = 0;
+static NSLock *gFLEXingSnapshotLock = nil;
 
 static void FLEXingLoadRuntimeSnapshot(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static dispatch_once_t lockOnce;
+    dispatch_once(&lockOnce, ^{ gFLEXingSnapshotLock = [NSLock new]; });
+    [gFLEXingSnapshotLock lock];
+    uint32_t nowImageCount = _dyld_image_count();
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    BOOL stale = (gFLEXingRuntimeClassNames == nil) ||
+                 (nowImageCount != gFLEXingSnapshotImageCount) ||
+                 (now - gFLEXingSnapshotTime > 30.0);
+    if (stale) {
         NSString *bundlePath = NSBundle.mainBundle.bundlePath ?: @"";
         NSMutableArray<NSString *> *names = [NSMutableArray array];
         NSMutableDictionary<NSString *, NSString *> *images = [NSMutableDictionary dictionary];
@@ -149,7 +162,10 @@ static void FLEXingLoadRuntimeSnapshot(void) {
         gFLEXingRuntimeClassNames = [names copy];
         gFLEXingImageByClassName = [images copy];
         gFLEXingBundleImagePaths = [imagePaths.array copy];
-    });
+        gFLEXingSnapshotImageCount = nowImageCount;
+        gFLEXingSnapshotTime = now;
+    }
+    [gFLEXingSnapshotLock unlock];
 }
 
 @implementation FLEXingAdSDKPresets
@@ -161,11 +177,21 @@ static void FLEXingLoadRuntimeSnapshot(void) {
             if ([className hasPrefix:prefix]) return group[@"displayName"];
         }
     }
+    NSString *packSDK = FLEXingPackSDKNameForClassName(className, NSBundle.mainBundle.bundleIdentifier);
+    if (packSDK.length > 0) return packSDK;
     return FLEXingExternalLexiconIsKnownSDKClass(className) ? @"用户导入的 SDK 情报" : nil;
 }
 
 + (NSArray<FLEXingSDKPresence *> *)detectPresencesForBundle:(NSString *)bundleID {
     FLEXingLoadRuntimeSnapshot();
+    NSArray<NSString *> *runtimeClasses = nil;
+    NSDictionary<NSString *, NSString *> *imageByClass = nil;
+    NSArray<NSString *> *bundleImagePaths = nil;
+    [gFLEXingSnapshotLock lock];
+    runtimeClasses = [gFLEXingRuntimeClassNames copy] ?: @[];
+    imageByClass = [gFLEXingImageByClassName copy] ?: @{};
+    bundleImagePaths = [gFLEXingBundleImagePaths copy] ?: @[];
+    [gFLEXingSnapshotLock unlock];
 
     NSMutableArray<FLEXingSDKPresence *> *result = [NSMutableArray array];
 
@@ -176,7 +202,7 @@ static void FLEXingLoadRuntimeSnapshot(void) {
 
         NSMutableArray<NSString *> *matched = [NSMutableArray array];
         NSInteger classCount = 0;
-        for (NSString *className in gFLEXingRuntimeClassNames) {
+        for (NSString *className in runtimeClasses) {
             BOOL hit = NO;
             for (NSString *prefix in prefixes) {
                 if ([className hasPrefix:prefix]) { hit = YES; break; }
@@ -188,11 +214,11 @@ static void FLEXingLoadRuntimeSnapshot(void) {
 
         NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
         for (NSString *className in matched) {
-            NSString *path = gFLEXingImageByClassName[className];
+            NSString *path = imageByClass[className];
             if (path.length > 0) [paths addObject:path];
         }
         BOOL frameworkHit = NO;
-        for (NSString *path in gFLEXingBundleImagePaths) {
+        for (NSString *path in bundleImagePaths) {
             for (NSString *hint in hints) {
                 if ([path rangeOfString:hint].location != NSNotFound) {
                     [paths addObject:path];
@@ -222,13 +248,67 @@ static void FLEXingLoadRuntimeSnapshot(void) {
         [result addObject:presence];
     }
 
+    // 智能扩展包提供的 SDK 画像：精确类 + 前缀 + Framework 镜像名三路并查（按 App 生效包）。
+    NSArray<NSDictionary<NSString *, id> *> *packSDKGroups = FLEXingPackSDKGroupsForBundle(bundleID);
+    for (NSDictionary<NSString *, id> *group in packSDKGroups) {
+        NSString *name = group[@"displayName"];
+        if (name.length == 0) continue;
+        NSArray *prefixes = group[@"classPrefixes"] ?: @[];
+        NSSet *exactSet = [NSSet setWithArray:group[@"exactClasses"] ?: @[]];
+        NSArray *hints = group[@"frameworkHints"] ?: @[];
+
+        NSMutableArray<NSString *> *matched = [NSMutableArray array];
+        NSInteger classCount = 0;
+        for (NSString *className in runtimeClasses) {
+            BOOL hit = [exactSet containsObject:className];
+            if (!hit) {
+                for (NSString *prefix in prefixes) {
+                    if ([className hasPrefix:prefix]) { hit = YES; break; }
+                }
+            }
+            if (!hit) continue;
+            classCount++;
+            if (matched.count < 80) [matched addObject:className];
+        }
+        NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
+        for (NSString *className in matched) {
+            NSString *path = imageByClass[className];
+            if (path.length > 0) [paths addObject:path];
+        }
+        BOOL frameworkHit = NO;
+        for (NSString *path in bundleImagePaths) {
+            for (NSString *hint in hints) {
+                if ([path rangeOfString:hint].location != NSNotFound) {
+                    [paths addObject:path];
+                    frameworkHit = YES;
+                    break;
+                }
+            }
+        }
+        if (classCount == 0 && !frameworkHit) continue; // 未集成的不占位展示
+
+        FLEXingSDKConfidence confidence = FLEXingSDKConfidenceWeak;
+        if ((classCount >= 2 && frameworkHit) || classCount >= 5) confidence = FLEXingSDKConfidenceStrong;
+        else if (classCount >= 2 || (frameworkHit && classCount >= 1)) confidence = FLEXingSDKConfidenceMedium;
+
+        FLEXingSDKPresence *presence = [FLEXingSDKPresence new];
+        presence.sdkKey = [NSString stringWithFormat:@"pack.%@", group[@"sdkKey"] ?: @"custom"];
+        presence.displayName = [NSString stringWithFormat:@"%@（扩展包）", name];
+        presence.confidence = confidence;
+        presence.matchedClasses = matched;
+        presence.classCount = classCount;
+        presence.frameworkPaths = paths.array;
+        presence.isIntegrated = YES;
+        [result addObject:presence];
+    }
+
     // 用户导入的 SDK 类只作为集成证据展示，不自动生成 selector / Hook 规则。
     NSArray<NSString *> *importedSDKClasses = FLEXingExternalLexiconSDKClassNames();
     if (importedSDKClasses.count > 0) {
         NSSet<NSString *> *importedSet = [NSSet setWithArray:importedSDKClasses];
         NSMutableArray<NSString *> *matched = [NSMutableArray array];
         NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
-        for (NSString *className in gFLEXingRuntimeClassNames) {
+        for (NSString *className in runtimeClasses) {
             if (![importedSet containsObject:className]) continue;
             // 已由内置 SDK 类指纹识别的类不重复计入「用户导入」分组。
             BOOL builtIn = NO;
@@ -240,7 +320,7 @@ static void FLEXingLoadRuntimeSnapshot(void) {
             }
             if (builtIn) continue;
             if (matched.count < 80) [matched addObject:className];
-            NSString *path = gFLEXingImageByClassName[className];
+            NSString *path = imageByClass[className];
             if (path.length > 0) [paths addObject:path];
         }
         if (matched.count > 0) {

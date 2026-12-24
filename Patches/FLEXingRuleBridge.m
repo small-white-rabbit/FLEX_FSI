@@ -662,6 +662,20 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         : (self.customTitle.length > 0 ? self.customTitle : @"智能分析 · METHODS");
     if (entering) _lastAllSelected = NO;
     [self.tableView reloadData];
+    if (entering) {
+        // 扩展包推理模式：进入批量选择时自动预选高确定性（>=88%）的前 6 条未添加候选，
+        // 用户直接点「添加所选」即可一键采纳，也可手动增删勾选。
+        NSInteger autoPicked = 0;
+        for (NSInteger row = 0; row < (NSInteger)self.candidates.count && autoPicked < 6; row++) {
+            FLEXingMethodCandidate *c = self.candidates[(NSUInteger)row];
+            if (c.inferenceConfidence >= 88.0 && !c.hasRule) {
+                [self.tableView selectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]
+                                            animated:NO
+                                      scrollPosition:UITableViewScrollPositionNone];
+                autoPicked++;
+            }
+        }
+    }
     [self _updateBatchState];
 }
 
@@ -765,7 +779,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 方法名通常很长：中间截断保留前缀（+ / -）与选择器尾部，避免只看得到开头。
     cell.textLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-    cell.detailTextLabel.numberOfLines = 2;
+    cell.detailTextLabel.numberOfLines = 4;
     cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
     cell.accessoryType = self.tableView.editing
         ? UITableViewCellAccessoryNone
@@ -785,32 +799,35 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
 
     FLEXingMethodCandidate *candidate = self.candidates[(NSUInteger)indexPath.row];
-    NSString *badge = @"⚪";
-    if (candidate.score >= 70) {
-        badge = @"🔴";
-    } else if (candidate.score >= 40) {
-        badge = @"🟠";
-    }
+    NSString *badge = candidate.inferenceConfidence > 0
+        ? [NSString stringWithFormat:@"🧠置信 %d%%", (int)lrint(candidate.inferenceConfidence)]
+        : (candidate.score >= 70 ? @"🔴" : (candidate.score >= 40 ? @"🟠" : @"⚪"));
     NSString *ruleTag = candidate.hasRule
         ? (candidate.ruleEnabled ? @"  ✅已添加" : @"  ⚠️已停用")
         : @"";
-    cell.textLabel.text = [NSString stringWithFormat:@"%@ %.0f · %@%@%@",
-                           badge, candidate.score,
-                           candidate.isClassMethod ? @"+" : @"-", candidate.selector, ruleTag];
+    cell.textLabel.text = [NSString stringWithFormat:@"%@ · %@%@%@",
+                           badge, candidate.isClassMethod ? @"+" : @"-", candidate.selector, ruleTag];
     cell.textLabel.textColor = candidate.hasRule ? UIColor.secondaryLabelColor : UIColor.labelColor;
 
     NSString *suggestion;
     if (candidate.suggestedAction == FLEXingRuleActionReturnValue) {
-        // BOOL 返回值按方法名语义给出 YES/NO（如 isAdShow → NO，adHidden → YES）。
-        suggestion = [candidate.returnTypeName isEqualToString:@"BOOL"]
-            ? [NSString stringWithFormat:@"建议：返回值 %@",
-               [candidate.suggestedValue boolValue] ? @"YES" : @"NO"]
-            : @"建议：返回值 0";
+        if (candidate.suggestedValueType == FLEXingRuleValueTypeBoolean || [candidate.returnTypeName isEqualToString:@"BOOL"]) {
+            suggestion = [NSString stringWithFormat:@"建议：返回值 %@",
+                         [candidate.suggestedValue boolValue] ? @"YES" : @"NO"];
+        } else if (candidate.suggestedValueType == FLEXingRuleValueTypeObject ||
+                   candidate.suggestedValueType == FLEXingRuleValueTypeNull) {
+            suggestion = @"建议：返回值 nil";
+        } else if (candidate.suggestedValueType == FLEXingRuleValueTypeJSON) {
+            suggestion = [NSString stringWithFormat:@"建议：返回空集合 %@", candidate.suggestedValue ?: @"[]"];
+        } else {
+            suggestion = [NSString stringWithFormat:@"建议：返回值 %@", candidate.suggestedValue ?: @"0"];
+        }
     } else if (candidate.suggestedAction == FLEXingRuleActionSetArgument) {
-        suggestion = [NSString stringWithFormat:@"建议：强制参数 = %@",
-                      [candidate.suggestedValue boolValue] ? @"YES" : @"NO"];
+        suggestion = [NSString stringWithFormat:@"建议：强制参数 = %@", candidate.suggestedValue ?: @"NO"];
     } else if (candidate.suggestedAction == FLEXingRuleActionFilterAdItems) {
         suggestion = @"建议：过滤广告条目";
+    } else if (candidate.suggestedAction == FLEXingRuleActionSkipAdInsertion) {
+        suggestion = @"建议：拦截广告插入";
     } else {
         suggestion = @"建议：跳过调用";
     }
@@ -2135,12 +2152,20 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
             rule.valueType = FLEXingRuleValueTypeVoid;
             rule.value = nil;
             cleanCount++;
+        } else if (candidate.suggestedAction == FLEXingRuleActionSkipAdInsertion) {
+            rule.action = FLEXingRuleActionSkipAdInsertion;
+            rule.valueType = FLEXingRuleValueTypeVoid;
+            rule.value = nil;
+            filterCount++;
         } else if (candidate.suggestedAction == FLEXingRuleActionSetArgument) {
             rule.action = FLEXingRuleActionSetArgument;
             rule.argumentIndex = candidate.suggestedArgumentIndex > 0
                 ? candidate.suggestedArgumentIndex : 1;
-            rule.valueType = FLEXingRuleValueTypeBoolean;
-            rule.value = candidate.suggestedValue.length > 0 ? candidate.suggestedValue : @"NO";
+            rule.valueType = (candidate.suggestedValueType == FLEXingRuleValueTypeVoid)
+                ? FLEXingRuleValueTypeBoolean : candidate.suggestedValueType;
+            rule.value = candidate.suggestedValue.length > 0
+                ? candidate.suggestedValue
+                : (rule.valueType == FLEXingRuleValueTypeBoolean ? @"NO" : @"0");
             argumentCount++;
         } else if (candidate.suggestedAction == FLEXingRuleActionReturnValue) {
             rule.action = FLEXingRuleActionReturnValue;
@@ -2150,8 +2175,13 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
                 NSString *raw = candidate.suggestedValue;
                 BOOL boolVal = raw.length > 0 ? [raw boolValue] : NO;
                 rule.value = boolVal ? @"YES" : @"NO";
+            } else if (candidate.suggestedValue.length > 0) {
+                rule.value = candidate.suggestedValue;
+            } else if (rule.valueType == FLEXingRuleValueTypeObject ||
+                       rule.valueType == FLEXingRuleValueTypeNull) {
+                rule.value = @"nil"; // 对象返回置空不能兜底成 "0"
             } else {
-                rule.value = candidate.suggestedValue.length > 0 ? candidate.suggestedValue : @"0";
+                rule.value = @"0";
             }
             zeroCount++;
         } else {
@@ -2164,12 +2194,17 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
         if (rule.action == FLEXingRuleActionReturnValue) {
             if (rule.valueType == FLEXingRuleValueTypeBoolean) {
                 actionPrefix = [rule.value boolValue] ? @"置YES" : @"置NO";
+            } else if (rule.valueType == FLEXingRuleValueTypeObject || rule.valueType == FLEXingRuleValueTypeNull) {
+                actionPrefix = @"置nil";
+            } else if (rule.valueType == FLEXingRuleValueTypeJSON) {
+                actionPrefix = @"置空集";
             } else {
                 actionPrefix = @"置0";
             }
         }
         else if (rule.action == FLEXingRuleActionSetArgument) actionPrefix = @"改参";
         else if (rule.action == FLEXingRuleActionFilterAdItems) actionPrefix = @"过滤";
+        else if (rule.action == FLEXingRuleActionSkipAdInsertion) actionPrefix = @"拦插入";
         else if (rule.action == FLEXingRuleActionAutoCleanAdSubviews) actionPrefix = @"清扫";
         rule.name = [NSString stringWithFormat:@"%@ %@（智能分析）",
                      actionPrefix, candidate.selector];

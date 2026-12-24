@@ -149,6 +149,20 @@ typedef NS_ENUM(NSInteger, FLEXingRuleOutcomeEvent) {
 /// 批量启停某订阅的全部方法规则（只改内存并标记待落盘，配合 schedulePersistAfter: 使用）。
 - (NSUInteger)applyEnabled:(BOOL)enabled toSubscriptionRulesWithID:(NSString *)subscriptionID;
 
+/// 智能扩展包专用整体替换（与订阅替换分离，不记删除留痕、不依赖网络订阅记录）：
+///  · subscriptionID 传 `pack:<packID>`；新规则 source 固定为 Subscription（与网络订阅无关，仅复用归属字段）；
+///  · 按与执行快照一致的 deduplicationKey 去重，保留已有规则的 ruleUUID / pinned；
+///  · enabledByBundle 中出现过的 bundle 采用该映射的启停值（包总开关 / 按 App 启停）；
+///    未出现的 bundle：已有规则保留原启停（升级时尊重单条启停），新规则一律停用（安全默认）；
+///  · deletedKeys 为调用方记录的用户已删去重键，跳过不补回；
+///  · 单次原子写盘 + Darwin 通知，失败回滚内存。
+- (NSDictionary<NSString *, NSNumber *> *)replacePackRules:(NSArray<FLEXingRule *> *)rules
+                                      packSubscriptionID:(NSString *)subscriptionID
+                                        subscriptionName:(nullable NSString *)subscriptionName
+                                          enabledByBundle:(nullable NSDictionary<NSString *, NSNumber *> *)enabledByBundle
+                                               deletedKeys:(nullable NSArray<NSString *> *)deletedKeys
+                                                     error:(NSError *__autoreleasing _Nullable *)error;
+
 // ─── 删除留痕（元素评分器的历史反馈） ─────────────────────────────────────────
 
 /// 删除前调用，追加一条 deleted 记录。落盘失败不阻断删除。
