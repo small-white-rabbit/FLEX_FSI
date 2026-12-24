@@ -349,12 +349,7 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     if (items.count == 0) return;
     NSString *path = [items.firstObject[@"path"] isKindOfClass:NSString.class] ? items.firstObject[@"path"] : nil;
     if (path.length == 0) return;
-    NSString *extension = path.pathExtension.lowercaseString;
-    BOOL importable = [extension isEqualToString:@"json"]
-                   || [extension isEqualToString:@"gz"]
-                   || [extension isEqualToString:@"plist"]
-                   || [extension isEqualToString:@"txt"];
-    if (!importable) return;
+    // 不按扩展名预检：临时文件可能没有扩展名，由 DataViewController 按内容分类决定是否自动弹预览。
 
     // 与 FLEXingDataViewController 用同一去重键：同一条文件只自动弹一次。
     // 这里只做预检，真正写入标记在 DataViewController 里（避免这里先标记后对方跳过导入）。

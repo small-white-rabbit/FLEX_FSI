@@ -195,8 +195,8 @@ static NSString * const FLEXingShareHostBundleID = @"com.github.devnoname120.fle
                                        completionHandler:^(NSURL *url, NSError *error) {
             NSError *storeError = nil;
             // 必须在回调内同步复制：loadFileRepresentation 给的是临时文件，
-            // 回调返回后系统就会删掉它。
-            BOOL ok = (url != nil) && FLEXingShareInboxStoreItemAtURL(url, &storeError);
+            // 回调返回后系统就会删掉它。临时文件名常常没有扩展名，用 suggestedName 兜底。
+            BOOL ok = (url != nil) && FLEXingShareInboxStoreItemAtURLWithName(url, provider.suggestedName, &storeError);
             NSString *message = ok ? nil
                                    : (storeError.localizedDescription ?: error.localizedDescription ?: @"写入收件箱失败");
             dispatch_async(dispatch_get_main_queue(), ^{

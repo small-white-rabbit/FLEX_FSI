@@ -7,6 +7,7 @@
 #import "FLEXingConfig.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <stdlib.h>
+#import <string.h>
 
 NSString * const FLEXingShareInboxDidChangeNotification =
     @"com.github.devnoname120.flexing.shareinbox";
@@ -85,7 +86,35 @@ static NSString *FLEXingShareInboxUniqueName(NSString *originalName) {
     return [prefix stringByAppendingString:originalName];
 }
 
-BOOL FLEXingShareInboxStoreItemAtURL(NSURL *url, NSError **error) {
+/// 文件没有扩展名时按内容猜一个：gzip / plist / JSON / 纯文本。
+/// 分享扩展拿到的是系统临时文件，文件名可能是无意义的 UUID，靠内容嗅探才稳。
+static NSString *FLEXingShareInboxSniffedExtension(NSString *path) {
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:path];
+    NSData *head = [handle readDataOfLength:256];
+    [handle closeFile];
+    if (head.length == 0) return @"txt";
+
+    const uint8_t *bytes = head.bytes;
+    if (head.length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B) return @"json.gz";
+    if (head.length >= 6 && memcmp(bytes, "bplist", 6) == 0) return @"plist";
+
+    NSString *text = [[NSString alloc] initWithData:head encoding:NSUTF8StringEncoding];
+    if (text.length > 0) {
+        NSString *trimmed = [text stringByTrimmingCharactersInSet:
+                             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trimmed.length > 0) {
+            unichar first = [trimmed characterAtIndex:0];
+            if (first == '{' || first == '[') return @"json";
+            if (first == '<') {
+                if ([trimmed rangeOfString:@"plist"].location != NSNotFound) return @"plist";
+                return @"txt";
+            }
+        }
+    }
+    return @"txt";
+}
+
+BOOL FLEXingShareInboxStoreItemAtURLWithName(NSURL *url, NSString *nameHint, NSError **error) {
     if (!url.isFileURL) {
         if (error) {
             *error = [NSError errorWithDomain:@"FLEXingShareInbox"
@@ -101,6 +130,12 @@ BOOL FLEXingShareInboxStoreItemAtURL(NSURL *url, NSError **error) {
 
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSString *originalName = FLEXingShareInboxSanitizedComponent(url.lastPathComponent, @"SharedItem");
+    // 临时文件没有扩展名时优先用分享项自带的 suggestedName（通常保留原始文件名与扩展名）。
+    NSString *hint = nameHint.length > 0
+        ? FLEXingShareInboxSanitizedComponent(nameHint, originalName) : nil;
+    if (originalName.pathExtension.length == 0 && hint.length > 0) {
+        originalName = hint;
+    }
     NSString *target = [FLEXingShareInboxDirectory()
         stringByAppendingPathComponent:FLEXingShareInboxUniqueName(originalName)];
 
@@ -114,11 +149,25 @@ BOOL FLEXingShareInboxStoreItemAtURL(NSURL *url, NSError **error) {
         return NO;
     }
 
+    // 还是没有扩展名：按内容嗅探补齐，否则管理端预检/预览会认不出文件。
+    if (target.pathExtension.length == 0) {
+        NSString *extension = FLEXingShareInboxSniffedExtension(target);
+        NSString *renamed = [target stringByAppendingPathExtension:extension];
+        if (renamed.length > 0 &&
+            [NSFileManager.defaultManager moveItemAtPath:target toPath:renamed error:nil]) {
+            target = renamed;
+        }
+    }
+
     [NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions: @(0644)}
                                    ofItemAtPath:target
                                           error:nil];
     FLEXingShareInboxPostChangeNotification();
     return YES;
+}
+
+BOOL FLEXingShareInboxStoreItemAtURL(NSURL *url, NSError **error) {
+    return FLEXingShareInboxStoreItemAtURLWithName(url, nil, error);
 }
 
 BOOL FLEXingShareInboxStoreText(NSString *text, NSString *filenameHint, NSError **error) {

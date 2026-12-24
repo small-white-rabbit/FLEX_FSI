@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.23-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.24-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,13 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.24：修复分享进来的文件没有扩展名导致只显示文件 URL、打不开/不自动导入**
+
+- 根因：分享扩展从 `loadFileRepresentationForTypeIdentifier:` 拿到的是系统临时文件，文件名可能是无扩展名的随机名；落盘到分享收件箱后没有 `.json` 等扩展名，管理端按扩展名预检时判为不可导入，只弹「文件已保存 / 文件位置：<URL>」，自动导入也被跳过。
+- 修复：`FLEXingShareInbox` 新增 `FLEXingShareInboxStoreItemAtURLWithName:nameHint:error:`：优先用分享项 `suggestedName` 命名，仍无扩展名时按文件头魔数补齐（gzip → `.json.gz`、`bplist`/`<plist` → `.plist`、`{`/`[` 开头 → `.json`、其余 → `.txt`）；扩展保存时传入 `provider.suggestedName`。
+- 管理端去掉按扩展名硬拦：分享收件箱文件统一走内容分类（`FLEXingClassifyImportedPayload`），自动导入前先按内容判断是否可识别（图片等无关文件不自动弹窗）。
+- 版本 3.7.24（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.23：分享面板点 FLEXing 即自动导入——不再需要手动点「保存到收件箱」再手动打开管理端**
 

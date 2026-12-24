@@ -937,17 +937,8 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
 - (void)importShareInboxItemAtPath:(NSString *)path {
     if (path.length == 0) return;
 
-    NSString *extension = path.pathExtension.lowercaseString;
-    BOOL importable = [extension isEqualToString:@"json"]
-                   || [extension isEqualToString:@"gz"]
-                   || [extension isEqualToString:@"plist"]
-                   || [extension isEqualToString:@"txt"];
-    if (!importable) {
-        FLEXingShowNotice(@"文件已保存",
-                          [NSString stringWithFormat:@"这里只导入 .json / .json.gz / .plist 规则文件和 .txt 文本。\n\n文件位置：\n%@", path]);
-        return;
-    }
-
+    // 不再按扩展名硬拦：分享扩展拿到的临时文件可能没有扩展名（已在落盘时按内容补齐），
+    // 统一交给文件导入链路按内容分类，识别不了会给出「无法识别的文件」提示。
     // 复用文件导入同一条链路：读 → 解析（JSON / Flex3 plist）→ 预览页勾选写入。
     [self documentPicker:nil didPickDocumentsAtURLs:@[[NSURL fileURLWithPath:path]]];
 }
@@ -960,6 +951,13 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     NSDictionary *newest = items.firstObject;
     NSString *path = [newest[@"path"] isKindOfClass:NSString.class] ? newest[@"path"] : nil;
     if (path.length == 0) return;
+
+    // 先按内容判断是否可识别（方法规则 / 网络规则 / 订阅），图片等无关文件不自动弹窗，
+    // 留在收件箱里由用户手动处理。
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data.length == 0) return;
+    NSData *payload = FLEXingGunzipIfNeeded(data, nil) ?: data;
+    if (FLEXingClassifyImportedPayload(payload) == FLEXingExternalImportKindUnknown) return;
 
     static NSString * const autoPromptedPathKey = @"FLEXingShareInboxLastAutoImportPath";
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;

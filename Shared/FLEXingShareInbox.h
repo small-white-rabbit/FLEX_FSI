@@ -27,6 +27,14 @@ NSUInteger FLEXingShareInboxItemCount(void);
 /// 把分享进来的文件落盘到收件箱：保留原扩展名，文件名加时间戳前缀避免覆盖。
 BOOL FLEXingShareInboxStoreItemAtURL(NSURL *url, NSError **error);
 
+/// 带文件名提示的落盘：系统/文件管理器给扩展的临时文件经常是无扩展名的随机名
+/// （例如 `loadFileRepresentation` 的 tmp 文件），此时优先用分享项自带的
+/// suggestedName；仍然没有扩展名时按文件内容魔数补齐 .json / .plist / .json.gz / .txt，
+/// 否则管理端按扩展名预检时会认不出文件、只显示一个路径。
+BOOL FLEXingShareInboxStoreItemAtURLWithName(NSURL *url,
+                                             NSString * _Nullable nameHint,
+                                             NSError **error);
+
 /// 把一段文本存成 .txt（分享纯文本时用）。
 BOOL FLEXingShareInboxStoreText(NSString *text, NSString * _Nullable filenameHint, NSError **error);
 
