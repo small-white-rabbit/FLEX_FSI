@@ -138,6 +138,7 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
 
 @interface FLEXingAppDelegate ()
 - (void)deliverImportedFileURL:(NSURL *)url attempt:(NSInteger)attempt;
+- (void)scanInboxForImportedFiles;
 @end
 
 @implementation FLEXingAppDelegate
@@ -257,6 +258,9 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
 #pragma mark - 「用 FLEXing 打开」文件 / flexing:// 路由
 
 - (void)applicationDidBecomeActive:(UIApplication *)application {
+    // 兜底：「打开方式 → FLEXing」若系统已把文件复制进容器 Documents/Inbox 却没有回调
+    // openURL（部分系统版本 / 从文件 App 共享面板进入时会这样），回前台时扫一次收件箱。
+    [self scanInboxForImportedFiles];
     // 目标 App 在后台学习的新记忆，回到管理 App 时汇总进公共资料库。
     FLEXingManagerSyncAdMemoryPublicLibrary();
     // 目标 App 里 FLEX 面板添加的网络规则可能落在后台期间，回前台补一次导入。
@@ -300,6 +304,30 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     } else {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), begin);
+    }
+}
+
+/// 扫描 Documents/Inbox：系统「打开方式 / 共享到 App」会把文件拷到这里。
+/// 与 openURL 回调共用 openImportedFileURL: 的 2 秒同路径去重，避免一次打开触发两遍导入。
+- (void)scanInboxForImportedFiles {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docs.length == 0) return;
+    NSString *inbox = [docs stringByAppendingPathComponent:@"Inbox"];
+    NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:inbox error:nil];
+    if (names.count == 0) return;
+    NSMutableArray<NSString *> *sorted = [names mutableCopy];
+    [sorted sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        NSDate *da = [[NSFileManager defaultManager] attributesOfItemAtPath:[inbox stringByAppendingPathComponent:a] error:nil][NSFileModificationDate];
+        NSDate *db = [[NSFileManager defaultManager] attributesOfItemAtPath:[inbox stringByAppendingPathComponent:b] error:nil][NSFileModificationDate];
+        return [da compare:db ?: NSDate.distantPast];
+    }];
+    FLEXingTraceLaunch(@"manager.inbox.scan",
+                       [NSString stringWithFormat:@"count=%lu files=%@",
+                        (unsigned long)sorted.count, [sorted componentsJoinedByString:@","]]);
+    for (NSString *name in sorted) {
+        if ([name hasPrefix:@"."]) continue;
+        NSURL *url = [NSURL fileURLWithPath:[inbox stringByAppendingPathComponent:name]];
+        [self openImportedFileURL:url];
     }
 }
 

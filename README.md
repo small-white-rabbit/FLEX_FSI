@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.19-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.20-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,15 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.20：规则引擎支持返回 JSON 对象字面量（空容器/字典）与通配签名；方法延迟出现时自动重试；越狱绕过规则对齐逆向插件**
+
+- 规则返回值新增 `valueType=9`（JSON 对象字面量）：`value` 写 JSON 文本（`[]`、`{}`、`{"checked":false,"detail":[],"action":0}`），typed 引擎与转发引擎解析后返回真正的 NSArray / NSDictionary。此前对象返回只支持 nil / 字符串字面量，越狱检测 SDK 的信息类方法（应返回空数组/空字典）与代理检测方法（应返回 `{checked,detail,action}` 字典）只能返回 nil，调用方可能把 nil 当成异常/检测命中，导致绕过失败。
+- 规则 `typeEncoding` 支持通配 `?`：安装时跳过签名预检，取到目标方法后采用运行时真实签名分派（BOOL/整型返回 0，对象返回 nil 或 JSON 字面量，void 跳过），解决混淆方法签名靠猜导致「签名不一致」装不上的问题。规则模型校验允许 JSON 规则搭配 `?` 签名。
+- 修复「方法不存在」不重试：目标方法来自延迟加载的分类 / 动态框架时，以前只标 `methodNotFound` 不再尝试；现在与 `classNotFound` 一样进入待重扫队列，dyld 加载新镜像 / 首屏后自动重试（最多 30 次）。
+- 重新生成 `_re_abc/rules.json`（25 条，`com.bankabc.iphonerelease`）：`BLmgPetnGFQjbndi` 5 个信息方法改为返回 `[]`/`{}`，`RiskStub` 两个代理/VPN 检测方法改为返回 `{"checked":false,"detail":[],"action":0}`，应用专属方法统一使用通配签名 `?`，`NSFileManager -fileExistsAtPath:` 与 `UIViewController -presentViewController:animated:completion:` 保持精确签名。
+- 外部打开兜底：管理端回前台时扫描容器 `Documents/Inbox`（系统「打开方式 / 共享到 FLEXing」把文件拷进来的位置），发现文件即走同一套自动识别导入链路并在读取后清理；Info.plist 增加 `LSSupportsOpeningDocumentsInPlace`，同时保留原地打开与拷贝到 Inbox 两种方式。
+- 版本 3.7.20（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.19：「用 FLEXing 打开」外部文件自动识别方法规则 / 网络规则；修复冷启动打开文件偶尔无反应**
 

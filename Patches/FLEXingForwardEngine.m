@@ -632,8 +632,12 @@ static void FLEXingFwdResolveValue(FLEXingForwardRecord *record, NSInteger value
         record.intValue = [value longLongValue];
         record.doubleValue = [value doubleValue];
     }
-    // 对象：只认非空字符串，其余一律 nil（与 typed 引擎 '@' 分支一致）
-    record.resolvedObject = (valueType == FLEXingRuleValueTypeString && value.length > 0) ? [value copy] : nil;
+    // 对象：字符串字面量 / JSON 对象字面量；其余一律 nil（与 typed 引擎 '@' 分支一致）
+    if (valueType == FLEXingRuleValueTypeJSON) {
+        record.resolvedObject = FLEXingRuleJSONObjectFromLiteral(value);
+    } else {
+        record.resolvedObject = (valueType == FLEXingRuleValueTypeString && value.length > 0) ? [value copy] : nil;
+    }
     record.resolvedClass = (valueType == FLEXingRuleValueTypeClass) ? FLEXingRuleClassFromLiteral(value) : Nil;
 }
 

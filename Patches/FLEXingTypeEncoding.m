@@ -83,12 +83,19 @@ static NSUInteger FLEXingAIReturnTypeLength(const char *enc) {
         if (c == '^') { return @"不支持指针类型参数（阶段2实现）"; }
         if (c == '{') { return @"不支持结构体类型参数（阶段2实现）"; }
         if (c == '[') { return @"不支持数组类型参数"; }
+        // Block 参数（@?）：按一个普通对象参数计数（presentViewController:animated:completion: 等）。
+        if (c == '@' && enc[i + 1] == '?') {
+            i++;
+            argCount++;
+            if (argCount > 5) return @"阶段1最多支持3个用户参数（self+_cmd 外）";
+            continue;
+        }
         if (c == '?' || c == 'D') { return @"不支持变参/long double 参数"; }
         if (!isSupportedArgType(c)) {
             return [NSString stringWithFormat:@"不支持的参数类型 '%c'", c];
         }
         argCount++;
-        if (argCount > 4) return @"阶段1最多支持2个用户参数（self+_cmd 外）";
+        if (argCount > 5) return @"阶段1最多支持3个用户参数（self+_cmd 外）";
     }
     return nil; // 支持
 }

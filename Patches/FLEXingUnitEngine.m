@@ -449,7 +449,12 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     }
 
     // 签名白名单检查
-    NSString *unsupported = [FLEXingUnitEngine unsupportedReasonForTypeEncoding:rule.typeEncoding];
+    // 通配返回类型（typeEncoding 以 '?' 开头）：不预判签名，等取到方法后按运行时真实
+    // 编码安装；valueType 决定返回内容（BOOL/整型 → 0，对象 → nil/字符串/JSON 字面量）。
+    // 用于目标方法真实签名未知（混淆/无符号）但行为明确的绕过类规则。
+    BOOL wildcardReturnType = rule.typeEncoding.length > 0 && rule.typeEncoding.UTF8String[0] == '?';
+    NSString *unsupported = wildcardReturnType
+        ? nil : [FLEXingUnitEngine unsupportedReasonForTypeEncoding:rule.typeEncoding];
     // 2026-12-14：阶段1装不上、但转发引擎能接的签名，直接改走 FLEXingForwardEngine
     // （跳过 / 改返回值 / 原方法后改返回值 / 改参数，可叠加条件拦截），不再需要单独开关。
     // typed IMP 从来没实现过「原方法后改返回值」，也一并交给转发。
@@ -541,6 +546,17 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
 
     if (!method) {
         rule.installStatus = @"methodNotFound";
+        // 方法可能来自延迟加载的分类 / 动态框架：登记重扫，后续 dyld 加载或首屏后再试。
+        BOOL alreadyPending = NO;
+        for (FLEXingPendingRule *p in _pending) {
+            if ([p.rule.ruleUUID isEqualToString:rule.ruleUUID]) { alreadyPending = YES; break; }
+        }
+        if (!alreadyPending) {
+            FLEXingPendingRule *p = [FLEXingPendingRule new];
+            p.rule = rule;
+            p.retryCount = 0;
+            [_pending addObject:p];
+        }
         [_lock unlock];
         return FLEXingUnitInstallResultMethodNotFound;
     }
@@ -552,7 +568,10 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
         // 只比较返回类型字符（忽略数字偏移），App 更新后偏移可能变但类型不变
         char curRet = currentEnc[0];
         char ruleRet = rule.typeEncoding.UTF8String[0];
-        if (curRet != ruleRet) {
+        if (ruleRet == '?' && cur.length > 0) {
+            // 通配：采用运行时真实签名，后续 typed / 转发引擎按它分派。
+            rule.typeEncoding = cur;
+        } else if (curRet != ruleRet) {
             rule.installStatus = @"signatureMismatch";
             [_lock unlock];
             return FLEXingUnitInstallResultSignatureMismatch;
@@ -708,6 +727,9 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
             id retVal = nil;
             if (valType == FLEXingRuleValueTypeString && valStr.length > 0) {
                 retVal = [valStr copy];
+            } else if (valType == FLEXingRuleValueTypeJSON) {
+                // 解析一次、随 block 捕获强持有：支持返回空容器 / 固定字典。
+                retVal = FLEXingRuleJSONObjectFromLiteral(valStr);
             }
             // 其余情况返回 nil
             imp = imp_implementationWithBlock(^id(__unsafe_unretained id self, ...) {
@@ -814,7 +836,7 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
                            method:(Method)method
                            holder:(FLEXingUnitIMPHolder *)holder {
     NSUInteger userArgCount = method_getNumberOfArguments(method) - 2;
-    if (userArgCount > 1) return nil;
+    if (userArgCount > 3 || userArgCount == 2) return nil;
 
     char *returnType = method_copyReturnType(method);
     char rt = returnType ? returnType[0] : '\0';
@@ -872,6 +894,25 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
             });
         }
         return nil;
+    }
+
+    // 3 个参数：-presentViewController:animated:completion: 形态（void 返回，@, BOOL, @）。
+    // 条件只看第 1 个对象参数（被展示的控制器），其余参数原样透传给原实现。
+    if (userArgCount == 3) {
+        char *a1 = method_copyArgumentType(method, 2);
+        char *a2 = method_copyArgumentType(method, 3);
+        char *a3 = method_copyArgumentType(method, 4);
+        char t1 = a1 ? a1[0] : '\0', t2 = a2 ? a2[0] : '\0', t3 = a3 ? a3[0] : '\0';
+        free(a1); free(a2); free(a3);
+        if (rt != 'v' || t1 != '@' || (t2 != 'B' && t2 != 'c') || t3 != '@') return nil;
+        return imp_implementationWithBlock(^(__unsafe_unretained id self, id arg1, BOOL arg2, id arg3) {
+            IMP orig = holder.imp;
+            if ([evaluator matchesTarget:self firstObjectArgument:arg1]) {
+                ((void (*)(id, SEL, id, BOOL, id))actionIMP)(self, sel, arg1, arg2, arg3);
+            } else if (orig) {
+                ((void (*)(id, SEL, id, BOOL, id))orig)(self, sel, arg1, arg2, arg3);
+            }
+        });
     }
 
     // 1 个对象参数：常见于 -setModel: / -setItem: / -configureWithModel:
@@ -2182,10 +2223,20 @@ static id FLEXingFilterAdItems(NSArray *items, NSArray<FLEXingAdFilterKeySpec *>
     _pending = stillPending;
     [_lock unlock];
 
-    // installRule 自己要拿锁，必须在锁外调用。安装失败（方法不存在等）的规则不再回队列，
-    // 状态由 installRule 写在 rule.installStatus 上。
+    // installRule 自己要拿锁，必须在锁外调用。方法暂时不存在（延迟加载分类）的规则
+    // 重新放回队列，有限次数重试；其它失败状态由 installRule 写在 rule.installStatus 上。
     for (FLEXingPendingRule *p in ready) {
-        [self installRule:p.rule];
+        FLEXingUnitInstallResult res = [self installRule:p.rule];
+        if ((res == FLEXingUnitInstallResultMethodNotFound || res == FLEXingUnitInstallResultClassNotFound) &&
+            p.retryCount < 30) {
+            [_lock lock];
+            BOOL exists = NO;
+            for (FLEXingPendingRule *q in _pending) {
+                if ([q.rule.ruleUUID isEqualToString:p.rule.ruleUUID]) { exists = YES; break; }
+            }
+            if (!exists) [_pending addObject:p];
+            [_lock unlock];
+        }
     }
 }
 

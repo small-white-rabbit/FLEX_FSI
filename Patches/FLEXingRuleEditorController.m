@@ -1331,6 +1331,7 @@ typedef NS_ENUM(NSInteger, RuleDetailSection) {
         @(FLEXingRuleValueTypeString):  @"NSString 字面量",
         @(FLEXingRuleValueTypeClass):   @"Class（#，类名字符串）",
         @(FLEXingRuleValueTypeCGRect):  @"CGRect（{x,y,w,h}）",
+        @(FLEXingRuleValueTypeJSON):    @"JSON 对象（[] / {} / {...}）",
     };
     for (NSNumber *key in opts) {
         [sheet addAction:[UIAlertAction actionWithTitle:opts[key] style:UIAlertActionStyleDefault
@@ -1483,6 +1484,7 @@ typedef NS_ENUM(NSInteger, RuleDetailSection) {
         @(FLEXingRuleValueTypeNull):    @"nil",
         @(FLEXingRuleValueTypeClass):   @"Class",
         @(FLEXingRuleValueTypeCGRect):  @"CGRect",
+        @(FLEXingRuleValueTypeJSON):    @"JSON",
     };
     return m[@(vt)] ?: @"unknown";
 }

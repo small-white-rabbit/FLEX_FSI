@@ -67,6 +67,7 @@ typedef NS_ENUM(NSInteger, FLEXingRuleValueType) {
     // 追加值，绝不改动 0~6 的数值：旧规则 / AI 规则全部保持原样。
     FLEXingRuleValueTypeClass,      // Class（#）：value 为类名字符串，解析失败返回 Nil
     FLEXingRuleValueTypeCGRect,     // CGRect：value 为 "{x,y,w,h}" 或 NSStringFromCGRect
+    FLEXingRuleValueTypeJSON,       // 对象字面量（JSON 文本）：可返回空数组 [] / 空字典 {} / 自定义字典
 };
 
 // 规则来源
@@ -169,6 +170,9 @@ Class FLEXingRuleClassFromLiteral(NSString * _Nullable literal);
 /// CGRect：接受 "{x,y,w,h}" 与 NSStringFromCGRect 的 "{{x,y},{w,h}}"，失败返回 CGRectZero。
 /// 仅当 typeEncoding 精确匹配 @encode(CGRect) 时才允许安装，其他结构体一律拒绝。
 CGRect FLEXingRuleCGRectFromLiteral(NSString * _Nullable literal);
+/// JSON 字面量：把 value 当 JSON 文本解析成 NSArray / NSDictionary / NSString / NSNumber；
+/// 解析失败返回 nil。用于需要返回空容器或固定字典的越狱检测绕过规则。
+id _Nullable FLEXingRuleJSONObjectFromLiteral(NSString * _Nullable literal);
 /// 该 typeEncoding 是否为受支持的 CGRect 返回值（含紧随其后的偏移数字）。
 BOOL FLEXingRuleTypeEncodingIsCGRect(NSString * _Nullable encoding);
 

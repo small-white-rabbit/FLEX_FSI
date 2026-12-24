@@ -997,6 +997,15 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
             self.typeEncoding.UTF8String[0] != '#') {
             return @"Class 规则要求 typeEncoding 返回类型为 #";
         }
+        if (self.valueType == FLEXingRuleValueTypeJSON) {
+            char ret = self.typeEncoding.UTF8String[0];
+            if (ret != '@' && ret != '?') {
+                return @"JSON 对象规则要求 typeEncoding 返回类型为 @（或通配 ?）";
+            }
+            if (FLEXingRuleJSONObjectFromLiteral(self.value) == nil) {
+                return @"JSON 对象规则的 value 不是合法的 JSON 字面量（如 [] / {} / {\"checked\":false}）";
+            }
+        }
     }
 
     if (self.layer == FLEXingRuleLayerL2 && self.className.length == 0) {
@@ -1409,6 +1418,15 @@ CGRect FLEXingRuleCGRectFromLiteral(NSString *literal) {
     return CGRectZero;
 }
 
+id _Nullable FLEXingRuleJSONObjectFromLiteral(NSString * _Nullable literal) {
+    if (literal.length == 0) return nil;
+    NSData *data = [literal dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length == 0) return nil;
+    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (!object || [object isKindOfClass:NSNull.class]) return nil;
+    return object;
+}
+
 NSString *FLEXingRuleValueTypeShortName(FLEXingRuleValueType type) {
     switch (type) {
         case FLEXingRuleValueTypeVoid:     return @"void";
@@ -1420,6 +1438,7 @@ NSString *FLEXingRuleValueTypeShortName(FLEXingRuleValueType type) {
         case FLEXingRuleValueTypeNull:     return @"nil";
         case FLEXingRuleValueTypeClass:    return @"Class";
         case FLEXingRuleValueTypeCGRect:   return @"CGRect";
+        case FLEXingRuleValueTypeJSON:     return @"JSON";
         default:                           return @"void";
     }
 }
@@ -1436,6 +1455,7 @@ UIColor *FLEXingRuleValueTypeDotColor(FLEXingRuleValueType type) {
         case FLEXingRuleValueTypeNull:     group = FLEXingReturnGroupVoid;    break;
         case FLEXingRuleValueTypeClass:    group = FLEXingReturnGroupPointer; break;
         case FLEXingRuleValueTypeCGRect:   group = FLEXingReturnGroupStruct;  break;
+        case FLEXingRuleValueTypeJSON:     group = FLEXingReturnGroupObject;  break;
         default:                           group = FLEXingReturnGroupUnknown; break;
     }
     return [FLEXingTypeEncoding colorForReturnGroup:group];
@@ -1453,6 +1473,7 @@ NSString *FLEXingRuleDefaultValueForValueType(FLEXingRuleValueType type) {
         case FLEXingRuleValueTypeNull:     return @"nil";
         case FLEXingRuleValueTypeClass:    return @"nil";
         case FLEXingRuleValueTypeCGRect:   return @"{0,0,0,0}";
+        case FLEXingRuleValueTypeJSON:     return @"{}";
         default:                           return @"";
     }
 }

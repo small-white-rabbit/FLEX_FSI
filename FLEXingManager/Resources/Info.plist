@@ -37,9 +37,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.7.19</string>
+	<string>3.7.20</string>
 	<key>CFBundleVersion</key>
-	<string>3.7.19</string>
+	<string>3.7.20</string>
 	<!-- 独立联网（3.2.0）：订阅源允许 http/https，关闭 ATS 对明文 HTTP 的拦截，
 	     否则用户填 http:// 订阅地址时 NSURLSession 会直接报 ATS 错误。 -->
 	<key>NSAppTransportSecurity</key>
@@ -61,6 +61,9 @@
 		</dict>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<!-- 允许文件 App 以「原地打开」方式把规则文件直接交给 FLEXing（同时仍保留拷贝到 Inbox 的方式）。 -->
+	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>

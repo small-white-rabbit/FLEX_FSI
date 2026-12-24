@@ -473,6 +473,9 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
 /// 读取后按内容自动识别方法规则 / 网络规则（含订阅与文本规则），切到对应分页并走对应导入链路。
 - (void)importExternalFileAtURL:(NSURL *)url {
     if (!url.isFileURL) return;
+    // Inbox 兜底扫描与 openURL 回调可能同时命中同一个文件，先处理的会把它删掉；
+    // 文件已不存在时静默返回，不再弹「读取失败」。
+    if (!FLEXingPathExists(url.path)) return;
 
     BOOL accessing = [url startAccessingSecurityScopedResource];
     NSData *data = [NSData dataWithContentsOfURL:url];
@@ -488,6 +491,10 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     FLEXingTraceLaunch(@"manager.importfile.received",
                        [NSString stringWithFormat:@"name=%@ bytes=%lu",
                         sourceName, (unsigned long)data.length]);
+    // Inbox 里的文件读完即清理，避免下次回前台被兜底扫描重复导入。
+    if ([url.path rangeOfString:@"/Documents/Inbox/"].location != NSNotFound) {
+        [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
+    }
 
     NSError *gunzipError = nil;
     NSData *payload = FLEXingGunzipIfNeeded(data, &gunzipError);
