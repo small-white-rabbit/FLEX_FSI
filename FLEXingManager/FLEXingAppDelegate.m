@@ -136,6 +136,10 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
                         exception.name ?: @"", exception.reason ?: @"", stack ?: @""]);
 }
 
+@interface FLEXingAppDelegate ()
+- (void)deliverImportedFileURL:(NSURL *)url attempt:(NSInteger)attempt;
+@end
+
 @implementation FLEXingAppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -314,8 +318,27 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     lastPath = path;
     lastTime = now;
 
+    FLEXingTraceLaunch(@"manager.openfile.received",
+                       [NSString stringWithFormat:@"name=%@ state=%ld path=%@",
+                        url.lastPathComponent ?: @"", (long)UIApplication.sharedApplication.applicationState, path]);
+    [self deliverImportedFileURL:url attempt:0];
+}
+
+/// 冷启动 / 转场期间窗口根控制器可能还没就绪：以前直接 return 会导致「打开文件完全没反应」，
+/// 这里短间隔重试若干次，仍不就绪才放弃并写 trace 便于诊断。
+- (void)deliverImportedFileURL:(NSURL *)url attempt:(NSInteger)attempt {
     UIViewController *root = self.window.rootViewController;
-    if (![root isKindOfClass:FLEXingTabBarController.class]) return;
+    if (![root isKindOfClass:FLEXingTabBarController.class]) {
+        if (attempt < 20) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [self deliverImportedFileURL:url attempt:attempt + 1];
+            });
+        } else {
+            FLEXingTraceLaunch(@"manager.openfile.root-not-ready", url.lastPathComponent ?: @"");
+        }
+        return;
+    }
     FLEXingTabBarController *tabBar = (FLEXingTabBarController *)root;
 
     void (^beginImport)(void) = ^{

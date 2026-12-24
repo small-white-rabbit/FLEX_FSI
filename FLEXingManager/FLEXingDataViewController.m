@@ -17,6 +17,7 @@
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingShareCenter.h"
 #import "../Shared/FLEXingShareInbox.h"
+#import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingNavigationController.h"
 #import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Shared/FLEXingNetworkRuleModel.h"
@@ -44,7 +45,75 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 - (void)importShareInboxItemAtPath:(NSString *)path;
 - (void)applyDisplayMode:(NSInteger)mode;
 - (void)modeControlChanged:(UISegmentedControl *)sender;
+- (void)routeImportedPayload:(NSData *)payload
+                     rawData:(NSData *)rawData
+                  sourceName:(NSString *)sourceName
+             fallbackToNetwork:(BOOL)fallbackToNetwork;
 @end
+
+/// 外部导入文件的内容类型（用于「用 FLEXing 打开」/ 文件选择器自动识别）。
+typedef NS_ENUM(NSInteger, FLEXingExternalImportKind) {
+    FLEXingExternalImportKindUnknown = 0,
+    FLEXingExternalImportKindMethodRules = 1,   // 方法规则 JSON / Flex3 patches.plist
+    FLEXingExternalImportKindNetworkRules = 2,  // 网络规则 / 订阅导出 JSON / 文本规则
+};
+
+/// 判断一份已解压数据是方法规则还是网络规则 / 订阅：
+///   · 方法规则：JSON 数组 / 单对象 / {"rules":[...]}，对象带 bundleIdentifier / ruleUUID /
+///     className+selector / typeEncoding 等字段；或 Flex3 patches.plist（非 JSON）。
+///   · 网络规则：FLEXing 网络规则/订阅导出 JSON、sing-box JSON、Loon/Surge/Clash/AdGuard/
+///     hosts/Dnsmasq 等文本规则。
+static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload) {
+    if (payload.length == 0) return FLEXingExternalImportKindUnknown;
+
+    id json = [NSJSONSerialization JSONObjectWithData:payload options:0 error:nil];
+    if (json) {
+        NSArray *candidates = nil;
+        if ([json isKindOfClass:NSArray.class]) {
+            candidates = json;
+        } else if ([json isKindOfClass:NSDictionary.class]) {
+            NSDictionary *dict = json;
+            candidates = [dict[@"rules"] isKindOfClass:NSArray.class] ? dict[@"rules"] : @[dict];
+        }
+        for (id item in candidates ?: @[]) {
+            if (![item isKindOfClass:NSDictionary.class]) continue;
+            NSDictionary *dict = item;
+            if (dict[@"bundleIdentifier"] != nil || dict[@"ruleUUID"] != nil ||
+                dict[@"typeEncoding"] != nil ||
+                (dict[@"className"] != nil && dict[@"selector"] != nil)) {
+                return FLEXingExternalImportKindMethodRules;
+            }
+        }
+        if (FLEXingNetworkRulesFromJSONObject(json).count > 0 ||
+            [FLEXingNetworkRuleStore subscriptionsFromJSONObject:json].count > 0) {
+            return FLEXingExternalImportKindNetworkRules;
+        }
+        if ([json isKindOfClass:NSDictionary.class]) {
+            NSDictionary *dict = json;
+            if ([dict[@"networkRules"] isKindOfClass:NSArray.class] ||
+                [dict[@"localRules"] isKindOfClass:NSArray.class] ||
+                [dict[@"subscriptions"] isKindOfClass:NSArray.class] ||
+                [dict[@"appOverrides"] isKindOfClass:NSDictionary.class]) {
+                return FLEXingExternalImportKindNetworkRules;
+            }
+        }
+    }
+
+    // 非 JSON（或 JSON 解析失败）：先试 Flex3 patches.plist，再试网络规则文本。
+    NSUInteger flex3Skipped = 0;
+    if ([FLEXingRuleStore rulesFromFlex3PlistData:payload skipped:&flex3Skipped].count > 0) {
+        return FLEXingExternalImportKindMethodRules;
+    }
+    NSString *text = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
+    if (!text) {
+        NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
+        text = [[NSString alloc] initWithData:payload encoding:gb];
+    }
+    if (text.length > 0 && FLEXingNetworkRulesFromText(text, NULL).count > 0) {
+        return FLEXingExternalImportKindNetworkRules;
+    }
+    return FLEXingExternalImportKindUnknown;
+}
 
 @implementation FLEXingDataViewController
 
@@ -188,11 +257,17 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
         [self showAlert:@"读取失败" message:@"无法读取所选文件。"];
         return;
     }
-    if (isNetwork) {
-        [self importNetworkData:data sourceName:url.lastPathComponent ?: @"文件"];
-    } else {
-        [self importJSONData:data sourceName:url.lastPathComponent ?: @"文件"];
+    // 自动识别内容类型：选错入口（例如在方法规则分页选了网络规则文件）也能正确导入。
+    NSError *gunzipError = nil;
+    NSData *payload = FLEXingGunzipIfNeeded(data, &gunzipError);
+    if (!payload) {
+        [self showAlert:@"解压失败" message:gunzipError.localizedDescription ?: @"压缩文件损坏。"];
+        return;
     }
+    [self routeImportedPayload:payload
+                       rawData:data
+                    sourceName:url.lastPathComponent ?: @"文件"
+               fallbackToNetwork:isNetwork];
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
@@ -395,7 +470,7 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 }
 
 /// 「用 FLEXing 打开」：系统把文件送进本 App（通常是容器的 Documents/Inbox），
-/// 读取后直接复用文件导入的解析 → 预览链路。
+/// 读取后按内容自动识别方法规则 / 网络规则（含订阅与文本规则），切到对应分页并走对应导入链路。
 - (void)importExternalFileAtURL:(NSURL *)url {
     if (!url.isFileURL) return;
 
@@ -403,15 +478,53 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
     NSData *data = [NSData dataWithContentsOfURL:url];
     if (accessing) [url stopAccessingSecurityScopedResource];
 
+    NSString *sourceName = url.lastPathComponent ?: @"文件";
     if (!data) {
+        FLEXingTraceLaunch(@"manager.importfile.read-failed", url.path ?: @"");
         [self showAlert:@"读取失败"
-                 message:[NSString stringWithFormat:@"无法读取「%@」。", url.lastPathComponent ?: @"文件"]];
+                 message:[NSString stringWithFormat:@"无法读取「%@」。", sourceName]];
         return;
     }
-    // 「用 FLEXing 打开」走方法规则导入链路，先切到方法规则分页。
-    [self applyDisplayMode:0];
+    FLEXingTraceLaunch(@"manager.importfile.received",
+                       [NSString stringWithFormat:@"name=%@ bytes=%lu",
+                        sourceName, (unsigned long)data.length]);
+
+    NSError *gunzipError = nil;
+    NSData *payload = FLEXingGunzipIfNeeded(data, &gunzipError);
+    if (!payload) {
+        [self showAlert:@"解压失败" message:gunzipError.localizedDescription ?: @"压缩文件损坏。"];
+        return;
+    }
+    [self routeImportedPayload:payload rawData:data sourceName:sourceName fallbackToNetwork:NO];
+}
+
+/// 自动识别后的统一分流：方法规则 → 方法规则分页 + JSON/Flex3 导入；
+/// 网络规则 / 订阅 → 网络规则分页 + 网络规则导入；无法识别时按调用方原分页兜底。
+- (void)routeImportedPayload:(NSData *)payload
+                     rawData:(NSData *)rawData
+                  sourceName:(NSString *)sourceName
+           fallbackToNetwork:(BOOL)fallbackToNetwork {
+    FLEXingExternalImportKind kind = FLEXingClassifyImportedPayload(payload);
+    FLEXingTraceLaunch(@"manager.importfile.classified",
+                       [NSString stringWithFormat:@"name=%@ kind=%ld fallbackNetwork=%@",
+                        sourceName ?: @"", (long)kind, fallbackToNetwork ? @"YES" : @"NO"]);
+
+    BOOL network = (kind == FLEXingExternalImportKindNetworkRules) ||
+                   (kind == FLEXingExternalImportKindUnknown && fallbackToNetwork);
+    if (kind == FLEXingExternalImportKindUnknown && !fallbackToNetwork) {
+        [self showAlert:@"无法识别的文件"
+                 message:[NSString stringWithFormat:
+                          @"「%@」既不是 FLEXing 方法规则 JSON / Flex3 patches.plist，也不是可识别的网络规则或订阅配置。\n\n支持：FLEXing 导出的方法规则 JSON（数组 / {\"rules\":[...]}）、Flex3 patches.plist、FLEXing 网络规则与订阅导出 JSON，以及 Loon / Surge / Clash / AdGuard / hosts / sing-box 等规则文本。",
+                          sourceName ?: @"文件"]];
+        return;
+    }
+    [self applyDisplayMode:network ? 1 : 0];
     [self reloadData];
-    [self importJSONData:data sourceName:url.lastPathComponent ?: @"文件"];
+    if (network) {
+        [self importNetworkData:rawData sourceName:sourceName];
+    } else {
+        [self importJSONData:rawData sourceName:sourceName];
+    }
 }
 
 - (void)importJSONData:(NSData *)data sourceName:(NSString *)sourceName {

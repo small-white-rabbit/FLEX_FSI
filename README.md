@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.18-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.19-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -689,6 +689,12 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.19：「用 FLEXing 打开」外部文件自动识别方法规则 / 网络规则；修复冷启动打开文件偶尔无反应**
+
+- 自动识别：`FLEXingDataViewController` 新增内容分类（`FLEXingClassifyImportedPayload`），读取外部文件（含 `.json.gz` 自动解压）后自动判断是**方法规则**（FLEXing 方法规则 JSON 数组 / 单对象 / `{"rules":[...]}`、Flex3 patches.plist）还是**网络规则 / 订阅**（FLEXing 网络规则与订阅导出 JSON、sing-box JSON，以及 Loon / Surge / Clash / AdGuard / hosts / Dnsmasq 等文本规则）：方法规则切到「方法规则」分页并进预览勾选导入；网络规则切到「网络规则」分页并进网络规则确认导入；无法识别时给出包含支持格式的提示。文件选择器（含分享收件箱导入）同样先自动识别，选错入口也能正确导入。
+- 修复「打开文件完全没反应」：`FLEXingAppDelegate` 的 `openImportedFileURL:` 在冷启动 / 转场期间根控制器尚未就绪时以前直接 `return`，现在短间隔重试最多 2 秒并写入 `manager.openfile.received` / `manager.openfile.root-not-ready` 启动 trace；导入链路补充 `manager.importfile.received` / `manager.importfile.classified` / `manager.importfile.read-failed` trace，便于诊断文件是否送达 App 以及被识别成哪类规则。
+- 版本 3.7.19（control / 两个 Info.plist / README 徽章+章节）。
 
 **3.7.18：修复宿主越狱检测插件 hook fileExistsAtPath: 导致 FLEX 面板打不开、规则读不到**
 
