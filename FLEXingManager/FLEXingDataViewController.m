@@ -16,7 +16,6 @@
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingShareCenter.h"
-#import "../Shared/FLEXingShareInbox.h"
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingNavigationController.h"
 #import "../Shared/FLEXingNetworkRuleStore.h"
@@ -41,8 +40,6 @@ static NSString *FLEXingExportFileSlug(NSString *appName, NSString *bundleID) {
 /// 0 = 方法规则分页，1 = 网络规则分页（订阅管理独立在页面顶部，不随分页切换）。
 @property (nonatomic, assign) NSInteger displayMode;
 @property (nonatomic, strong) UISegmentedControl *modeControl;
-- (void)openShareInboxTapped;
-- (void)importShareInboxItemAtPath:(NSString *)path;
 - (void)applyDisplayMode:(NSInteger)mode;
 - (void)modeControlChanged:(UISegmentedControl *)sender;
 - (void)routeImportedPayload:(NSData *)payload
@@ -191,11 +188,6 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
 
 - (void)handleRoute:(NSString *)route {
     NSString *normalized = [route isKindOfClass:NSString.class] ? route.lowercaseString : @"";
-    // flexing://import：分享扩展保存后唤起管理端，直接接住最新分享文件进导入预览。
-    if (normalized.length == 0 || [normalized isEqualToString:@"import"] || [normalized isEqualToString:@"share"]) {
-        [self autoImportNewestShareInboxItemIfNeeded];
-        return;
-    }
     if ([normalized isEqualToString:@"subscriptions"]) {
         [self openSubscriptions];
     } else if ([normalized isEqualToString:@"test"]) {
@@ -474,42 +466,6 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
                       (unsigned long)localCount, (unsigned long)subCount]];
 }
 
-/// 「用 FLEXing 打开」：系统把文件送进本 App（通常是容器的 Documents/Inbox），
-/// 读取后按内容自动识别方法规则 / 网络规则（含订阅与文本规则），切到对应分页并走对应导入链路。
-- (void)importExternalFileAtURL:(NSURL *)url {
-    if (!url.isFileURL) return;
-    // Inbox 兜底扫描与 openURL 回调可能同时命中同一个文件，先处理的会把它删掉；
-    // 文件已不存在时静默返回，不再弹「读取失败」。
-    if (!FLEXingPathExists(url.path)) return;
-
-    BOOL accessing = [url startAccessingSecurityScopedResource];
-    NSData *data = [NSData dataWithContentsOfURL:url];
-    if (accessing) [url stopAccessingSecurityScopedResource];
-
-    NSString *sourceName = url.lastPathComponent ?: @"文件";
-    if (!data) {
-        FLEXingTraceLaunch(@"manager.importfile.read-failed", url.path ?: @"");
-        [self showAlert:@"读取失败"
-                 message:[NSString stringWithFormat:@"无法读取「%@」。", sourceName]];
-        return;
-    }
-    FLEXingTraceLaunch(@"manager.importfile.received",
-                       [NSString stringWithFormat:@"name=%@ bytes=%lu",
-                        sourceName, (unsigned long)data.length]);
-    // Inbox 里的文件读完即清理，避免下次回前台被兜底扫描重复导入。
-    if ([url.path rangeOfString:@"/Documents/Inbox/"].location != NSNotFound) {
-        [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
-    }
-
-    NSError *gunzipError = nil;
-    NSData *payload = FLEXingGunzipIfNeeded(data, &gunzipError);
-    if (!payload) {
-        [self showAlert:@"解压失败" message:gunzipError.localizedDescription ?: @"压缩文件损坏。"];
-        return;
-    }
-    [self routeImportedPayload:payload rawData:data sourceName:sourceName fallbackToNetwork:NO];
-}
-
 /// 自动识别后的统一分流：方法规则 → 方法规则分页 + JSON/Flex3 导入；
 /// 网络规则 / 订阅 → 网络规则分页 + 网络规则导入；无法识别时按调用方原分页兜底。
 - (void)routeImportedPayload:(NSData *)payload
@@ -779,12 +735,12 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     if (self.displayMode == 1) {
         return @"网络规则与方法 Hook 规则完全独立；订阅管理已单独放在本页顶部入口。网络规则分页集中管理：网络规则管理（新增 / 编辑 / 启停 / 删除）、网络规则匹配测试与导入导出。支持导入 Loon / Surge / Shadowrocket 模块与规则集（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / URL-REGEX）、Quantumult X、Clash YAML、AdGuard、hosts（含 RouterOS AdList）、Dnsmasq / SmartDNS / mosDNS / geosite 文本、sing-box JSON、网络规则 JSON 与订阅配置；订阅按 URL 去重合并，规则按去重键合并并保留本地已有启停。在目标 App 的 FLEX 面板「FlexPatch — 网络规则」里探测并添加的规则也会同步到本页。导出为统一 JSON 包（本地规则 + 订阅源及规则），可再次导入。";
     }
-    return @"导入会先进入预览页，可逐条勾选后再写入；同 UUID 或同目标规则自动合并去重，并保留本地的启停与置顶状态。导出默认包含全部本地规则，也可多选指定 App 只导出它们的规则；导出为紧凑 JSON（省掉默认字段，导入端自动补齐，与原规则读回一致），也可在导出页开启 gzip 压缩（.json.gz，体积约 1/10，导入时自动解压）。导出后可选「系统分享面板」或「存储到文件」，系统面板点「更多」若在本机闪退，请改用「存储到文件」。其它 App 分享进来的内容会先落在「分享收件箱」。";
+    return @"导入会先进入预览页，可逐条勾选后再写入；同 UUID 或同目标规则自动合并去重，并保留本地的启停与置顶状态。导出默认包含全部本地规则，也可多选指定 App 只导出它们的规则；导出为紧凑 JSON（省掉默认字段，导入端自动补齐，与原规则读回一致），也可在导出页开启 gzip 压缩（.json.gz，体积约 1/10，导入时自动解压）。导出后可选「系统分享面板」或「存储到文件」，系统面板点「更多」若在本机闪退，请改用「存储到文件」。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    return self.displayMode == 1 ? 6 : 5;
+    return self.displayMode == 1 ? 6 : 4;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -848,14 +804,6 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     } else if (indexPath.row == 3) {
         cell.textLabel.text = @"复制规则 JSON 到剪贴板";
         cell.detailTextLabel.text = @"复制全部本地规则，适合直接粘贴到聊天或文本编辑";
-    } else {
-        NSUInteger inboxCount = FLEXingShareInboxItemCount();
-        cell.textLabel.text = inboxCount > 0
-            ? [NSString stringWithFormat:@"分享收件箱（%lu 个文件）", (unsigned long)inboxCount]
-            : @"分享收件箱";
-        cell.detailTextLabel.text = inboxCount > 0
-            ? @"点开选择文件，逐条预览后导入"
-            : @"其它 App 里「分享 → 更多 → 分享到 FLEXing」的内容会出现在这里";
     }
     return cell;
 }
@@ -882,91 +830,6 @@ static FLEXingExternalImportKind FLEXingClassifyImportedPayload(NSData *payload)
     else if (indexPath.row == 1) [self importFromFileTapped];
     else if (indexPath.row == 2) [self exportRulesAsFile];
     else if (indexPath.row == 3) [self copyRulesToPasteboard];
-    else [self openShareInboxTapped];
-}
-
-#pragma mark - 分享收件箱（分享扩展写入）
-
-- (void)openShareInboxTapped {
-    NSArray<NSDictionary *> *items = FLEXingShareInboxItems();
-    if (items.count == 0) {
-        FLEXingShowNotice(@"分享收件箱是空的",
-                          @"在相册 / 文件 / 其它 App 里点「分享」→「更多」→「分享到 FLEXing」，"
-                          @"内容就会存到这里，再从这里逐条导入。");
-        return;
-    }
-
-    NSString *title = [NSString stringWithFormat:@"分享收件箱（%lu 个文件）", (unsigned long)items.count];
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title
-                                                                   message:@"选择要导入的文件"
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-
-    NSUInteger limit = MIN(items.count, 8);
-    for (NSUInteger index = 0; index < limit; index++) {
-        NSDictionary *item = items[index];
-        NSString *name = item[@"name"] ?: @"";
-        long long size = [item[@"size"] longLongValue];
-        NSString *sizeText = [NSByteCountFormatter stringFromByteCount:size
-                                                            countStyle:NSByteCountFormatterCountStyleFile];
-        NSString *rowTitle = [NSString stringWithFormat:@"%@ · %@", name, sizeText];
-        [sheet addAction:[UIAlertAction actionWithTitle:rowTitle
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(UIAlertAction *action) {
-            [self importShareInboxItemAtPath:item[@"path"]];
-        }]];
-    }
-
-    [sheet addAction:[UIAlertAction actionWithTitle:@"清除全部收件箱"
-                                              style:UIAlertActionStyleDestructive
-                                            handler:^(UIAlertAction *action) {
-        FLEXingShowConfirm(@"清除分享收件箱",
-                           @"收件箱里的文件会全部删除，已导入的规则不受影响。",
-                           @"清除", @"取消", YES, ^{
-            NSUInteger removed = FLEXingShareInboxClearAll();
-            [self reloadData];
-            FLEXingShowNotice(@"已清除", [NSString stringWithFormat:@"删除了 %lu 个文件。", (unsigned long)removed]);
-        });
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = self.view;
-    sheet.popoverPresentationController.sourceRect =
-        CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
-    [self presentViewController:sheet animated:YES completion:nil];
-}
-
-- (void)importShareInboxItemAtPath:(NSString *)path {
-    if (path.length == 0) return;
-
-    // 不再按扩展名硬拦：分享扩展拿到的临时文件可能没有扩展名（已在落盘时按内容补齐），
-    // 统一交给文件导入链路按内容分类，识别不了会给出「无法识别的文件」提示。
-    // 复用文件导入同一条链路：读 → 解析（JSON / Flex3 plist）→ 预览页勾选写入。
-    [self documentPicker:nil didPickDocumentsAtURLs:@[[NSURL fileURLWithPath:path]]];
-}
-
-/// 分享扩展 → 打开 FLEXing 时的自动导入：取收件箱里最新一条可导入文件直接进预览。
-/// 用路径做去重标记：同一条文件只自动弹一次，用户取消/返回后不会再被反复弹窗。
-- (void)autoImportNewestShareInboxItemIfNeeded {
-    NSArray<NSDictionary *> *items = FLEXingShareInboxItems();
-    if (items.count == 0) return;
-    NSDictionary *newest = items.firstObject;
-    NSString *path = [newest[@"path"] isKindOfClass:NSString.class] ? newest[@"path"] : nil;
-    if (path.length == 0) return;
-
-    // 先按内容判断是否可识别（方法规则 / 网络规则 / 订阅），图片等无关文件不自动弹窗，
-    // 留在收件箱里由用户手动处理。
-    NSData *data = [NSData dataWithContentsOfFile:path];
-    if (data.length == 0) return;
-    NSData *payload = FLEXingGunzipIfNeeded(data, nil) ?: data;
-    if (FLEXingClassifyImportedPayload(payload) == FLEXingExternalImportKindUnknown) return;
-
-    static NSString * const autoPromptedPathKey = @"FLEXingShareInboxLastAutoImportPath";
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    if ([[defaults stringForKey:autoPromptedPathKey] isEqualToString:path]) return;
-    [defaults setObject:path forKey:autoPromptedPathKey];
-
-    FLEXingTraceLaunch(@"manager.shareinbox.auto",
-                       [NSString stringWithFormat:@"name=%@", path.lastPathComponent ?: @""]);
-    [self importShareInboxItemAtPath:path];
 }
 
 #pragma mark - Utilities

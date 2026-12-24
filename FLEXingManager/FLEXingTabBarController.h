@@ -13,10 +13,6 @@
 
 @interface FLEXingTabBarController : UITabBarController
 
-/// 「用 FLEXing 打开」文件：切到「导入导出」页并把文件交给该页的文件导入链路。
-- (void)openImportForFileURL:(NSURL *)url;
-/// 分享扩展保存内容后打开管理端：切到「导入导出」页并自动弹出最新分享文件的导入预览。
-- (void)openShareInboxAutoImport;
 /// flexing:// 路由：切到「导入导出」页并打开对应功能（network / subscriptions / test）。
 - (void)openRoute:(NSString *)route;
 

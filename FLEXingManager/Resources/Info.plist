@@ -10,26 +10,6 @@
 	<string>FLEXingManager</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.github.devnoname120.flexing.manager</string>
-	<!-- 「用 FLEXing 打开」注册：声明可接收规则 JSON / plist / 文本，
-	     文件管理器或其它 App 的「打开方式」里才会出现 FLEXing。 -->
-	<key>CFBundleDocumentTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeName</key>
-			<string>FLEXing 规则文件</string>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>LSHandlerRank</key>
-			<string>Alternate</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>public.json</string>
-				<string>com.apple.property-list</string>
-				<string>public.plain-text</string>
-				<string>public.data</string>
-			</array>
-		</dict>
-	</array>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -37,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.7.24</string>
+	<string>3.7.25</string>
 	<key>CFBundleVersion</key>
-	<string>3.7.24</string>
+	<string>3.7.25</string>
 	<!-- 独立联网（3.2.0）：订阅源允许 http/https，关闭 ATS 对明文 HTTP 的拦截，
 	     否则用户填 http:// 订阅地址时 NSURLSession 会直接报 ATS 错误。 -->
 	<key>NSAppTransportSecurity</key>
@@ -61,9 +41,6 @@
 		</dict>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
-	<true/>
-	<!-- 允许文件 App 以「原地打开」方式把规则文件直接交给 FLEXing（同时仍保留拷贝到 Inbox 的方式）。 -->
-	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>

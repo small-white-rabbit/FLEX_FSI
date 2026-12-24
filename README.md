@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.7.24-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.7.25-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -113,7 +113,7 @@ FlexPatch 是面向 iOS 15 及以上越狱设备的插件：**按 App 授权注�
 2. **Flex3 式运行时规则** —— 跳过方法、覆盖返回值、改写参数、隐藏视图、过滤广告数组、坍陷空白行。
 3. **去广告链路** —— 全局广告探索打分、启动广告备用跳过、信息流数据层过滤，以及把广告残留空白行收掉的占位自愈。
 
-一个 `.deb` 里有两个产物：注入侧插件（`Tweak.xm`、`SpringBoard.xm`、`Patches/`、`Shared/`）和独立管理 App **FLEXing**（首页 · 测试台 · 导入导出 · 设置），另带一个分享扩展。
+一个 `.deb` 里有两个产物：注入侧插件（`Tweak.xm`、`SpringBoard.xm`、`Patches/`、`Shared/`）和独立管理 App **FLEXing**（首页 · 测试台 · 导入导出 · 设置）。
 
 ### 关键能力
 
@@ -438,11 +438,10 @@ F6 接管的是「**已看不见的行，把行高收掉**」，它不负责隐�
 | 拷贝到剪贴板 | `UIPasteboard` | 规则 JSON、路径报告、使用说明这种文本 |
 
 - **为什么不是只有系统面板**：点开后的「更多」一层由系统 ShareSheetUI 自己渲染，是本机最容易崩的一层（管理 App 是 `platform-application` + `no-sandbox` 的非常规 App，没有沙盒容器也没有 Scene 清单）。所以分享改成先出一个自绘的不透明菜单（`FLEXingPresentShareMenu`），把三条通道都摆出来；菜单窗口完全收起后才 `dispatch_async` 去弹系统面板，避免两层窗口同时转场。面板弹不出来时用 `FLEXingShowNotice` 明确告知并给出替代通道，不静默失败。
-- **分享进（Share Extension）**：`FLEXingShare.appex` 编进 `FLEXingManager.app/PlugIns/`，`NSExtensionPointIdentifier = com.apple.share-services`，接受文件 / 图片 / 视频 / 文本 / 网页链接。其它 App 里「分享 → 更多 → 分享到 FLEXing」后，内容落进 `<jbroot>/var/mobile/Library/Preferences/FLEXingShareInbox`，管理 App「导入导出 → 分享收件箱」列出文件、逐条预览导入（复用现成的 JSON / Flex3 plist 导入链路），也可一键清空。
-- **扩展与 App 写同一份数据**：扩展用 `FLEXingShare.entitlements`（`platform-application` + `no-sandbox`）签名，并且用 `-DFLEXING_MANAGER_APP=1` 编译——扩展也在 App 包里，硬链 `libroothide.dylib` 会和 P7 一样在启动瞬间 abort；jbroot 由 `FLEXingResolveRootPath` 运行时解析（解析器已支持剥离 `/PlugIns/` 一层）。
+- **不再提供「分享到 FLEXing / 用 FLEXing 打开」入口**（3.7.25 移除）：此前尝试过分享扩展（Share Extension）与文档类型（`CFBundleDocumentTypes`）两条路径，前者受系统扩展进程限制、后者在文件管理器里入口不稳定，长期无法做到点一下就直接进导入。现已整体删除：App 不再注册 `CFBundleDocumentTypes` / `LSSupportsOpeningDocumentsInPlace`，也不再处理文件 URL 的 `openURL`；规则统一走「导入导出 → 从文件导入规则 / 从剪贴板导入规则」。`flexing://` 路由（注入侧 FLEX 面板「在管理端打开」）保留。
 - **注入侧不再碰分享进程**：`%ctor` 在 `isLikelyUIProcess()` 之前先跑 `FLEX4BetaIsShareServiceProcess()`（`.appex` / `/PlugIns/` / `.xpc` / `com.apple.share*` / `com.apple.ShareSheet*` / `com.apple.UIKit.activityviewservice` / `com.apple.FileProvider*` 等）直接返回，不读共享偏好、不写 trace、不 `dlopen` FLEX。Logos 的 `%hook` 全部收进 `%group`，只在 `%ctor` 通过上述判定与准入门禁之后由幂等的 `…HooksOnce` 函数 `%init` —— 分享进程里一个钩子都不会装；其余钩子也都有 `initialized` / `flexpatchRulesActive` 门禁。
 - **崩溃可定位**：管理 App 启动即装 `NSSetUncaughtExceptionHandler`，异常名 / reason / 前 12 帧调用栈写进同一条启动 trace（`crash.exception`）；分享面板弹出 / 结束也各埋一条（`share.sheet.present` / `share.sheet.finish`）。「更多」闪退已按崩溃日志定点修掉（见 FAQ）：没有 GPU 的进程里由 `FLEXingCIContextGuard` 接管 `_MI_sharedIconCompositorContext` 并强制软件渲染，日志里会留下 `ci.iconctx` / `ci.guard` / `ci.guard.soft` 三条状态。
-- 安装包带 `postinst`：优先 `uicache -p /Applications/FLEXingManager.app` 精确注册（不可用或失败才回退 `uicache -a`），再以 SIGTERM 重启 `lsd` / `SpringBoard`（不用 `killall -9`，避免打断 LaunchServices 写注册表），否则分享面板里发现不了新扩展。每一步的失败原因都打到 stderr，脚本整体仍以 0 退出（注册失败不该让 dpkg 判安装失败，按日志手动 `uicache -p` 即可）。
+- 安装包带 `postinst`：优先 `uicache -p /Applications/FLEXingManager.app` 精确注册（不可用或失败才回退 `uicache -a`），再以 SIGTERM 重启 `lsd` / `SpringBoard`（不用 `killall -9`，避免打断 LaunchServices 写注册表），否则桌面图标与 LaunchServices 注册信息不会更新。每一步的失败原因都打到 stderr，脚本整体仍以 0 退出（注册失败不该让 dpkg 判安装失败，按日志手动 `uicache -p` 即可）。
 
 ---
 
@@ -588,16 +587,12 @@ FLEX_FSI/
 │   ├── FLEXingConfig.h/.m      # 路径、trace 落盘、进程启动单调时钟
 │   ├── FLEXingNoticePanel.h/.m # 自绘提示 / 二次确认面板（不透明、独立高层级窗口）
 │   ├── FLEXingShareCenter.h/.m # 统一分享出口：自绘三通道菜单 + 系统面板 + 文档导出
-│   ├── FLEXingShareInbox.h/.m  # 分享收件箱（扩展写入 / 管理 App 读取）
 │   └── FLEXingPathSearch.h/.m  # 全站空格分层搜索匹配器
 ├── FLEXingManager/              # 独立管理 App（首页/测试台/导入导出/设置）
 │   ├── FLEXingUsageViewController.m       # 设置 → 使用说明（App 内文档）
 │   ├── FLEXingAppWheelView.m              # 测试台 App 图标滚轮
 │   └── Resources/               # App 图标与 Info.plist
-├── FLEXingShare/                # 分享扩展（FLEXingManager.app/PlugIns/FLEXingShare.appex）
-│   ├── FLEXingShareViewController.m       # 「分享到 FLEXing」落盘 UI
-│   └── Resources/Info.plist     # NSExtension（com.apple.share-services）
-├── postinst                     # 安装后注册扩展：uicache -p（回退 -a）+ SIGTERM 重启 lsd / SpringBoard
+├── postinst                     # 安装后注册 App：uicache -p（回退 -a）+ SIGTERM 重启 lsd / SpringBoard
 ├── tools/                       # 三个 FLEX .patch、plist 生成脚本、CI 辅助
 ├── libflex/                     # FLEX 子模块（vendored）
 ├── libreflex/                   # Reflex 子模块
@@ -689,6 +684,13 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.7.25：移除「分享到 FLEXing / 用管理端打开」入口，统一改用「导入导出 → 从文件导入」**
+
+- 删除分享扩展 `FLEXingShare.appex`（源码、target、PlugIns 打包、entitlements、postinst 里的扩展说明）与 `Shared/FLEXingShareInbox`；管理端不再注册 `CFBundleDocumentTypes` / `LSSupportsOpeningDocumentsInPlace`，文件管理器的「打开方式 / 分享」里不会再出现 FLEXing。
+- 管理端移除文件 URL 的 `openURL` / `launchOptions` 处理、`Documents/Inbox` 扫描、分享收件箱自动导入，以及「导入导出」页的「分享收件箱」行；保留 `flexing://` 路由（network / subscriptions / test）供注入侧 FLEX 面板「在管理端打开」使用。
+- 规则导入入口保持为「从文件导入规则」「从剪贴板导入规则」（文件选择器仍按内容自动识别方法规则 / 网络规则并分流）。
+- 版本 3.7.25（control / Info.plist / README 徽章+章节）。
 
 **3.7.24：修复分享进来的文件没有扩展名导致只显示文件 URL、打不开/不自动导入**
 
