@@ -27,6 +27,10 @@ static NSInteger gLATDismissBlocks = 0;
 static NSInteger gLATTimersCaptured = 0;
 static NSInteger gLATTimerFires = 0;
 static NSInteger gLATEndCalls = 0;
+static NSInteger gLATTimerFinishCalls = 0;   // S2T：主动调用计时到点方法次数（GCD timer 兜底）
+// S1/S2T 多轮换候选记录：owner（弱键）→ @{ selector: 上次调用 systemUptime }。
+// 替代原来「一个 owner 终身只能调一次」的做法：画面被规则藏掉而窗口仍在时，下一轮可换其它结束方法。
+static NSMapTable *gLATS1TriedMap = nil;
 static BOOL gLATRuleHandledLaunch = NO;
 static NSMutableArray<NSString *> *gLATLog;
 static NSString *gLATDowngradeNote;
@@ -732,6 +736,7 @@ void FLEXingLaunchAdTerminatorTeardown(void) {
     [gLATDeferredFlowKeys removeAllObjects];
     gLATStrongInstalled = 0;
     gLATRuleHandledLaunch = NO;
+    if (gLATS1TriedMap) [gLATS1TriedMap removeAllObjects];
 }
 
 #pragma mark - S2：定时器记录
@@ -919,9 +924,148 @@ static NSInteger FLEXingLATFireSplashTimers(NSOrderedSet *owners) {
 
 #pragma mark - S1：拥有者链 + 结束方法
 
+static BOOL FLEXingLATNameLooksLaunch(NSString *name);
+
+static NSMapTable *FLEXingLATS1TriedMapRef(void) {
+    @synchronized ([NSNull null]) {
+        if (!gLATS1TriedMap) {
+            gLATS1TriedMap = [NSMapTable weakToStrongObjectsMapTable];
+        }
+        return gLATS1TriedMap;
+    }
+}
+
+/// 排除 FLEX 自身悬浮窗与键盘 / 输入特效 / 状态栏系统浮层窗口（不依赖外部类名硬编码）。
+static BOOL FLEXingLATWindowIsOverlayOrFLEX(UIWindow *w) {
+    if (!w) return YES;
+    NSString *cn = NSStringFromClass(w.class) ?: @"";
+    if ([cn hasPrefix:@"FLEX"]) return YES;
+    NSString *lower = cn.lowercaseString;
+    return [lower containsString:@"keyboard"] || [lower containsString:@"texteffects"] ||
+           [lower containsString:@"statusbar"] || [lower containsString:@"candidatetoolbar"];
+}
+
+/// 视图自身与祖先（到 w 为止）在屏幕上都可见。
+static BOOL FLEXingLATViewChainVisibleInWindow(UIView *v, UIWindow *w) {
+    if (!v) return NO;
+    UIView *cur = v;
+    NSInteger guard = 0;
+    while (cur && guard++ < 16) {
+        if (cur.hidden || cur.alpha < 0.01) return NO;
+        if (cur == w) return YES;
+        cur = cur.superview;
+    }
+    return NO;
+}
+
+static BOOL FLEXingLATViewClassIsLaunchShell(NSString *clsName) {
+    if (clsName.length == 0) return NO;
+    if (FLEXingLaunchAdTerminatorClassLooksLaunch(clsName) || FLEXingLATNameLooksLaunch(clsName)) return YES;
+    NSString *lower = clsName.lowercaseString;
+    return [lower containsString:@"splash"] || [lower containsString:@"kaiping"];
+}
+
+/// 收集当前 App 中「承载开屏会话的窗口」及窗口树里的开屏视图（含被规则 hidden 的开屏广告视图）。
+/// 为什么必须看 hidden 子视图：规则把 MTBSplashAdView 之类藏掉后，外层仍是普通 UIWindow +
+/// logo 容器 VC（类名不带 splash），只看可见性会以为开屏已经没了，实际窗口还在后台等计时。
+static void FLEXingLATCollectLaunchSessionWindows(NSMutableArray<UIWindow *> *outWindows,
+                                                  NSMutableArray<UIView *> *outLaunchViews) {
+    if (!NSThread.isMainThread || !outWindows || !outLaunchViews) return;
+    CGRect screenB = [UIScreen mainScreen].bounds;
+    if (screenB.size.width <= 0 || screenB.size.height <= 0) return;
+    NSArray<UIWindow *> *all = UIApplication.sharedApplication.windows;
+    NSInteger scannedWin = 0;
+    for (UIWindow *w in all) {
+        if (![w isKindOfClass:UIWindow.class] || FLEXingLATWindowIsOverlayOrFLEX(w)) continue;
+        if (w.bounds.size.width < screenB.size.width * 0.7 || w.bounds.size.height < screenB.size.height * 0.7) continue;
+        if (++scannedWin > 16) break;
+
+        NSString *wcls = NSStringFromClass(w.class) ?: @"";
+        NSString *ident = (w.accessibilityIdentifier ?: @"").lowercaseString;
+        UIViewController *topVC = w.rootViewController;
+        NSInteger vguard = 0;
+        while (topVC && topVC.presentedViewController && !topVC.presentedViewController.isBeingDismissed && vguard++ < 8) {
+            topVC = topVC.presentedViewController;
+        }
+        NSString *topVCCls = topVC ? (NSStringFromClass(topVC.class) ?: @"") : @"";
+        BOOL shellHit = [ident containsString:@"splash"] || [ident containsString:@"kaiping"] ||
+                        [ident containsString:@"launchwindow"] ||
+                        FLEXingLATNameLooksLaunch(wcls) ||
+                        (w.rootViewController && (FLEXingLATNameLooksLaunch(NSStringFromClass(w.rootViewController.class)) ||
+                                                 FLEXingLaunchAdTerminatorClassLooksLaunch(NSStringFromClass(w.rootViewController.class)))) ||
+                        (topVC && (FLEXingLATNameLooksLaunch(topVCCls) || FLEXingLaunchAdTerminatorClassLooksLaunch(topVCCls)));
+
+        NSMutableArray<UIView *> *winLaunchViews = [NSMutableArray array];
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:w];
+        NSInteger budget = 320;
+        while (stack.count > 0 && budget-- > 0) {
+            UIView *v = stack.lastObject;
+            [stack removeLastObject];
+            NSString *vcls = NSStringFromClass(v.class) ?: @"";
+            if (v != w && [v isKindOfClass:UIView.class] && !(v isKindOfClass:UIWindow.class) &&
+                FLEXingLATViewClassIsLaunchShell(vcls)) {
+                if (![winLaunchViews containsObject:v]) [winLaunchViews addObject:v];
+                if (winLaunchViews.count >= 12) continue;
+            }
+            for (UIView *sub in v.subviews) [stack addObject:sub];
+        }
+
+        if (shellHit || winLaunchViews.count > 0) {
+            if (![outWindows containsObject:w]) [outWindows addObject:w];
+            for (UIView *lv in winLaunchViews) {
+                if (![outLaunchViews containsObject:lv]) [outLaunchViews addObject:lv];
+            }
+        }
+    }
+}
+
+/// 从开屏视图 / VC / delegate 的安全 getter（0 参、@ 返回）发现会话管理器实例。
+/// 典型场景：Manager 不挂在 responder chain 上（只持有 window），但它会被 VC / view 的
+/// splashManager / adManager 引用，或 view 的 delegate 本身就是 Manager。
+static void FLEXingLATDiscoverSessionManagers(NSArray *seeds, NSMutableArray *outManagers) {
+    if (!outManagers) return;
+    for (id seed in seeds) {
+        if (!seed) continue;
+        NSString *seedCls = NSStringFromClass(object_getClass(seed)) ?: @"";
+        BOOL seedLooksLaunch = [seedCls.lowercaseString containsString:@"splash"] ||
+                               [seedCls.lowercaseString containsString:@"launch"] ||
+                               FLEXingLaunchAdTerminatorClassLooksLaunch(seedCls);
+        NSArray<NSString *> *keys = seedLooksLaunch
+            ? @[@"splashManager", @"splashAdManager", @"adManager", @"manager"] : @[];
+        for (NSString *key in keys) {
+            SEL getter = NSSelectorFromString(key);
+            Method m = FLEXingLATFindMethod(object_getClass(seed), getter, NULL);
+            if (!m || FLEXingLATReturnType(m) != '@' || method_getNumberOfArguments(m) != 2) continue;
+            @try {
+                id val = ((id (*)(id, SEL))objc_msgSend)(seed, getter);
+                if (!val || [val isKindOfClass:UIView.class]) continue;
+                NSString *mc = NSStringFromClass(object_getClass(val)) ?: @"";
+                NSString *ml = mc.lowercaseString;
+                if (([ml containsString:@"splash"] || [ml containsString:@"launch"] ||
+                     FLEXingLaunchAdTerminatorClassLooksLaunch(mc)) &&
+                    ![outManagers containsObject:val]) {
+                    [outManagers addObject:val];
+                }
+            } @catch (__unused NSException *e) {}
+        }
+        // 非 UIView 的 delegate 且类名像开屏管理器：也纳入候选
+        id d = FLEXingLATDelegateOf(seed);
+        if (d && ![d isKindOfClass:UIView.class]) {
+            NSString *dc = NSStringFromClass(object_getClass(d)) ?: @"";
+            if ((dc.lowercaseString.length > 0 && ([dc.lowercaseString containsString:@"splash"] ||
+                 FLEXingLaunchAdTerminatorClassLooksLaunch(dc))) &&
+                ![outManagers containsObject:d]) {
+                [outManagers addObject:d];
+            }
+        }
+    }
+}
+
 static NSOrderedSet *FLEXingLATOwnersForAnchor(UIView *anchor, NSMapTable *delegateOf) {
-    NSMutableOrderedSet *owners = [NSMutableOrderedSet orderedSet];
+    NSMutableOrderedSet *priority = [NSMutableOrderedSet orderedSet];  // 开屏视图 / Manager 优先调
+    NSMutableOrderedSet *owners = [NSMutableOrderedSet orderedSet];    // responder chain 常规拥有者
     NSMutableArray *adObjects = [NSMutableArray array];
+    NSMutableArray *seeds = [NSMutableArray array];
     UIResponder *r = anchor;
     NSInteger depth = 0;
     while (r && depth++ < 30) {
@@ -931,10 +1075,11 @@ static NSOrderedSet *FLEXingLATOwnersForAnchor(UIView *anchor, NSMapTable *deleg
             UIViewController *vc = (UIViewController *)r;
             if (vc.presentingViewController) [owners addObject:vc.presentingViewController];
             if (vc.parentViewController) [owners addObject:vc.parentViewController];
-            if (FLEXingLaunchAdTerminatorClassLooksLaunch(cn)) [adObjects addObject:r];
+            if (FLEXingLaunchAdTerminatorClassLooksLaunch(cn)) { [adObjects addObject:r]; [seeds addObject:r]; }
         } else if (FLEXingLaunchAdTerminatorClassLooksLaunch(cn)) {
             [owners addObject:r];
             [adObjects addObject:r];
+            [seeds addObject:r];
         }
         r = r.nextResponder;
     }
@@ -945,49 +1090,177 @@ static NSOrderedSet *FLEXingLATOwnersForAnchor(UIView *anchor, NSMapTable *deleg
         }
         if (window.rootViewController) [owners addObject:window.rootViewController];
     }
-    // 广告对象 / 广告 VC 的 delegate：SDK 结束回调的接收方
+
+    // 全窗口补齐开屏会话（即使外部 anchor 为 nil 或外层窗口名/VC 名不含 splash，如 splashWindow + PortraitVC）
+    NSMutableArray<UIWindow *> *sessionWindows = [NSMutableArray array];
+    NSMutableArray<UIView *> *launchViews = [NSMutableArray array];
+    FLEXingLATCollectLaunchSessionWindows(sessionWindows, launchViews);
+    for (UIWindow *w in sessionWindows) {
+        if (w.rootViewController) {
+            [owners addObject:w.rootViewController];
+            [seeds addObject:w.rootViewController];
+        }
+    }
+    for (UIView *lv in launchViews) {
+        [priority addObject:lv];
+        [seeds addObject:lv];
+        [adObjects addObject:lv];
+        if (delegateOf && ![delegateOf objectForKey:lv]) [delegateOf setObject:lv forKey:lv];
+    }
+
+    // 广告对象 / 广告 VC / 开屏视图的 delegate：SDK 结束回调的接收方（Manager 常在这里）
     for (id obj in [adObjects copy]) {
         id d = FLEXingLATDelegateOf(obj);
         if (d && ![d isKindOfClass:UIView.class]) {
-            [owners addObject:d];
+            if ([priority containsObject:obj]) [priority addObject:d];  // 放在对应开屏视图后优先尝试
+            else [owners addObject:d];
+            [seeds addObject:d];
             if (delegateOf && ![delegateOf objectForKey:d]) [delegateOf setObject:obj forKey:d];
         }
     }
+
+    NSMutableArray *managers = [NSMutableArray array];
+    FLEXingLATDiscoverSessionManagers(seeds, managers);
+    for (id m in managers) {
+        [priority addObject:m];
+        if (delegateOf && ![delegateOf objectForKey:m]) {
+            id adRef = launchViews.firstObject ?: (id)anchor;
+            if (adRef) [delegateOf setObject:adRef forKey:m];
+        }
+    }
+
+    NSMutableOrderedSet *merged = [[NSMutableOrderedSet alloc] initWithOrderedSet:priority];
+    for (id o in owners) [merged addObject:o];
     id appDelegate = UIApplication.sharedApplication.delegate;
-    if (appDelegate) [owners addObject:appDelegate];
-    return owners;
+    if (appDelegate) [merged addObject:appDelegate];
+    return merged;
+}
+
+/// 外部 anchor 为空 / 已脱窗时，自动找一个开屏会话锚点（优先被规则藏掉的开屏视图或开屏窗口 rootView）。
+static UIView *FLEXingLATFindSessionAnchorView(void) {
+    NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
+    NSMutableArray<UIView *> *launchViews = [NSMutableArray array];
+    FLEXingLATCollectLaunchSessionWindows(windows, launchViews);
+    if (launchViews.count > 0) return launchViews.firstObject;
+    for (UIWindow *w in windows) {
+        if (w.rootViewController.viewIfLoaded) return w.rootViewController.viewIfLoaded;
+        return w;
+    }
+    return nil;
+}
+
+/// 开屏遮挡窗口是否仍可见并盖在首页前（即使里面的广告 View 已被规则隐藏）。
+BOOL FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction(void) {
+    if (!NSThread.isMainThread) return NO;
+    CGRect screenB = [UIScreen mainScreen].bounds;
+    if (screenB.size.width <= 0 || screenB.size.height <= 0) return NO;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (![w isKindOfClass:UIWindow.class] || FLEXingLATWindowIsOverlayOrFLEX(w)) continue;
+        if (w.hidden || w.alpha < 0.01) continue;
+        if (w.bounds.size.width < screenB.size.width * 0.7 || w.bounds.size.height < screenB.size.height * 0.7) continue;
+        if (!w.rootViewController) continue;  // rootVC 已清空，窗口本体不再承载开屏
+
+        NSString *wcls = NSStringFromClass(w.class) ?: @"";
+        NSString *ident = (w.accessibilityIdentifier ?: @"").lowercaseString;
+        UIViewController *topVC = w.rootViewController;
+        NSInteger vguard = 0;
+        while (topVC && topVC.presentedViewController && !topVC.presentedViewController.isBeingDismissed && vguard++ < 8) {
+            topVC = topVC.presentedViewController;
+        }
+        NSString *topVCCls = topVC ? (NSStringFromClass(topVC.class) ?: @"") : @"";
+        BOOL shellHit = [ident containsString:@"splash"] || [ident containsString:@"kaiping"] ||
+                        [ident containsString:@"launchwindow"] ||
+                        FLEXingLATNameLooksLaunch(wcls) ||
+                        (topVC && (FLEXingLATNameLooksLaunch(topVCCls) || FLEXingLaunchAdTerminatorClassLooksLaunch(topVCCls)));
+
+        BOOL visibleLaunchViewHit = NO;
+        if (!shellHit) {
+            NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:w];
+            NSInteger budget = 260;
+            while (stack.count > 0 && budget-- > 0) {
+                UIView *v = stack.lastObject;
+                [stack removeLastObject];
+                if (v != w && v.hidden == NO) {
+                    NSString *vcls = NSStringFromClass(v.class) ?: @"";
+                    if (FLEXingLATViewClassIsLaunchShell(vcls) && FLEXingLATViewChainVisibleInWindow(v, w)) {
+                        CGRect r = [v convertRect:v.bounds toView:w];
+                        if (r.size.width >= w.bounds.size.width * 0.7 && r.size.height >= w.bounds.size.height * 0.7) {
+                            visibleLaunchViewHit = YES;
+                            break;
+                        }
+                    }
+                }
+                for (UIView *sub in v.subviews) [stack addObject:sub];
+            }
+        }
+        if (!shellHit && !visibleLaunchViewHit) continue;
+
+        // 必须确实盖在其它窗口上面（层级提升 / 是 keyWindow / 同容器 sibling 顺序在其它可见窗口之上），
+        // 避免 SDK 把 splashWindow 层级降到主窗口之后仍常驻时误判遮挡。
+        if (w.windowLevel > UIWindowLevelNormal + 0.5 || w.isKeyWindow) return YES;
+        UIView *container = w.superview;
+        if (container && w.windowLevel >= UIWindowLevelNormal - 0.5) {
+            NSArray<UIView *> *sibs = container.subviews;
+            NSUInteger idx = [sibs indexOfObject:w];
+            if (idx != NSNotFound && idx > 0) {
+                for (NSUInteger k = 0; k < idx; k++) {
+                    UIView *below = sibs[k];
+                    if ([below isKindOfClass:UIWindow.class] && !below.hidden && below.alpha >= 0.01) return YES;
+                }
+            }
+        }
+    }
+    return NO;
 }
 
 static NSInteger FLEXingLATScoreEndSelector(NSString *name, BOOL isDelegate, BOOL isAppDelegate,
                                             BOOL ownerLooksLaunch) {
     NSString *lower = name.lowercaseString;
-    if ([lower hasPrefix:@"_"] || [lower hasPrefix:@"."] || [lower hasPrefix:@"add"]) return 0;
+    if ([lower hasPrefix:@"_"] || [lower hasPrefix:@"."] || [lower hasPrefix:@"add"] ||
+        [lower hasPrefix:@"set"]) return 0;   // setter 不会关广告，绝不作为结束候选
     for (NSString *bad in @[@"will", @"should", @"can", @"layout", @"dealloc", @"load", @"request",
-                            @"present", @"appear", @"observer", @"animat", @"click", @"tap", @"touch",
-                            @"gesture", @"scroll", @"setup", @"init", @"fail", @"error", @"show",
-                            @"track", @"report", @"log", @"stat", @"cancelprevious"]) {
+                            @"present", @"appear", @"observer", @"animat", @"gesture", @"scroll",
+                            @"setup", @"init", @"fail", @"error", @"show", @"track", @"report",
+                            @"log", @"stat", @"cancelprevious", @"fromsuperview", @"didfinishlaunching",
+                            @"hasbeen", @"debug"]) {
         if ([lower containsString:bad]) return 0;
     }
-    // 2026-12-19：主语证据放宽到「拥有者类本身就是开屏类」。七猫自研开屏的
-    // QMAd.YYSplashRootVC / QMAd.YYSplashWindow 的结束方法叫 skip / close / dismiss /
-    // finish，selector 里不带 splash/ad 字样，旧口径只看 selector 会把它们全判 0 分，
-    // S1 永远调不到。拥有者类已经过 ClassLooksLaunch 判定，仍只认结束词 + 无/对象参数。
+    // 「跳过/关闭按钮动作」往往叫 skipSplashButtonClicked: / closeBtnClick:：旧口径见 click 就拒，
+    // 把 SDK 现成的「模拟点跳过」原生入口全毙了。只保留不含结束词的普通点击手势回调拒绝。
+    if ([lower containsString:@"click"] || [lower containsString:@"tap"] || [lower containsString:@"touch"]) {
+        BOOL actionish = [lower containsString:@"skip"] || [lower containsString:@"close"] ||
+                         [lower containsString:@"dismiss"];
+        if (!actionish) return 0;
+    }
     BOOL subject = ownerLooksLaunch ||
                    [lower containsString:@"splash"] || [lower containsString:@"launch"] ||
                    [lower containsString:@"advert"] || [lower containsString:@"startad"] ||
                    [lower containsString:@"spad"] || FLEXingLATHasAdWord(name.UTF8String) ||
                    [lower hasPrefix:@"ad"];
-    BOOL endWord = [lower containsString:@"close"] || [lower containsString:@"dismiss"] ||
-                   [lower containsString:@"finish"] || [lower containsString:@"skip"] ||
-                   [lower containsString:@"didend"] || [lower hasSuffix:@"end"] ||
-                   [lower containsString:@"timeover"] || [lower containsString:@"timeout"] ||
+    BOOL closeSkip = [lower containsString:@"close"] || [lower containsString:@"dismiss"] ||
+                     [lower containsString:@"skip"];
+    BOOL finishLike = [lower containsString:@"finish"] || [lower containsString:@"didend"] ||
+                      [lower hasSuffix:@"end"] || [lower containsString:@"timeover"] ||
+                      [lower containsString:@"timeout"];
+    BOOL destroyOrReset = ownerLooksLaunch &&
+                          ([lower containsString:@"destroy"] || [lower containsString:@"resetwindow"]);
+    BOOL endWord = closeSkip || finishLike || destroyOrReset ||
                    [lower containsString:@"remove"] || [lower containsString:@"hide"];
     BOOL enterMain = ([lower hasPrefix:@"enter"] || [lower hasPrefix:@"goto"] || [lower hasPrefix:@"jump"] ||
-                      [lower hasPrefix:@"go"] || [lower hasPrefix:@"show"]) &&
+                      [lower hasPrefix:@"go"]) &&
                      ([lower containsString:@"main"] || [lower containsString:@"home"] ||
                       [lower containsString:@"rootvc"] || [lower containsString:@"tabbar"]);
-    if (subject && endWord) return isDelegate ? 10 : 8;
-    if (enterMain && (isAppDelegate || isDelegate)) return 6;
+    // 优先级：自身/View/Manager 的原生 skip & close > finish > 关窗/resetWindow > AppDelegate 收尾 > 进主页方法。
+    if (closeSkip && subject) {
+        NSInteger s = isAppDelegate ? 20 : (isDelegate ? 26 : 24);
+        // 以 close / skip / dismiss 开头的动作名才是真关闭入口（高于带长后缀的噪音方法）。
+        if ([lower hasPrefix:@"close"] || [lower hasPrefix:@"skip"] || [lower hasPrefix:@"dismiss"]) s += 4;
+        return s;
+    }
+    if (finishLike && subject) return isAppDelegate ? 16 : 20;
+    if (destroyOrReset) return 13;
+    if (enterMain && (isAppDelegate || isDelegate)) return 12;
+    if (endWord && subject) return 9;
     return 0;
 }
 
@@ -1012,45 +1285,101 @@ void FLEXingLaunchAdTerminatorNoteEndedObject(id object) {
     }
 }
 
+/// 精确 ABI 调用 0~2 个用户参数的 void 方法。kinds 元素：0 = id（对象），1 = BOOL（传 NO）。
+/// 绝不把 nil/对象强塞给 block（候选扫描处已用 FLEXingLATArgIsBlock 排除 @? 参数）。
+static void FLEXingLATInvokeTypedVoid(id owner, SEL sel, NSArray<NSNumber *> *kinds,
+                                      id adObject, BOOL passNilObj) {
+    NSUInteger n = kinds.count;
+    BOOL k0 = (n >= 1 && [kinds[0] intValue] == 1);   // 1 表示 BOOL
+    BOOL k1 = (n >= 2 && [kinds[1] intValue] == 1);
+    id o0 = passNilObj ? nil : adObject;
+    if (n == 0) {
+        ((void (*)(id, SEL))objc_msgSend)(owner, sel);
+    } else if (n == 1) {
+        if (!k0) ((void (*)(id, SEL, id))objc_msgSend)(owner, sel, o0);
+        else ((void (*)(id, SEL, BOOL))objc_msgSend)(owner, sel, NO);
+    } else if (n == 2) {
+        if (!k0 && !k1) ((void (*)(id, SEL, id, id))objc_msgSend)(owner, sel, o0, o0);
+        else if (!k0 && k1) ((void (*)(id, SEL, id, BOOL))objc_msgSend)(owner, sel, o0, NO);
+        else if (k0 && !k1) ((void (*)(id, SEL, BOOL, id))objc_msgSend)(owner, sel, NO, o0);
+        else ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(owner, sel, NO, NO);
+    }
+}
+
 static NSInteger FLEXingLATInvokeEndMethods(NSOrderedSet *owners, NSMapTable *delegateOf) {
     id appDelegate = UIApplication.sharedApplication.delegate;
+    NSMapTable *triedMap = FLEXingLATS1TriedMapRef();
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     NSInteger invoked = 0;
     for (id owner in owners) {
-        if (invoked >= 2) break;
-        if (FLEXingLaunchAdTerminatorHasEndedObject(owner)) continue;
+        if (invoked >= 3) break;
+        if (!owner || owner == (id)[NSNull null]) continue;
+        NSMutableDictionary *tried = [triedMap objectForKey:owner];
+        // 尊重外部 InvokeAdFinish 已调过一次的登记，但只在 S1 首次接管该对象时让路一次；
+        // 若窗口没关掉，后续轮次仍可换其它方法重试（旧版终身一次失败后永远不再尝试）。
+        if (tried.count == 0 && FLEXingLaunchAdTerminatorHasEndedObject(owner)) continue;
+
         BOOL isDelegate = [delegateOf objectForKey:owner] != nil;
         BOOL isAppDelegate = (owner == appDelegate);
         id adObject = [delegateOf objectForKey:owner];
         Class cls = object_getClass(owner);
         BOOL ownerLooksLaunch = FLEXingLaunchAdTerminatorClassLooksLaunch(
             NSStringFromClass(cls) ?: @"");
-        SEL best = NULL; NSInteger bestScore = 0; unsigned int bestArgc = 0;
+        SEL best = NULL; NSInteger bestScore = 0;
+        NSArray<NSNumber *> *bestKinds = nil;
+        BOOL bestPassNil = YES;
         NSInteger guard = 0;
         while (cls && guard++ < 4 && !FLEXingLATIsSystemClassName(class_getName(cls))) {
             unsigned int count = 0;
             Method *methods = class_copyMethodList(cls, &count);
             for (unsigned int i = 0; i < count; i++) {
-                unsigned int argc = method_getNumberOfArguments(methods[i]);
-                if (argc > 4) continue;
-                BOOL ok = FLEXingLATReturnType(methods[i]) == 'v';
-                for (unsigned int a = 2; a < argc && ok; a++) if (FLEXingLATArgType(methods[i], a) != '@') ok = NO;
+                Method m = methods[i];
+                unsigned int rawArgc = method_getNumberOfArguments(m);
+                if (rawArgc < 2 || rawArgc > 4) continue;   // 用户参数 0~2 个
+                if (FLEXingLATReturnType(m) != 'v') continue;
+                NSMutableArray<NSNumber *> *kinds = [NSMutableArray array];
+                BOOL ok = YES;
+                for (unsigned int a = 2; a < rawArgc; a++) {
+                    if (FLEXingLATArgIsBlock(m, a)) { ok = NO; break; }  // block 参数绝不乱塞
+                    char at = FLEXingLATArgType(m, a);
+                    if (at == '@') [kinds addObject:@0];
+                    else if (at == 'B' || at == 'c') [kinds addObject:@1];  // resetWindow:animated: 传 NO,NO
+                    else { ok = NO; break; }
+                }
                 if (!ok) continue;
-                NSString *name = NSStringFromSelector(method_getName(methods[i]));
-                // AppDelegate 只认带开屏/广告主语或进主页语义的方法，2 参回调只给 delegate。
-                if (argc == 4 && !isDelegate && !isAppDelegate) continue;
-                NSInteger score = FLEXingLATScoreEndSelector(name, isDelegate, isAppDelegate,
-                                                             ownerLooksLaunch);
-                if (score > bestScore) { bestScore = score; best = method_getName(methods[i]); bestArgc = argc - 2; }
+                SEL sel = method_getName(m);
+                NSString *selKey = NSStringFromSelector(sel);
+                NSNumber *lastT = tried ? [tried objectForKey:selKey] : nil;
+                if (lastT && (now - lastT.doubleValue) < 2.0) continue;  // 同方法 2s 内不重发
+                NSString *name = selKey;
+                // AppDelegate 只认带开屏/广告主语或进主页语义的方法。
+                if (isAppDelegate && !(FLEXingLATHasAdWord(name.UTF8String) ||
+                    [name.lowercaseString containsString:@"splash"] || [name.lowercaseString containsString:@"launch"] ||
+                    [name.lowercaseString containsString:@"home"] || [name.lowercaseString containsString:@"main"])) continue;
+                NSInteger score = FLEXingLATScoreEndSelector(name, isDelegate, isAppDelegate, ownerLooksLaunch);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = sel;
+                    bestKinds = kinds;
+                    NSString *low = name.lowercaseString;
+                    // 按钮 sender / 自身方法传 nil 最稳；delegate / AppDelegate 回调传 adObject（可为 nil）。
+                    bestPassNil = !isDelegate && !isAppDelegate &&
+                                  ([low containsString:@"click"] || [low containsString:@"button"] ||
+                                   [low containsString:@"skip"] || [low containsString:@"close"] ||
+                                   bestKinds.count > 0);
+                }
             }
             free(methods);
             cls = class_getSuperclass(cls);
         }
         if (!best) continue;
-        FLEXingLaunchAdTerminatorNoteEndedObject(owner);
+        if (!tried) {
+            tried = [NSMutableDictionary dictionary];
+            [triedMap setObject:tried forKey:owner];
+        }
+        [tried setObject:@(now) forKey:NSStringFromSelector(best)];
         @try {
-            if (bestArgc == 0) ((void (*)(id, SEL))objc_msgSend)(owner, best);
-            else if (bestArgc == 1) ((void (*)(id, SEL, id))objc_msgSend)(owner, best, adObject);
-            else ((void (*)(id, SEL, id, id))objc_msgSend)(owner, best, adObject, nil);
+            FLEXingLATInvokeTypedVoid(owner, best, bestKinds ?: @[], adObject, bestPassNil);
             invoked++;
             gLATEndCalls++;
             FLEXingLATNote(@"launchterm.s1.end", [NSString stringWithFormat:@"%@ -%@",
@@ -1060,16 +1389,135 @@ static NSInteger FLEXingLATInvokeEndMethods(NSOrderedSet *owners, NSMapTable *de
     return invoked;
 }
 
+/// S2T（GCD timer 时代的时间层）：直接触发开屏 Manager 上的「计时到点 / 时长结束」void 方法。
+/// 像美图的 timerSource 是 dispatch_source_t，不是 NSTimer，S2 的 [t fire] 永远够不到它；
+/// 但计时器到点执行的就是 fireSplashDurationTimer 这一类方法，直接调它即等价于计时结束，
+/// 让 SDK 自己走 resetWindow / destroySplashWindow / delegate 回调完整收尾，而不是杀计时器冻死状态机。
+static NSInteger FLEXingLATInvokeTimerFinishMethods(NSOrderedSet *owners) {
+    NSMapTable *triedMap = FLEXingLATS1TriedMapRef();
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSInteger fired = 0;
+    for (id owner in owners) {
+        if (fired >= 1) break;
+        if (!owner || owner == (id)[NSNull null] || owner == UIApplication.sharedApplication.delegate) continue;
+        NSString *clsName = NSStringFromClass(object_getClass(owner)) ?: @"";
+        NSString *clsLow = clsName.lowercaseString;
+        BOOL strongTimerOwner = [clsLow containsString:@"splash"] || [clsLow containsString:@"kaiping"] ||
+                                [clsLow containsString:@"launchad"] || FLEXingLaunchAdTerminatorClassLooksLaunch(clsName);
+        if (!strongTimerOwner) continue;
+
+        NSMutableDictionary *tried = [triedMap objectForKey:owner];
+        SEL best = NULL;
+        BOOL bestNeedsBool = NO;
+        NSInteger guard = 0;
+        Class cls = object_getClass(owner);
+        while (cls && guard++ < 4 && !FLEXingLATIsSystemClassName(class_getName(cls))) {
+            unsigned int count = 0;
+            Method *methods = class_copyMethodList(cls, &count);
+            for (unsigned int i = 0; i < count; i++) {
+                Method m = methods[i];
+                unsigned int rawArgc = method_getNumberOfArguments(m);
+                if (rawArgc < 2 || rawArgc > 3) continue;
+                if (FLEXingLATReturnType(m) != 'v') continue;
+                BOOL needsBool = NO;
+                if (rawArgc == 3) {
+                    if (FLEXingLATArgIsBlock(m, 2)) continue;
+                    char at = FLEXingLATArgType(m, 2);
+                    if (at != 'B' && at != 'c') continue;
+                    needsBool = YES;
+                }
+                NSString *name = NSStringFromSelector(method_getName(m)).lowercaseString;
+                // 白名单只收明确的「计时到点」语义；排除启动/停止/重置计时器，绝不调用 startTimer。
+                BOOL isFinishTick = ([name containsString:@"firesplash"] ||
+                                     [name containsString:@"countdownfinish"] ||
+                                     [name containsString:@"countdowntimeup"] ||
+                                     [name containsString:@"timerfinish"] ||
+                                     [name containsString:@"timertimeup"] ||
+                                     [name containsString:@"durationtimeup"] ||
+                                     [name containsString:@"timerdidend"] ||
+                                     [name containsString:@"ontimeup"]);
+                if (!isFinishTick) continue;
+                for (NSString *bad in @[@"start", @"init", @"stop", @"invalidate", @"cancel", @"pause", @"reset", @"schedule"]) {
+                    if ([name containsString:bad]) { isFinishTick = NO; break; }
+                }
+                if (!isFinishTick) continue;
+                NSString *tKey = [@"__timer__" stringByAppendingString:name];
+                NSNumber *lastT = tried ? [tried objectForKey:tKey] : nil;
+                if (lastT && (now - lastT.doubleValue) < 4.0) continue;
+                best = method_getName(m);
+                bestNeedsBool = needsBool;
+                break;
+            }
+            free(methods);
+            if (best) break;
+            cls = class_getSuperclass(cls);
+        }
+        if (best) {
+            if (!tried) {
+                tried = [NSMutableDictionary dictionary];
+                [triedMap setObject:tried forKey:owner];
+            }
+            NSString *tKey = [@"__timer__" stringByAppendingString:NSStringFromSelector(best).lowercaseString];
+            [tried setObject:@(now) forKey:tKey];
+            @try {
+                if (!bestNeedsBool) ((void (*)(id, SEL))objc_msgSend)(owner, best);
+                else ((void (*)(id, SEL, BOOL))objc_msgSend)(owner, best, NO);
+                fired++;
+                gLATTimerFinishCalls++;
+                FLEXingLATNote(@"launchterm.s2t.fire", [NSString stringWithFormat:@"%@ -%@",
+                               clsName, NSStringFromSelector(best)]);
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    return fired;
+}
+
 BOOL FLEXingLaunchAdTerminatorFinishSplash(UIView *anchor, NSString **outLayer) {
     if (!NSThread.isMainThread) return NO;
+    UIView *effectiveAnchor = anchor;
+    if (!effectiveAnchor || !effectiveAnchor.window) {
+        UIView *found = FLEXingLATFindSessionAnchorView();
+        if (found) effectiveAnchor = found;
+    }
     NSMapTable *delegateOf = [NSMapTable weakToWeakObjectsMapTable];
-    NSOrderedSet *owners = anchor ? FLEXingLATOwnersForAnchor(anchor, delegateOf)
-                                  : [NSOrderedSet orderedSetWithObject:((id)UIApplication.sharedApplication.delegate ?: (id)[NSNull null])];
+    NSOrderedSet *owners = FLEXingLATOwnersForAnchor(effectiveAnchor, delegateOf);
     NSInteger fired = FLEXingLATFireSplashTimers(owners);
-    NSInteger ended = 0;
-    if (fired == 0) ended = FLEXingLATInvokeEndMethods(owners, delegateOf);
-    if (outLayer) *outLayer = fired > 0 ? @"S2" : (ended > 0 ? @"S1" : nil);
-    return fired > 0 || ended > 0;
+    NSInteger ended = FLEXingLATInvokeEndMethods(owners, delegateOf);
+    NSInteger timerFinish = (ended == 0) ? FLEXingLATInvokeTimerFinishMethods(owners) : 0;
+    if (outLayer) {
+        NSString *layer = nil;
+        if (fired > 0 && ended > 0) layer = @"S2+S1";
+        else if (fired > 0) layer = @"S2";
+        else if (ended > 0) layer = @"S1";
+        else if (timerFinish > 0) layer = @"S2T";
+        *outLayer = layer;
+    }
+    return fired > 0 || ended > 0 || timerFinish > 0;
+}
+
+/// 供推理引擎泛化 Skip 与 L1 规则安装门禁共用的「自毁式 Skip」判定（详见头文件注释）。
+BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString *className, NSString *selector) {
+    if (selector.length == 0) return NO;
+    NSString *lower = selector.lowercaseString;
+    NSString *clsLower = className.lowercaseString ?: @"";
+
+    BOOL timerLike = [lower containsString:@"countdown"] || [lower containsString:@"timer"] ||
+                     [lower containsString:@"duration"];
+    BOOL finishLike = [lower containsString:@"finish"] || [lower containsString:@"complete"] ||
+                      [lower containsString:@"timeup"] || [lower hasSuffix:@"end"] ||
+                      [lower hasSuffix:@"end:"];
+    // 1) 倒计时结束动作本身（用户主动点的 skip 动作不含在内）。
+    if (timerLike && finishLike && ![lower containsString:@"skip"]) return YES;
+    // 计时器 fire 回调：Skip 它等于计时器每次触发都空转。
+    if ([lower containsString:@"fire"] && [lower containsString:@"timer"]) return YES;
+    // 2) 内部失败通知转发（notiFail...）。
+    if ([lower hasPrefix:@"noti"] && ([lower containsString:@"fail"] || [lower containsString:@"error"])) return YES;
+    // 3) 开屏类上的 didFail / failToDisplay / failLoading / failToPresent 失败收尾回调。
+    BOOL failExit = [lower containsString:@"didfail"] || [lower containsString:@"failtodisplay"] ||
+                    [lower containsString:@"failloading"] || [lower containsString:@"failtopresent"];
+    BOOL launchCls = [clsLower containsString:@"splash"] || [clsLower containsString:@"launchad"] ||
+                     [clsLower containsString:@"kaiping"] || [clsLower containsString:@"openscreen"];
+    return failExit && launchCls;
 }
 
 #pragma mark - 规则隐藏标记
@@ -1175,6 +1623,7 @@ NSDictionary<NSString *, id> *FLEXingLaunchAdTerminatorDiagnostics(void) {
         @"timersCaptured": @(gLATTimersCaptured),
         @"timerFires": @(gLATTimerFires),
         @"endCalls": @(gLATEndCalls),
+        @"timerFinishCalls": @(gLATTimerFinishCalls),
         @"hooks": hooks,
         @"log": log,
     };

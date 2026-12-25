@@ -429,6 +429,19 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     if (!rule.enabled) return FLEXingUnitInstallResultDisabled;
     if (rule.layer != FLEXingRuleLayerL1) return FLEXingUnitInstallResultDisabled; // 非 L1 交给 ViewEngine
 
+    // 开屏「不可见但后台卡计时」根治的存量保护：ADS 全局探索早期由宽泛 methodPatterns 自动生成过一批
+    // 跳过 countdownFinish / fireSplashDurationTimer / notiFailToDisplay / didFailLoading 等退出收尾回调的
+    // 无条件 Skip 规则，并已落盘。Skip 掉它们等于焊死 SDK 关开屏窗口的状态机出口（只能干等兜底计时器）。
+    // 这里只精准中和「note 带 [全局广告探索] 前缀 + 本地来源 + 无条件 + Skip + 自毁式退出回调」的历史毒规则；
+    // 用户手动规则、订阅规则、精确 bundleHints 规则以及带条件的规则一律不动。
+    if (rule.action == FLEXingRuleActionSkip && !rule.hasConditions &&
+        rule.source == FLEXingRuleSourceLocal &&
+        [rule.note hasPrefix:@"[全局广告探索]"] &&
+        FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(rule.className, rule.selector)) {
+        rule.installStatus = @"已安全停用：自动规则跳过了开屏/倒计时退出收尾回调，会导致广告不可见但后台卡计时（已拦截安装）";
+        return FLEXingUnitInstallResultDisabled;
+    }
+
     // P3a 准入（与 FLEXingRule.validationError 同源，安装路径也自己判一次）：
     //   · 多条件在旧版本里被保存丢失 → 绝不允许退化成「无条件生效」；
     //   · 条件本身不合法（参数号越界 / 结构体参数 / 缺值…）→ 拒绝，而不是装了永远不命中。

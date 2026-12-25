@@ -1637,8 +1637,14 @@ static BOOL gFLEXingLearnedPointSaved = NO;
 // 窗口末端 flush 时跳过稳定等待（否则最后一次触发永远等不到确认）。
 static NSTimeInterval gFLEXingPendingGoneSince = 0;
 static BOOL gFLEXingPendingFlushing = NO;
-static NSInteger gFLEXingTerminatorAttempts = 0;
+static NSInteger gFLEXingTerminatorAttempts = 0;   // 每次武装时归零（旧版进程终身 4 次用完就再也不调 S1/S2）
 static const NSInteger kFLEXingMaxTerminatorAttempts = 4;
+// 「规则已隐藏开屏广告画面、但开屏窗口/计时状态机仍在跑」的专项收尾状态：
+// 由 LAT FinishSplash 多轮补结束信号，确认遮挡消失后才允许收尾；绝不提前 MarkLaunchSkipFired。
+static NSInteger gFLEXingRuleHandledAttempts = 0;
+static NSTimeInterval gFLEXingRuleHandledLastAt = -10.0;
+static BOOL gFLEXingRuleHandledYielding = NO;
+static const NSInteger kFLEXingMaxRuleHandledAttempts = 12;  // 0.45s 节流 ≈ 5.4s 专项收尾窗口
 
 // 触发后的「效果等待期」：广告跳过按钮的关闭 / 退场动画 / 回调通常要 0.3~0.5 秒才
 // 体现在视图树上。等待期内不扫描、不叠下一个通道族、事件钩子也不重复触发——
@@ -2252,35 +2258,64 @@ static UIView *FLEXingScoutSplashAnchorView(void) {
 }
 
 /// 规则已经处置过开屏（隐藏 / 透明 / 移除命中的是开屏本体 / 顶层开屏 VC / 开屏窗口）：
-/// 备用跳过立即让路——不再点击、OCR 或按记忆抢跑，也不把规则的效果学成跳过坐标；
-/// 只补一次 S1/S2 结束信号（规则只藏视图时 App 往往还在等倒计时），然后收尾。
-static void FLEXingScoutYieldToRuleHandledLaunchAd(NSString *context) {
-    if (gFLEXingLaunchSkipFired) return;
-    FLEXingTraceLaunch(@"adskip.rule.handled", context ?: @"?");
-    UIView *anchor = gFLEXingPendingAnchor;
-    if ((!anchor || !anchor.window) && NSThread.isMainThread) {
-        UIView *fallback = FLEXingScoutSplashAnchorView();
-        if (fallback) anchor = fallback;
+/// 备用跳过优先把收尾交给结束信号层（不学习点击坐标），但必须确认「开屏遮挡窗口真的消失」
+/// 才算成功。旧版只调一次 FinishSplash（anchor 为 nil 时甚至一次都不调）就无条件
+/// MarkLaunchSkipFired 并 return YES 停掉 watcher，导致美图这类 App 广告画面没了、
+/// 却在 logo 窗口后台干等 GCD 计时器跑完。
+/// 返回 YES：遮挡已消失并已按规则处置完成收尾；返回 NO：仍需 watcher 继续观察。
+static BOOL FLEXingScoutYieldToRuleHandledLaunchAd(NSString *context) {
+    if (gFLEXingLaunchSkipFired) {
+        gFLEXingRuleHandledYielding = NO;
+        return !FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction();
     }
-    if (NSThread.isMainThread && anchor &&
-        gFLEXingTerminatorAttempts < kFLEXingMaxTerminatorAttempts) {
-        gFLEXingTerminatorAttempts++;
-        NSString *layer = nil;
-        if (FLEXingLaunchAdTerminatorFinishSplash(anchor, &layer)) {
-            FLEXingTraceLaunch(@"adskip.layer", layer ?: @"?");
+    if (NSThread.isMainThread && !FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction()) {
+        gFLEXingRuleHandledYielding = NO;
+        FLEXingTraceLaunch(@"adskip.rule.gone", context ?: @"?");
+        FLEXingScoutResetPendingCycle();
+        FLEXingScoutMarkLaunchSkipFired();
+        return YES;
+    }
+    if (gFLEXingRuleHandledAttempts >= kFLEXingMaxRuleHandledAttempts) {
+        // 专项收尾预算耗尽、遮挡仍在：停止让路，交回普通点击 / OCR / 关闭通道兜底。
+        if (gFLEXingRuleHandledYielding) {
+            gFLEXingRuleHandledYielding = NO;
+            FLEXingTraceLaunch(@"adskip.rule.exhausted", context ?: @"?");
+        }
+        return NO;
+    }
+    NSTimeInterval now = FLEXingProcessElapsedSinceLaunch();
+    if (now - gFLEXingRuleHandledLastAt >= 0.45) {
+        gFLEXingRuleHandledLastAt = now;
+        gFLEXingRuleHandledAttempts++;
+        UIView *anchor = gFLEXingPendingAnchor;
+        if ((!anchor || !anchor.window) && NSThread.isMainThread) {
+            UIView *fallback = FLEXingScoutSplashAnchorView();
+            if (fallback) anchor = fallback;
+        }
+        if (NSThread.isMainThread) {
+            NSString *layer = nil;
+            // anchor 仍允许为 nil：LAT FinishSplash 内部会自动扫描开屏窗口与视图树补齐会话锚点。
+            if (FLEXingLaunchAdTerminatorFinishSplash(anchor, &layer)) {
+                FLEXingTraceLaunch(@"adskip.layer", layer ?: @"?");
+            }
+            FLEXingTraceLaunch(@"adskip.rule.retry",
+                [NSString stringWithFormat:@"%@ attempt=%ld blocking=YES",
+                 context ?: @"?", (long)gFLEXingRuleHandledAttempts]);
         }
     }
-    FLEXingScoutResetPendingCycle();
-    FLEXingScoutMarkLaunchSkipFired();
+    gFLEXingRuleHandledYielding = YES;
+    FLEXingScoutResetPendingCycle();   // 清 pending 但不置 fired：既不误固化坐标，也不提前停 watcher
+    return NO;
 }
 
 /// 每轮扫描开头调用：复核上一次触发是否真的让广告容器消失。
 /// 返回 YES 表示可以收尾（已确认成功，或已达尝试上限放弃）。
 static BOOL FLEXingScoutValidatePendingSkip(void) {
-    // 规则已经接管开屏：让路并把决定权交给结束信号层，不学习坐标。
+    // 规则已经处置开屏：先验证遮挡是否消失；仍在收尾时本轮让路，预算耗尽才交回普通通道。
     if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd()) {
-        FLEXingScoutYieldToRuleHandledLaunchAd(@"validate");
-        return YES;
+        BOOL cleared = FLEXingScoutYieldToRuleHandledLaunchAd(@"validate");
+        if (cleared) return YES;
+        if (gFLEXingRuleHandledYielding) return NO;
     }
     if (gFLEXingLaunchSkipFired) return YES;
     if (!gFLEXingPendingChannel) return NO;
@@ -2308,8 +2343,9 @@ static BOOL FLEXingScoutValidatePendingSkip(void) {
             FLEXingTraceLaunch(@"adskip.validate.hiddenByRule", NSStringFromClass(anchor.class) ?: @"?");
             gone = NO;
             if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd()) {
-                FLEXingScoutYieldToRuleHandledLaunchAd(@"hiddenByRule");
-                return YES;
+                BOOL cleared = FLEXingScoutYieldToRuleHandledLaunchAd(@"hiddenByRule");
+                if (cleared) return YES;
+                if (gFLEXingRuleHandledYielding) return NO;
             }
         }
     }
@@ -2511,8 +2547,9 @@ static NSString *FLEXingScoutLearnedStrategyHint(void) {
 /// + 命中视图必须是右上角小按钮或含跳过文案；只用合成触摸，不投系统级 HID。
 BOOL FLEXingScoutTryLearnedSkipTap(void) {
     if (gFLEXingLaunchSkipFired || !gFLEXingLaunchSkipArmed) return NO;
-    // 规则已处置开屏：不按记忆坐标抢跑，避免点到被规则藏掉的开屏下面。
-    if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd()) return NO;
+    // 规则已处置开屏：优先收尾期不按记忆坐标抢跑；若专项收尾耗尽遮挡仍在，允许恢复兜底。
+    if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd() &&
+        (gFLEXingRuleHandledYielding || !FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction())) return NO;
     // 已有 pending 正在验证时不再抢跑：0.12 秒抢跑后 0.3 秒轮次若再投一次会重复点击，
     // 也会让 pending 尝试次数虚增。等下一轮 validate 判定后再决定是否继续。
     if (gFLEXingPendingChannel.length > 0) return NO;
@@ -3145,8 +3182,9 @@ static BOOL FLEXingScoutHookViewHasSplashContext(UIView *view, UIWindow *window)
 /// 延迟队列消费：视图已入窗，重读全通道文本并跑触发链。
 static BOOL FLEXingScoutTrySkipHookedViewNow(UIView *view, NSString *text) {
     if (!FLEXingScoutHooksActive() || !view || !view.window || text.length == 0) return NO;
-    // 规则已经处置开屏：事件钩子不再叠加点击，交给下一次定时轮次收尾。
-    if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd()) return NO;
+    // 规则已处置开屏：专项收尾期不叠加点击；遮挡已消失或预算耗尽时交回正常判定。
+    if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd() &&
+        (gFLEXingRuleHandledYielding || !FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction())) return NO;
     if (view.hidden || view.alpha <= 0.01) return NO;
     NSString *cls = NSStringFromClass(view.class) ?: @"";
     if ([cls hasPrefix:@"FLEX"]) return NO;
@@ -3169,6 +3207,9 @@ static BOOL FLEXingScoutTrySkipHookedViewNow(UIView *view, NSString *text) {
         if (!skipWord ||
             !FLEXingScoutInjectionScopeAllows(view, window, @"hook.rearm", YES)) return NO;
         gFLEXingLaunchSkipFired = NO;
+        gFLEXingTerminatorAttempts = 0;
+        gFLEXingRuleHandledAttempts = 0;
+        gFLEXingRuleHandledYielding = NO;
         FLEXingScoutResetPendingCycle();
         FLEXingTraceLaunch(@"adskip.rearm",
             [NSString stringWithFormat:@"cls=%@ text=%@", cls, text]);
@@ -3347,6 +3388,10 @@ void FLEXingScoutArmLaunchSkipHooks(void) {
     FLEXingLaunchAdTerminatorArmTimerCapture();
     gFLEXingLaunchSkipArmedAt = FLEXingProcessElapsedSinceLaunch();
     gFLEXingLaunchSkipArmed = YES;
+    gFLEXingTerminatorAttempts = 0;
+    gFLEXingRuleHandledAttempts = 0;
+    gFLEXingRuleHandledLastAt = -10.0;
+    gFLEXingRuleHandledYielding = NO;
     FLEXingTraceLaunch(@"adskip.hooks.armed",
         [NSString stringWithFormat:@"at=%.2f", gFLEXingLaunchSkipArmedAt]);
 }
@@ -4025,6 +4070,8 @@ BOOL FLEXingScoutTrySkipVisibleLaunchAd(void) {
     // 才返回 YES 让观察器收尾。旧版「发起一次 sendActions 就永久停」会在打偏后
     // 让稍后真正出现的跳过按钮再无人处理——这是「压根没跳过」和「等很久」的放大器。
     if (FLEXingScoutValidatePendingSkip()) return YES;
+    // 规则藏了开屏画面但遮挡窗口仍在、正由结束信号层专项拆除：本轮安静等待，不叠加点击/OCR。
+    if (gFLEXingRuleHandledYielding) return NO;
     // 广告已经消失、正在等 0.5 秒稳定确认：这一轮别再扫描、别再叠加点击。
     if (gFLEXingPendingGoneSince > 0) return NO;
     // 上一击刚发出不到 0.45 秒：等动画 / 回调体现效果，不要在这一轮就换下一族再点。

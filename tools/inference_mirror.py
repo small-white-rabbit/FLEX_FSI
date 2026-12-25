@@ -698,6 +698,30 @@ def _has_block_arg(args: List[str]) -> bool:
     return any("@?" in at for at in args)
 
 
+def is_exit_critical_callback(cls_name: str, sel: str) -> bool:
+    """与 ObjC FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback 严格一一对应（纯子串口径）。
+
+    仅用于拦截「泛化 Skip」作用于倒计时结束 / 计时 fire / 开屏失败关闭转发回调（Skip 它们会焊死
+    SDK 关开屏窗口的状态机出口）。不碰信息流有效的 didFinishLoad 数据分发拦截与用户 skip 动作。
+    """
+    if not isinstance(sel, str) or len(sel) == 0:
+        return False
+    lower = sel.lower()
+    cls_lower = (cls_name or "").lower()
+    timer_like = ("countdown" in lower) or ("timer" in lower) or ("duration" in lower)
+    finish_like = (("finish" in lower) or ("complete" in lower) or ("timeup" in lower)
+                   or lower.endswith("end") or lower.endswith("end:"))
+    if timer_like and finish_like and "skip" not in lower:
+        return True
+    if "fire" in lower and "timer" in lower:
+        return True
+    if lower.startswith("noti") and ("fail" in lower or "error" in lower):
+        return True
+    fail_exit = any(x in lower for x in ("didfail", "failtodisplay", "failloading", "failtopresent"))
+    launch_cls = any(x in cls_lower for x in ("splash", "launchad", "kaiping", "openscreen"))
+    return bool(fail_exit and launch_cls)
+
+
 def _is_feed_source_selector(sel_tokens: Set[str]) -> bool:
     """信息流会话/源头加载方法语义（只针对不带 ad token 的方法；带 ad 的由 methodPatterns 处理）。"""
     if has_ad_core_token(sel_tokens) or (sel_tokens & FEED_SOURCE_EXCLUDE_TOKENS):
@@ -750,7 +774,10 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
     vc_like = bool(is_vc) or cls_name.endswith("ViewController")
     has_block = _has_block_arg(args)
 
-    def make_sug(pl: Plan, confidence: float, evidence: str, source_kind: str) -> Dict[str, Any]:
+    def make_sug(pl: Plan, confidence: float, evidence: str, source_kind: str) -> Optional[Dict[str, Any]]:
+        # 与 ObjC 出口门禁一致：只拦泛化 Skip（精确 matched_hint 是已验证线索，豁免）。
+        if matched_hint is None and pl[0] == ACT_SKIP and is_exit_critical_callback(cls_name, sel):
+            return None
         return {
             "className": cls_name,
             "selector": sel,

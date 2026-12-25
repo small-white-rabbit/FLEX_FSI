@@ -41,18 +41,34 @@ void FLEXingLaunchAdTerminatorTeardown(void);
 void FLEXingLaunchAdTerminatorArmTimerCapture(void);
 void FLEXingLaunchAdTerminatorDisarmTimerCapture(void);
 
-/// 识别到开屏后调用：先 S2（fire 开屏定时器），再 S1（调结束方法）。
+/// 识别到开屏后调用：先 S2（fire 开屏 NSTimer），再 S1（调跳过/关闭/结束方法），
+/// S1 本轮无可调方法时走 S2T（主动触发「计时到点」方法，覆盖 GCD dispatch timer）。
+/// 外部 anchor 为 nil 或已脱离窗口时，内部会自动遍历窗口树寻找开屏会话锚点
+/// （即使开屏广告子视图已被规则 hidden、外层普通 UIWindow + logo VC 仍盖在屏幕上）。
 /// 返回 YES 表示发起过至少一次结束动作；是否真的进了首页由调用方下一轮复核。
-/// outLayer 输出 @"S2" / @"S1" / @"S2+S1"。主线程调用。
+/// outLayer 输出 @"S2" / @"S1" / @"S2+S1" / @"S2T"。主线程调用。
 BOOL FLEXingLaunchAdTerminatorFinishSplash(UIView * _Nullable anchor, NSString * _Nullable * _Nullable outLayer);
+
+/// 当前屏上是否仍存在「开屏遮挡窗口」：即使内部广告 View 已被规则隐藏（用户看不到广告、
+/// 只看到开屏 logo），只要承载开屏的窗口/顶层容器仍可见且盖在首页前面，就返回 YES。
+/// 供 Scout 的「规则已接管开屏」让路逻辑判断是否真的收尾完成。主线程调用。
+BOOL FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction(void);
+
+/// 判定一个 selector 是否属于「Skip 掉就会焊死 SDK 关开屏状态机出口」的回调：
+/// 倒计时/计时器结束动作（如 countdownFinish）、计时 fire 回调（如 fireSplashDurationTimer）、
+/// 内部失败通知转发（如 notiFailToDisplayAdWithError:）、开屏类上的 didFail/failToDisplay 回调。
+/// 不包含信息流有效的 delegate 数据分发回调（如 didFinishLoadAd）与用户主动 skip 动作。
+/// 纯字符串判定，无副作用，推理引擎与 L1 安装门禁共用同一口径。
+BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString * _Nullable className,
+                                                              NSString * _Nullable selector);
 
 /// ads 自己的隐藏类规则在视图上打的标记：S3 复核时「被规则藏掉」不算广告结束。
 void FLEXingLaunchAdTerminatorMarkViewHiddenByRule(UIView *view);
 BOOL FLEXingLaunchAdTerminatorViewHiddenByRule(UIView * _Nullable view);
 
 /// 本轮冷启动里规则是否已经对开屏广告做出处置（规则隐藏 / 透明 / 移除命中的是
-/// 开屏本体、顶层开屏 VC 或开屏窗口）：备用跳过看到后不再点击、OCR 或按记忆抢跑，
-/// 也不把规则的效果记成自己跳成功，只补一次 S1/S2 结束信号就收尾。
+/// 开屏本体、顶层开屏 VC 或开屏窗口）：备用跳过看到后优先让结束信号层收尾，
+/// 且只有确认开屏遮挡真正消失后才标记完成，不再只补一次信号就谎报收工。
 BOOL FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd(void);
 
 /// 结束调用登记：规则动作 InvokeAdFinish 与 S1 结束层共用，同一对象只允许调一次

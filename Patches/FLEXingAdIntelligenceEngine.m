@@ -8,6 +8,7 @@
 #import "FLEXingRuleModel.h"
 #import "FLEXingUnitEngine.h"
 #import "FLEXingRuleAudit.h"
+#import "FLEXingLaunchAdTerminator.h"
 
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
@@ -1391,6 +1392,14 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
         if (fb) confidence = FLEXingInferApplyFeedback(confidence, &evidence, fb);
         // 泛化分支（无精确线索）下调后低于 62 直接丢弃，防止已被规则检查证伪的猜测继续推荐
         if (matchedHint == nil && confidence < 62) return nil;
+    }
+
+    // 泛化 Skip 出口门禁：绝不 Skip「倒计时结束 / 计时 fire / 开屏失败关闭转发」这类退出收尾回调
+    // （Skip 掉它们会导致广告画面没了、SDK 状态机却只能干等兜底计时）。精确 matchedHint 是已验证线索，
+    // 不在此拦截；信息流有效的 didFinishLoad 数据分发拦截也不在此列。与 inference_mirror make_sug 一致。
+    if (matchedHint == nil && plan.action == FLEXingRuleActionSkip &&
+        FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector)) {
+        return nil;
     }
 
     s.action = plan.action;

@@ -977,6 +977,12 @@ def main() -> int:
         seen_gt.add(k)
         gt_by_b[b].append((r["className"], r["selector"], r["typeEncoding"]))
 
+    # 自毁式 Skip 谓词必须与 cleanGT 正例零交集（保证退出收尾保护绝不拉低 LOO 召回）。
+    for b, rows in gt_by_b.items():
+        for cls, sel, _enc in rows:
+            check(not im.is_exit_critical_callback(cls, sel),
+                  f"自毁式 Skip 谓词误伤 cleanGT 正例：{b} {cls}.{sel}")
+
     loo_pre_gt = loo_pre_direct = loo_cls_total = loo_cls_hit = 0
     loo_act_compat = 0
     hint_gt = hint_found = 0
@@ -1494,6 +1500,80 @@ def main() -> int:
           '@"s0DeferredToFlow": @(gLATS0DeferredToFlow)' in lat_m,
           "LaunchAdTerminator 未与 LFS 协同让位、未统一按 Method 声明类注册 HookRegistry 或缺少诊断字段")
 
+    # ── 开屏「画面被规则藏掉、后台卡计时直到结束才进首页」根治断言（美图 splashWindow 案例）──
+    exit_crit_true = [
+        ("BaiduMobAdSTManager", "countdownFinish"),
+        ("MTBSplashAdManager", "fireSplashDurationTimer"),
+        ("MTBSplashAdManager", "notiFailToDisplayAdWithError:"),
+        ("MTBSplashAdManager", "adView:didFailLoadingWithError:"),
+        ("GDTSmartSplashStateMachine", "splashAdFailToPresent:withError:"),
+    ]
+    exit_crit_false = [
+        # 信息流 delegate 数据分发拦截与词序 loadFail 均为实测 LOO 有效正例，绝不能误杀
+        ("BUNativeAdsManager", "nativeAdsManagerDidFinishLoadAdnAd:nativeAd:error:"),
+        ("BUNativeExpressAdManager", "nativeExpressAdViewWillPresentScreen:"),
+        ("BUSplashAd", "splashAdLoadFail:error:"),
+        ("CSJSplashView", "splashResourceLoadFailWithError:"),
+        ("MTBSplashAdManager", "skipSplashButtonClicked:"),
+        ("MTBSplashAdManager", "skipCountdown"),
+        ("MTBSplashAdManager", "startTimer"),
+        ("MTBSplashAdManager", "invalidateTimer"),
+        ("CQAdBaseAd", "loadSession"),
+    ]
+    for cls, sel in exit_crit_true:
+        check(im.is_exit_critical_callback(cls, sel) is True, f"自毁式退出回调未识别：{cls}.{sel}")
+    for cls, sel in exit_crit_false:
+        check(im.is_exit_critical_callback(cls, sel) is False, f"正常拦截/加载方法被误判为自毁回调：{cls}.{sel}")
+
+    meitu_model = runtime_model(engine, "com.meitu.myxj")
+    for cls, sel, enc in [
+        ("MTBSplashAdManager", "notiFailToDisplayAdWithError:", "v24@0:8@16"),
+        ("MTBSplashAdManager", "adView:didFailLoadingWithError:", "v32@0:8@16@24"),
+        ("BaiduMobAdSTManager", "countdownFinish", "v16@0:8"),
+    ]:
+        sug_t = im.evaluate_method(meitu_model, cls, sel, enc)
+        check(sug_t is None or sug_t["action"] != im.ACT_SKIP,
+              f"泛化推理仍对自毁式退出回调推荐 Skip：{cls}.{sel} -> {sug_t}")
+    # 精确 bundleHint 属已验证线索，豁免上述泛化门禁（构造一条精确 hint 验证仍生效）
+    hint_pack_t = json.loads(json.dumps(engine))
+    hb_t = hint_pack_t["intelligence"]["bundleHints"]
+    hb_t["com.example.exit"] = {"c": {"MySplashManager": 1},
+                                "m": [["MySplashManager", "countdownFinish", 0, 1, 0, None, 95, "test.hint"]]}
+    hm_model_t = runtime_model(hint_pack_t, "com.example.exit")
+    sug_hint_t = im.evaluate_method(hm_model_t, "MySplashManager", "countdownFinish", "v16@0:8")
+    check(sug_hint_t is not None and sug_hint_t["sourceKind"] == "hint",
+          "精确 bundleHint 的 Skip 被泛化自毁门禁误伤（应豁免）")
+
+    lat_m_src = lat_m
+    scout_m_src = (ROOT / "Patches/FLEXingGlobalAdScoutController.m").read_text(encoding="utf-8")
+    ue_m = (ROOT / "Patches/FLEXingUnitEngine.m").read_text(encoding="utf-8")
+    eng_m_txt = (ROOT / "Patches/FLEXingAdIntelligenceEngine.m").read_text(encoding="utf-8")
+    check("FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction" in lat_h and
+          "FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback" in lat_h and
+          "FLEXingLATInvokeTimerFinishMethods" in lat_m_src and
+          "FLEXingLATInvokeTypedVoid" in lat_m_src and
+          "FLEXingLATS1TriedMapRef" in lat_m_src and
+          "FLEXingLATCollectLaunchSessionWindows" in lat_m_src and
+          "FLEXingLATFindSessionAnchorView" in lat_m_src and
+          "if (fired == 0) ended =" not in lat_m_src and
+          '@"timerFinishCalls": @(gLATTimerFinishCalls)' in lat_m_src,
+          "LAT S1 多轮候选/S2T GCD 计时结束/自动会话锚点/遮挡判定未完整落地")
+    check("gFLEXingRuleHandledYielding" in scout_m_src and
+          "kFLEXingMaxRuleHandledAttempts" in scout_m_src and
+          "FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction" in scout_m_src and
+          'FLEXingScoutYieldToRuleHandledLaunchAd(@"validate");\n        return YES;' not in scout_m_src and
+          "adskip.rule.exhausted" in scout_m_src,
+          "Scout 规则处置让路仍在未确认遮挡消失时谎报完成")
+    check('FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(rule.className, rule.selector)' in ue_m and
+          'rule.source == FLEXingRuleSourceLocal' in ue_m and
+          '[rule.note hasPrefix:@"[全局广告探索]"]' in ue_m and
+          '!rule.hasConditions' in ue_m, "UnitEngine 未接入存量 Scout 毒规则中和门禁")
+    check('FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector)' in eng_m_txt and
+          'matchedHint == nil && plan.action == FLEXingRuleActionSkip' in eng_m_txt and
+          'if matched_hint is None and pl[0] == ACT_SKIP and is_exit_critical_callback(cls_name, sel):' in
+          (ROOT / "tools/inference_mirror.py").read_text(encoding="utf-8"),
+          "推理引擎 ObjC 与 Python 镜像的泛化 Skip 出口门禁未同步接线")
+
     tweak_xm = (ROOT / "Tweak.xm").read_text(encoding="utf-8")
     check("FLEXingLaunchFlowSkipperShouldEnableForBundle(currentBundleIdentifier)" in tweak_xm,
           "Tweak.xm 早期开屏分支未接入 LaunchFlowSkipper 门禁")
@@ -1650,6 +1730,7 @@ def main() -> int:
         "Patches/FLEXingAdSDKPresets.m",
         "Patches/FLEXingElementPriors.m",
         "Patches/FLEXingGlobalAdScoutController.m",
+        "Patches/FLEXingUnitEngine.m",
         "Patches/FLEXingLaunchAdTerminator.m",
         "Patches/FLEXingRuleInstaller.m",
         "Patches/FLEXingAdControlHeuristics.h",
