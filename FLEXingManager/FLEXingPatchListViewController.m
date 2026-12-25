@@ -3099,7 +3099,16 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     if (!enabledMatches || !disabledMatches) [self rebuildSections];
 
     // 合并落盘：150ms 内连续启停只写一次，写的是「当时内存里的最新快照」。
-    [[FLEXingRuleStore sharedStore] schedulePersistAfter:0.15];
+    // 必须带 completion：写失败（roothide 下共享目录/容器镜像都不可写）以前完全静默，
+    // 界面显示已启用、下次冷启动读回旧文件变成 0 条启用规则 —— 用户会以为「启用没生效」。
+    [[FLEXingRuleStore sharedStore] schedulePersistAfter:0.15
+                                              completion:^(BOOL success, NSError *error) {
+        if (!success) {
+            FLEXingShowNotice(@"保存失败",
+                [NSString stringWithFormat:@"规则启停状态未写入规则文件，重启后可能恢复原状态。\n%@",
+                 error.localizedDescription ?: @"请检查规则文件路径与权限。"]);
+        }
+    }];
 }
 
 /// 当前列表里属于 uuids 的可见规则是否都已处于目标状态。

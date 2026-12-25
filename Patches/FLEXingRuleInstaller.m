@@ -450,13 +450,22 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // ── 序 2：规则快照 ─────────────────────────────────────────────────────────
     [[FLEXingRuleStore sharedStore] reloadFromDisk];
     FLEXingRuleSnapshot *snapshot = [[FLEXingRuleStore sharedStore] mergedSnapshotForBundle:bundleID];
+    // 规则库自检：把「读到多少条 / 启用多少 / 文件在哪 / 可写性」写进 trace。
+    // 用于区分「规则根本没启用」「启用没落盘」与「注入侧读到了另一份文件」。
+    FLEXingTraceLaunch(@"rules.store",
+        [[FLEXingRuleStore sharedStore] launchRuleDiagnosticsLineForBundle:bundleID] ?: @"?");
 
     if (snapshot.rules.count == 0) {
         NSLog(@"[FlexPatch] %@ 无可用规则", bundleID);
         // 1.9.16：注入本身成功、热重载监听器已注册，只是该 App 暂无启用规则；
         //         运行中新增规则会热重载生效。诊断页要与「注入失败」区分开。
-        FLEXingTraceLaunch(@"launch.summary",
-            [NSString stringWithFormat:@"注入成功：%@ 暂无启用规则（保存规则后会热重载）", bundleID]);
+        NSUInteger totalForBundle = [[FLEXingRuleStore sharedStore] localRuleCountForBundle:bundleID];
+        NSString *summary = totalForBundle > 0
+            ? [NSString stringWithFormat:
+                @"注入成功：%@ 暂无启用规则（规则库已有 %lu 条该 App 规则，但全部处于停用状态；请在规则列表启用）",
+                bundleID, (unsigned long)totalForBundle]
+            : [NSString stringWithFormat:@"注入成功：%@ 暂无启用规则（保存规则后会热重载）", bundleID];
+        FLEXingTraceLaunch(@"launch.summary", summary);
         FLEXingTraceLaunchResult(@"ok", 0, 0, 0, 0, 0);
         // 1.7.30：没有规则时没有任何行该被自愈收掉。除了不启动，还要主动停掉
         // —— 运行中把规则删光时，之前启动的守护会把整个列表的空白行一直收下去。

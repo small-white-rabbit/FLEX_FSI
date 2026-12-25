@@ -783,7 +783,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 批量启停：只按 UUID 改内存里的最新对象 + 合并落盘，不回写列表里的旧快照。
     FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
     [store applyEnabled:enabled toRulesWithUUIDs:uuids];
-    [store schedulePersistAfter:0.15];
+    [store schedulePersistAfter:0.15 completion:^(BOOL success, NSError *error) {
+        if (!success) {
+            FLEXingShowNotice(@"保存失败",
+                [NSString stringWithFormat:@"规则启停状态未写入规则文件，重启后可能恢复原状态。\n%@",
+                 error.localizedDescription ?: @"请检查规则文件路径与权限。"]);
+        }
+    }];
 
     // 批量底色：浅绿=刚启用，浅红=刚停用；单条拨动会清掉对应标记。
     NSMutableSet<NSString *> *marks = enabled ? self.recentBatchEnabledRuleIDs

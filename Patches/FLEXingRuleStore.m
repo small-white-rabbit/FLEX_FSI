@@ -7,6 +7,7 @@
 #import "Shared/FLEXingConfig.h"
 #import "Shared/FLEXingNetworkRuleStore.h"
 #import <sys/stat.h>
+#import <unistd.h>
 #import <errno.h>
 #import <stdio.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -2720,6 +2721,47 @@ static NSString * const kFLEXingHistoryEventDeleted = @"deleted";
     }
     [_lock unlock];
     return has;
+}
+
+- (NSUInteger)localRuleCountForBundle:(NSString *)bundleID {
+    if (bundleID.length == 0) return 0;
+    [_lock lock];
+    NSUInteger n = 0;
+    for (FLEXingRule *rule in _localRules) {
+        if ([rule.bundleIdentifier isEqualToString:bundleID]) n++;
+    }
+    [_lock unlock];
+    return n;
+}
+
+- (NSString *)launchRuleDiagnosticsLineForBundle:(NSString *)bundleID {
+    NSUInteger total = 0, enabled = 0, disabled = 0;
+    [_lock lock];
+    for (FLEXingRule *rule in _localRules) {
+        if (![rule.bundleIdentifier isEqualToString:bundleID]) continue;
+        total++;
+        if (rule.enabled) enabled++;
+        else disabled++;
+    }
+    [_lock unlock];
+
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithArray:[FLEXingRuleStore localRulesPathCandidates]];
+#ifndef FLEXING_MANAGER_APP
+    NSString *mirror = [FLEXingRuleStore processLocalRulesPath];
+    if (mirror.length > 0 && ![paths containsObject:mirror]) [paths addObject:mirror];
+#endif
+    NSMutableArray<NSString *> *files = [NSMutableArray array];
+    for (NSString *p in paths) {
+        if (p.length == 0) continue;
+        struct stat st;
+        if (stat(p.fileSystemRepresentation, &st) != 0) continue;
+        BOOL writable = (access(p.fileSystemRepresentation, W_OK) == 0);
+        [files addObject:[NSString stringWithFormat:@"%@|%lldB|m=%lld|%@", p,
+                          (long long)st.st_size, (long long)st.st_mtime, writable ? @"W" : @"RO"]];
+    }
+    return [NSString stringWithFormat:@"bundle=%@ total=%lu enabled=%lu disabled=%lu files=[%@]",
+            bundleID ?: @"?", (unsigned long)total, (unsigned long)enabled, (unsigned long)disabled,
+            files.count > 0 ? [files componentsJoinedByString:@"; "] : @"none"];
 }
 
 // ─── Flex3 patches.plist 导入 ────────────────────────────────────────────────

@@ -293,6 +293,15 @@ FOUNDATION_EXPORT NSString *FLEXingRuleMethodIndexKey(NSString * _Nullable class
 /// 独立 App：对每条候选路径做建目录/写文件实测，输出结果文本。
 + (NSString *)writeTestReport;
 
+/// 启动期规则库自检：统计本 App 规则总数 / 启用 / 停用，并列出共享文件与容器镜像的
+/// 存在性、大小、修改时间与可写性（单行文本，供启动 trace 的 rules.store 记录）。
+/// 用于定位「明明启用了规则，注入诊断却显示暂无启用规则」——到底是规则没启用、
+/// 没落盘，还是注入侧读到了另一份文件。
+- (NSString *)launchRuleDiagnosticsLineForBundle:(NSString *)bundleID;
+
+/// 本 App 已落盘规则总数（含停用）。
+- (NSUInteger)localRuleCountForBundle:(NSString *)bundleID;
+
 @end
 
 NS_ASSUME_NONNULL_END

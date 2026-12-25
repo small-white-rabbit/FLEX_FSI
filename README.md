@@ -738,6 +738,12 @@ FLEX_FSI/
 - **备用启动跳过闪退加固（LAT / Scout）**：`FLEXingLaunchAdTerminator` 增加 `gLATInFinishSplash` / `gLATInForceTeardown` 重入保护；`FLEXingLATInvokeTypedVoid` 2 对象参数改为第 2 参传 `nil`；`InvokeEndMethods` 对非 delegate owner 不再调用 2 参数方法（`resetWindow` 例外）；单例 getter 枚举与开屏 Manager 候选类跳过 `/System/Library/` 镜像类；调用前落 `launchterm.s1.call` / `s2t.call` / `s2.call` / `ruleexit.call` 面包屑 trace 便于定位末次调用。Scout 的 5 个 UIKit 热路径钩子（`UILabel setText:/setAttributedText:`、`UIButton setTitle:forState:/setAttributedTitle:forState:`、`UIView didMoveToWindow`）与 `FLEXingScoutDeferHookedView` / `FLEXingScoutNotifyLaunchAdUIChanged` 的 block 全部 `@try` 隔离，插件异常不再冒泡到 UIKit。
 - 镜像清洗后内置包线索 1,476 → 1,464、先验 621 → 613、类类型 412 → 408（gzip 38,316 B / raw 221,833 B，包版本仍 `2.3.1`）；离线回归 **30,686** 项断言通过、0 失败；未在 macOS 真编译，真机验证需经 Theos / CI。详见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)。
 
+**3.9.0 补丁 2：备用跳过 S1 不再伪造 SDK 内部回调 + 规则库启动自检 trace**
+
+- 16:29 七猫实测 trace 显示闪退前最后执行的代码是 LAT S1 的 `UbiXMSplashAdManager -splash_taskDidClose:isSkip:`（首参本应是 SDK 自己的 task 对象，却被塞进了开屏视图）：`FLEXingLATOwnersForAnchor` 不再把单例扫描到的 Manager 登记为 delegate；`FLEXingLATInvokeEndMethods` 对非 delegate / 非 AppDelegate 对象只允许无对象参数的结束方法（如 `resetWindow:animated:`），并拒绝 `on*` / `did*` / `handle` / `notify` / `receive` / `callback` / `event` / `task` 等内部回调形态 selector；`ScoreEndSelector` 坏词表补 `task` / `event` / `cache` / `expired` / `preload` / `download` / `image` / `url` / `handle` / `notify` / `receive` / `callback`（`splash_taskDidClose:isSkip:`、`removeSDWebImageAtURL:`、`removeExpiredSplashData` 均不再被调用）。
+- 「启用规则后注入诊断显示无规则」定位工具：`FLEXingRuleStore` 新增 `launchRuleDiagnosticsLineForBundle:` / `localRuleCountForBundle:`，启动 trace 落 `rules.store`（本 App 规则总数 / 启用 / 停用 + 共享文件候选与容器镜像的存在性、大小、mtime、可写性）；零启用规则摘要区分「已有 N 条但全部停用」与「0 条规则」；管理端批量启停落盘失败由静默改为弹「保存失败」提示（旧版界面显示已启用、重启读回旧文件变 0 条）。
+- 离线回归 **30,689** 项断言通过、0 失败；未在 macOS 真编译，真机验证需经 Theos / CI。
+
 **3.8.0：新增智能扩展包（`.fxpack`）与广告识别推理引擎**
 
 - 管理端「导入导出」新增「智能扩展包」入口（`flexing://packs`）：支持包总开关、按 App 覆盖、越狱模板绑定、导出与卸载；包格式 `FLEXing.Pack/v1`（gzip / 明文 JSON，解压上限 64MB），误选 `.fxpack` 会自动转入扩展包安装预览，不污染本地规则。

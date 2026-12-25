@@ -1677,13 +1677,20 @@ def main() -> int:
     check("gLATInFinishSplash" in lat_m_src and
           "gLATInForceTeardown" in lat_m_src and
           "((void (*)(id, SEL, id, id))objc_msgSend)(owner, sel, o0, nil)" in lat_m_src and
-          '![selKey.lowercaseString containsString:@"resetwindow"]) continue;' in lat_m_src and
+          '![selLow containsString:@"resetwindow"]) continue;' in lat_m_src and
           'FLEXingLATNote(@"launchterm.s1.call"' in lat_m_src and
           'FLEXingLATNote(@"launchterm.s2t.call"' in lat_m_src and
           'FLEXingLATNote(@"launchterm.s2.call"' in lat_m_src and
           'FLEXingLATNote(@"launchterm.ruleexit.call"' in lat_m_src and
           'if (img && strstr(img, "/System/Library/")) return;' in lat_m_src,
           "LAT 备用跳过收尾路径未加防重入/2 参回调收紧/调用前面包屑/系统类单例跳过")
+    # 阶段六补丁：S1 不得把开屏视图当 SDK 内部对象塞进回调（七猫 splash_taskDidClose:isSkip: 崩溃）
+    check("if (hasObjArg && !isDelegate && !isAppDelegate) continue;" in lat_m_src and
+          "if (!isDelegate && !isAppDelegate &&\n"
+          '                    ([selLow hasPrefix:@"on"] || [selLow containsString:@"did"] ||' in lat_m_src and
+          '@"task", @"event", @"cache", @"expired", @"preload", @"download",' in lat_m_src and
+          '只按优先级排进 owners，不登记为 delegate' in lat_m_src,
+          "LAT S1 未收紧对象参数/内部回调形态调用（非 delegate 的 Manager 不应被塞开屏视图当参数）")
     check('FLEXingScoutHookedLabelSetText(id self, SEL cmd, id text) {\n    if (gOrigLabelSetText) ((void (*)(id, SEL, id))gOrigLabelSetText)(self, cmd, text);\n    if (!gFLEXingLaunchSkipArmed) return;\n    @try {' in scout_m_src and
           "FLEXingScoutDeferHookedView(UIView *view) {\n    if (!view || !FLEXingScoutHooksActive()) return;\n    // 钩子在 UILabel/UIButton/UIView 高频热路径上被调用" in scout_m_src and
           'FLEXingScoutHookedDidMoveToWindow(id self, SEL cmd) {\n    if (gOrigDidMoveToWindow) ((void (*)(id, SEL))gOrigDidMoveToWindow)(self, cmd);\n    if (!gFLEXingLaunchSkipArmed) return;\n    @try {' in scout_m_src,
@@ -1697,6 +1704,20 @@ def main() -> int:
           "FLEXingLaunchFlowSkipperTeardown();" in installer_m and
           "FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)" in installer_m,
           "RuleInstaller 未接入 LaunchFlowSkipper 安装、调和、adskipOnly 与安全模式/卸载 teardown")
+    check('FLEXingTraceLaunch(@"rules.store",' in installer_m and
+          "launchRuleDiagnosticsLineForBundle:bundleID" in installer_m and
+          "全部处于停用状态" in installer_m and
+          "localRuleCountForBundle:" in installer_m and
+          "- (NSString *)launchRuleDiagnosticsLineForBundle:(NSString *)bundleID {" in store_m and
+          "- (NSUInteger)localRuleCountForBundle:(NSString *)bundleID {" in store_m and
+          "stat(p.fileSystemRepresentation, &st)" in store_m,
+          "启动 trace 未记录规则库自检（rules.store）或零启用规则摘要未区分「全部停用」")
+    patch_list_m = (ROOT / "FLEXingManager/FLEXingPatchListViewController.m").read_text(encoding="utf-8")
+    app_settings_m = (ROOT / "FLEXingManager/FLEXingAppSettingsViewController.m").read_text(encoding="utf-8")
+    check("规则启停状态未写入规则文件" in patch_list_m and
+          "规则启停状态未写入规则文件" in app_settings_m and
+          "schedulePersistAfter:0.15\n                                              completion:" in patch_list_m,
+          "管理端批量启停落盘失败仍静默（界面显示已启用、重启后读回旧文件变 0 条）")
     diag_m = (ROOT / "Patches/FLEXingAdDiagnostics.m").read_text(encoding="utf-8")
     check('@"launchFlowSkipper"' in diag_m and "FLEXingLaunchFlowSkipperDiagnostics()" in diag_m,
           "AdDiagnostics 未输出 launchFlowSkipper 诊断")

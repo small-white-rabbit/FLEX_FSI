@@ -1256,11 +1256,10 @@ static NSOrderedSet *FLEXingLATOwnersForAnchor(UIView *anchor, NSMapTable *deleg
     NSMutableArray *managers = [NSMutableArray array];
     FLEXingLATDiscoverSessionManagers(seeds, managers);
     for (id m in managers) {
+        // 只按优先级排进 owners，不登记为 delegate：单例扫描找到的 Manager 不是任何广告对象的
+        // delegate，把它们当 delegate 会让 S1 把开屏视图当参数塞进 `splash_taskDidClose:isSkip:`
+        // 这类内部回调（参数本应是 SDK 自己的 task 对象），破坏状态机后当场或下个 tick 崩溃。
         [priority addObject:m];
-        if (delegateOf && ![delegateOf objectForKey:m]) {
-            id adRef = launchViews.firstObject ?: (id)anchor;
-            if (adRef) [delegateOf setObject:adRef forKey:m];
-        }
     }
 
     NSMutableOrderedSet *merged = [[NSMutableOrderedSet alloc] initWithOrderedSet:priority];
@@ -1369,7 +1368,12 @@ static NSInteger FLEXingLATScoreEndSelector(NSString *name, BOOL isDelegate, BOO
                             @"setup", @"init", @"fail", @"error", @"show", @"track", @"report",
                             @"log", @"stat", @"cancelprevious", @"fromsuperview", @"didfinishlaunching",
                             @"hasbeen", @"debug", @"inappmessage", @"feedback", @"notifydelegate",
-                            @"delay", @"playfinished"]) {
+                            @"delay", @"playfinished",
+                            // SDK 内部回调 / 资源清理类方法：调用时参数与时机都由 SDK 自己掌控，
+                            // 手动调用（尤其塞错参数）会把状态机弄坏，实测 七猫 UbiXMSplashAdManager
+                            // 的 `splash_taskDidClose:isSkip:`、`KSAdSplashCacheManager -removeSDWebImageAtURL:` 即属此类。
+                            @"task", @"event", @"cache", @"expired", @"preload", @"download",
+                            @"image", @"url", @"handle", @"notify", @"receive", @"callback"]) {
         if ([lower containsString:bad]) return 0;
     }
     // 「跳过/关闭按钮动作」往往叫 skipSplashButtonClicked: / closeBtnClick:：旧口径见 click 就拒，
@@ -1497,10 +1501,24 @@ static NSInteger FLEXingLATInvokeEndMethods(NSOrderedSet *owners, NSMapTable *de
                 if (!ok) continue;
                 SEL sel = method_getName(m);
                 NSString *selKey = NSStringFromSelector(sel);
+                NSString *selLow = selKey.lowercaseString;
+                BOOL hasObjArg = [kinds containsObject:@0];
+                // 非 delegate / 非 AppDelegate 的普通对象（Manager / 视图 / VC）只允许无对象参数的
+                // 结束方法（如 resetWindow:animated:）。带对象参数的方法语义都是「把 SDK 自己的对象
+                // 交回来」（task / URL / error…），我们手上只有开屏视图，塞进去会破坏状态机。
+                if (hasObjArg && !isDelegate && !isAppDelegate) continue;
+                // 内部回调形态（did* / on* / handle / notify / receive / callback / event / task）
+                // 只在 delegate / AppDelegate 上允许调用：普通对象上的这类方法是 SDK 内部事件入口，
+                // 手动调用等于伪造一次回调，会重复收尾或二次释放。
+                if (!isDelegate && !isAppDelegate &&
+                    ([selLow hasPrefix:@"on"] || [selLow containsString:@"did"] ||
+                     [selLow containsString:@"handle"] || [selLow containsString:@"notify"] ||
+                     [selLow containsString:@"receive"] || [selLow containsString:@"callback"] ||
+                     [selLow containsString:@"event"] || [selLow containsString:@"task"])) continue;
                 // 2 个用户参数的方法只允许 delegate / AppDelegate 回调，或原生关窗 resetWindow:animated:；
                 // 其它对象（VC / 视图 / Manager）上的 2 参方法语义未知，强塞 nil 容易让实现解引用空参数崩溃。
                 if (rawArgc == 4 && !isDelegate && !isAppDelegate &&
-                    ![selKey.lowercaseString containsString:@"resetwindow"]) continue;
+                    ![selLow containsString:@"resetwindow"]) continue;
                 NSNumber *lastT = tried ? [tried objectForKey:selKey] : nil;
                 if (lastT && (now - lastT.doubleValue) < 2.0) continue;  // 同方法 2s 内不重发
                 NSString *name = selKey;

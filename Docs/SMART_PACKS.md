@@ -630,7 +630,7 @@ python3 tools/test_smartpacks.py
 
 **LOO（Leave-One-App-Out，留一 App 交叉验证）口径**：评估某个 App 时，临时排除它的 `bundleHints`、它的 `knowledge.adClasses/launchClasses` 类画像，并用**其它 App** 重新计算 `selectorPriors`，只保留公开通用 SDK 前缀，模拟真正“没见过的 App”。Ground truth 剔除 delegate/回调/布局/纯视图高度等用户导出噪音（clean GT）。
 
-当前实测（全部作为硬断言通过，测试输出：**通过 30,686 项断言，失败 0 项**）：
+当前实测（全部作为硬断言通过，测试输出：**通过 30,689 项断言，失败 0 项**）：
 
 | 指标 | 结果 | 测试阈值 |
 | --- | --- | --- |
@@ -770,6 +770,20 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ---
 
 ## 14. 变更记录
+
+### v2.3.1 补丁 2：备用跳过 S1 收紧 + 规则库自检 trace（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
+
+16:29 七猫实测 trace（`adSkipFallback=YES`、`rules=0`）显示崩溃前最后执行的代码是 LAT S1：`launchterm.s1.call UbiXMSplashAdManager -splash_taskDidClose:isSkip:`（参数编码 `v28@0:8@16B24`，首参本应是 SDK 自己的 task 对象），随后 `launchterm.s1.end`、`adskip.pending`、`adskip.scan.done`，下个 tick 前闪退；16:33 启动被 LaunchGuard 判为安全模式。同步排查「启用规则后注入诊断显示无规则」。
+
+- **LAT S1 不再伪造 SDK 内部回调（`Patches/FLEXingLaunchAdTerminator.m`）**：
+  - `FLEXingLATOwnersForAnchor`：单例扫描找到的 Manager 只按优先级排进 owners，**不再登记为 delegate**（旧代码把开屏视图填进 `delegateOf[m]`，导致 S1 把开屏视图当「task / URL」塞进 Manager 的带对象参数方法）。
+  - `FLEXingLATInvokeEndMethods`：非 delegate / 非 AppDelegate 的普通对象（Manager / 视图 / VC）只允许调用**无对象参数**的结束方法（如 `resetWindow:animated:`）；且拒绝内部回调形态 selector（`on*` 前缀、含 `did` / `handle` / `notify` / `receive` / `callback` / `event` / `task`）。
+  - `FLEXingLATScoreEndSelector` 坏词表补充 `task` / `event` / `cache` / `expired` / `preload` / `download` / `image` / `url` / `handle` / `notify` / `receive` / `callback`（实测 `splash_taskDidClose:isSkip:`、`KSAdSplashCacheManager -removeSDWebImageAtURL:`、`NAAdRuleSplashDataManager -removeExpiredSplashData` 全部不再作为候选）。
+- **规则库启动自检 trace（定位「启用规则后显示无规则」）**：
+  - `FLEXingRuleStore` 新增 `launchRuleDiagnosticsLineForBundle:` 与 `localRuleCountForBundle:`：统计本 App 规则总数 / 启用 / 停用，并用 `stat(2)` / `access(2)` 列出共享文件候选与进程容器镜像的存在性、大小、mtime、是否可写（`W`/`RO`）。
+  - `FLEXingRuleInstaller installForCurrentBundle` 在规则快照后落 `rules.store` trace；零启用规则时摘要区分「规则库已有 N 条但全部停用」与「0 条规则」。
+  - 管理端 `FLEXingPatchListViewController` / `FLEXingAppSettingsViewController` 的批量启停 `schedulePersistAfter:` 改为带 completion，写盘失败时弹「保存失败：规则启停状态未写入规则文件，重启后可能恢复原状态」（旧版静默失败，界面显示已启用、下次冷启动读回旧文件变 0 条）。
+- **测试**：`tools/test_smartpacks.py` 追加源码接线断言（S1 对象参数/回调形态收紧、`rules.store` 自检、管理端落盘失败提示），离线 **30,689 项断言通过、0 失败**。**未做 macOS ObjC 真编译与真机验证，未执行 git commit/push**。
 
 ### v2.3.1 补丁：返回 block（`@?`）五层门禁 + 备用启动跳过闪退加固（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
 
@@ -911,7 +925,7 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ### 15.7 发布前检查
 
 - [ ] `python3 tools/build_smartpacks.py` 退出码 0，产物字节数与 §8.2 一致或已更新文档。
-- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,686 项断言）。
+- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,689 项断言）。
 - [ ] 改动返回类型门禁时同步五处：`FLEXingTypeEncoding.m` 两个 `unsupportedReasonForTypeEncoding` 入口、`FLEXingRuleModel.m validationError`、`FLEXingAdIntelligenceEngine.m` 的 `FLEXingInferReturnIsBlock`（签名门禁 + 评估入口）、`FLEXingUnitEngine.m` 的 `method_copyReturnType` 兜底 / `_makeIMPForRule:` / `_makeFilterAdItemsIMPForRule:`、`tools/inference_mirror.py` 的 `is_block_return`；**返回 block（`@?`）的方法永远不可拦截**（返回 nil/空数组会让调用方调 block 崩溃）。
 - [ ] 改 LAT S1/S2/S2T 或 Scout 钩子后，确认调用前有 `@try` 或重入保护、面包屑 trace（`launchterm.s1.call` / `s2t.call` / `s2.call` / `ruleexit.call`）仍在，且 `TrySingletonGettersOnClass` / `LATSplashManagerCandidateClasses` 仍跳过 `/System/Library/` 镜像类。
 - [ ] `git status` 确认只提交源码、文档、重生成的 `.fxpack` 与 `build-manifest.json`，不含临时文件。
