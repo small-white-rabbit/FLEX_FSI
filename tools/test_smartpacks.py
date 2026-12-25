@@ -132,6 +132,18 @@ def assert_no_immutable_sort(path: Path) -> None:
         check(bad is None, f"{path.name}: 不可变 NSArray *{name} 调用了可变排序方法")
 
 
+def assert_no_undeclared_runtime_functions(path: Path) -> None:
+    """捕获 `method_getDeclaringClass` 等 objc/runtime 中并不存在的 API 调用。
+
+    ObjC 的 `Method` 不记录声明类，objc/runtime.h 没有 `method_getDeclaringClass`；clang 会报
+    `call to undeclared function`。声明类应由 `class_copyMethodList` 沿继承链查找时输出
+    （如 FLEXingLFSFindMethod 的 outOwner / FLEXingLATFindMethod 的 outDeclaring）。
+    """
+    txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
+    bad = re.search(r"\bmethod_getDeclaringClass\s*\(", txt)
+    check(bad is None, f"{path.name}: 调用了 objc/runtime 中不存在的函数 method_getDeclaringClass")
+
+
 def assert_balanced(path: Path) -> None:
     txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
     pairs = {"}": "{", ")": "(", "]": "["}
@@ -1476,7 +1488,8 @@ def main() -> int:
     lat_h = (ROOT / "Patches/FLEXingLaunchAdTerminator.h").read_text(encoding="utf-8")
     check("FLEXingLaunchAdTerminatorHasInstalledMethod" in lat_h and
           "FLEXingLaunchFlowSkipperHasHookForMethod(m)" in lat_m and
-          "method_getDeclaringClass(m)" in lat_m and
+          "static Method FLEXingLATFindMethod(Class cls, SEL sel, Class *outDeclaring)" in lat_m and
+          "FLEXingLATFindMethod(lookup, sel, &declCls)" in lat_m and
           "FLEXingHookRegistryInstall(m, declCls," in lat_m and
           '@"s0DeferredToFlow": @(gLATS0DeferredToFlow)' in lat_m,
           "LaunchAdTerminator 未与 LFS 协同让位、未统一按 Method 声明类注册 HookRegistry 或缺少诊断字段")
@@ -1657,6 +1670,7 @@ def main() -> int:
         assert_no_bad_nested_message(p)
         assert_no_primitive_generics(p)
         assert_no_immutable_sort(p)
+        assert_no_undeclared_runtime_functions(p)
         for imp in re.findall(r'#import\s+"([^"]+)"', p.read_text(encoding="utf-8")):
             local_target = (p.parent / imp).resolve()
             root_target = (ROOT / imp).resolve()

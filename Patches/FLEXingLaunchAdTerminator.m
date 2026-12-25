@@ -95,7 +95,8 @@ static BOOL FLEXingLATIsSystemClassName(const char *cn) {
 }
 
 /// 沿继承链找方法（只用 class_copyMethodList，不触发消息转发）。遇到系统类停止。
-static Method FLEXingLATFindMethod(Class cls, SEL sel) {
+/// outDeclaring 输出实际声明该 Method 的类（与 LaunchFlowSkipper 的 FLEXingLFSFindMethod outOwner 一致）。
+static Method FLEXingLATFindMethod(Class cls, SEL sel, Class *outDeclaring) {
     NSInteger guard = 0;
     while (cls && guard++ < 8) {
         if (FLEXingLATIsSystemClassName(class_getName(cls))) return NULL;
@@ -106,7 +107,10 @@ static Method FLEXingLATFindMethod(Class cls, SEL sel) {
             if (method_getName(methods[i]) == sel) { found = methods[i]; break; }
         }
         free(methods);
-        if (found) return found;
+        if (found) {
+            if (outDeclaring) *outDeclaring = cls;
+            return found;
+        }
         cls = class_getSuperclass(cls);
     }
     return NULL;
@@ -242,7 +246,7 @@ static id FLEXingLATDelegateOf(id object) {
     for (NSString *key in @[@"delegate", @"adDelegate", @"splashDelegate"]) {
         @try {
             SEL getter = NSSelectorFromString(key);
-            Method m = FLEXingLATFindMethod(object_getClass(object), getter);
+            Method m = FLEXingLATFindMethod(object_getClass(object), getter, NULL);
             if (!m || FLEXingLATReturnType(m) != '@' || method_getNumberOfArguments(m) != 2) continue;
             id d = ((id (*)(id, SEL))objc_msgSend)(object, getter);
             if (d) return d;
@@ -440,12 +444,14 @@ static BOOL FLEXingLATInstallEntry(NSDictionary *entry, NSString *tier) {
     if (!host) return NO;
     Class lookup = meta ? object_getClass(host) : host;
     SEL sel = NSSelectorFromString(selName);
-    Method m = FLEXingLATFindMethod(lookup, sel);
+    Class declCls = nil;
+    Method m = FLEXingLATFindMethod(lookup, sel, &declCls);
     if (!m) return NO;
     // HookRegistry 的 key 由 (class, sel, isClassMethod) 组成，而 method_setImplementation 改的是
     // Method 所属声明类。继承方法若用子类 host 注册会产生两条不同 key 的链操作同一个 IMP，
-    // 卸载时互相覆盖。统一用 method_getDeclaringClass 保证装/卸与 LaunchFlowSkipper 同 key。
-    Class declCls = method_getDeclaringClass(m) ?: host;
+    // 卸载时互相覆盖。统一用 FLEXingLATFindMethod 输出的声明类（class_copyMethodList 沿继承链取得，
+    // 与 LaunchFlowSkipper 的 FLEXingLFSFindMethod outOwner 一致）保证装/卸同 key。
+    declCls = declCls ?: host;
     const char *declCN = class_getName(declCls);
     NSString *declName = declCN ? @(declCN) : bare;
     NSString *key = [NSString stringWithFormat:@"%@%@ %@", meta ? @"+" : @"-", declName, selName];
