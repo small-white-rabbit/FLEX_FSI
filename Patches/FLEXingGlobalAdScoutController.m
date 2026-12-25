@@ -62,6 +62,7 @@
 #import "FLEXingSmartReport.h"
 #import "FLEXingAdControlHeuristics.h"
 #import "FLEXingAdIntelligenceEngine.h"
+#import "FLEXingMotionAdShield.h"
 #import "FLEXingFeedStructureAnalyzer.h"
 #import "FLEXingLaunchLifecycleAnalyzer.h"
 #import "FLEXingRuleModel.h"
@@ -5629,6 +5630,10 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 @property (nonatomic, strong) UIBarButtonItem *staticSelectAllItem;
 @property (nonatomic, strong) UIBarButtonItem *reportItem;
 @property (nonatomic, strong) UIBarButtonItem *adSkipFallbackItem;
+/// 摇一摇 / 传感器互动广告可选屏蔽开关（仅本 App，默认关闭）。
+@property (nonatomic, strong) UIBarButtonItem *motionShieldItem;
+/// 本次扫描识别到的摇一摇 / 传感器互动广告类数量（摘要展示用，扫完缓存）。
+@property (nonatomic) NSInteger motionAdDetectedCount;
 @property (nonatomic, strong) UILabel *headerLabel;
 @property (nonatomic, copy) NSString *headerText;
 @property (nonatomic, copy) NSString *baseHeaderText;
@@ -6776,6 +6781,30 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         suggestions = merged;
     }
 
+    // ── 摇一摇 / 传感器互动广告（可选屏蔽）──
+    // 全局 120 条上限容易被信息流数据层建议占满，这里专项补扫「广告语境 + 运动/传感器语义」类，
+    // 把停止传感器监测 / 摇动触发的入口并进方法控制点池，用户可在清单里逐条勾选或改用右上角
+    // 「摇一摇屏蔽」一键开关（不写常驻规则）。这些建议带 optional 语义，不会混进启动链路收敛。
+    NSArray<FLEXingAdControlSuggestion *> *motionSuggestions =
+        [FLEXingAdControlHeuristics motionAdSuggestionsWithLimit:24];
+    if (motionSuggestions.count > 0) {
+        NSMutableSet<NSString *> *existingKeys = [NSMutableSet set];
+        for (FLEXingAdControlSuggestion *s in suggestions) {
+            [existingKeys addObject:[NSString stringWithFormat:@"%d|%@|%@",
+                                     s.isClassMethod ? 1 : 0, s.className, s.selector]];
+        }
+        NSMutableArray<FLEXingAdControlSuggestion *> *merged = [suggestions mutableCopy];
+        for (FLEXingAdControlSuggestion *motion in motionSuggestions) {
+            NSString *k = [NSString stringWithFormat:@"%d|%@|%@",
+                           motion.isClassMethod ? 1 : 0, motion.className, motion.selector];
+            if ([existingKeys containsObject:k]) continue;
+            [existingKeys addObject:k];
+            [merged addObject:motion];
+        }
+        suggestions = merged;
+    }
+    self.motionAdDetectedCount = (NSInteger)[FLEXingMotionAdShield detectedMotionAdClassNames].count;
+
     NSMutableDictionary<NSString *, FLEXingGlobalAdMethodGroup *> *groupByClass =
         [NSMutableDictionary dictionary];
     for (FLEXingAdControlSuggestion *suggestion in suggestions) {
@@ -7574,13 +7603,20 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
             group.hasDisabledRule) staticAdded++;
     }
     NSString *status = self.scanCancelled ? @"已取消" : (self.scanElapsed > kScoutTimeout ? @"超时" : @"完成");
-    return [NSString stringWithFormat:
+    NSString *base = [NSString stringWithFormat:
         @"扫描%@ · 耗时 %.2fs · 已扫描 %ld 视图\n"
         @"广告类 %ld 个（视图 %ld · 方法 %ld）· 潜在广告类 %ld 个（已加入 %ld）",
         status, self.scanElapsed, (long)self.scannedViewCount,
         (long)(total + (NSInteger)self.methodGroups.count),
         (long)total, (long)self.methodGroups.count,
         (long)staticTotal, (long)staticAdded];
+    if (self.motionAdDetectedCount > 0) {
+        BOOL shieldOn = FLEXingIsAdMotionShieldEnabledForBundle(self.bundleID ?: @"");
+        base = [base stringByAppendingFormat:
+            @"\n摇一摇/传感器互动广告 %ld 个（可选屏蔽：%@）",
+            (long)self.motionAdDetectedCount, shieldOn ? @"已开启" : @"未开启"];
+    }
+    return base;
 }
 
 #pragma mark - 规则联动 / 默认勾选
@@ -7892,7 +7928,11 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     self.deepScanItem = [[UIBarButtonItem alloc]
         initWithTitle:@"深度扫描" style:UIBarButtonItemStylePlain
                target:self action:@selector(_deepScanTapped)];
-    self.navigationItem.rightBarButtonItems = @[self.adSkipFallbackItem, self.deepScanItem];
+    // 摇一摇 / 传感器互动广告可选屏蔽：默认关闭，开启后停止本 App 传感器启动并屏蔽摇动手势。
+    self.motionShieldItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"摇一摇:关" style:UIBarButtonItemStylePlain
+               target:self action:@selector(_motionShieldTapped)];
+    self.navigationItem.rightBarButtonItems = @[self.adSkipFallbackItem, self.motionShieldItem, self.deepScanItem];
 
     self.selectAllItem = [[UIBarButtonItem alloc]
         initWithTitle:@"全选清单" style:UIBarButtonItemStylePlain
@@ -7949,6 +7989,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     [super viewWillAppear:animated];
     [self.navigationController setToolbarHidden:NO animated:animated];
     [self _refreshAdSkipFallbackItem];
+    [self _refreshMotionShieldItem];
     // 从规则编辑器 / 独立管理 App 返回时兜底同步一次，避免通知因页面重建或跨进程丢失。
     if (self.groups.count > 0 || self.methodGroups.count > 0 || self.staticGroups.count > 0) {
         [[FLEXingRuleStore sharedStore] reloadFromDisk];
@@ -8013,6 +8054,66 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
 
     sheet.popoverPresentationController.barButtonItem = self.adSkipFallbackItem;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+/// 摇一摇屏蔽按钮标题：反映本 App 的显式开关状态（默认关闭）。
+- (void)_refreshMotionShieldItem {
+    BOOL enabled = FLEXingIsAdMotionShieldEnabledForBundle(self.bundleID ?: @"");
+    NSNumber *override = FLEXingGetAdMotionShieldOverride(self.bundleID ?: @"");
+    NSString *suffix = override ? (enabled ? @"开(本App)" : @"关") : @"关";
+    self.motionShieldItem.title = [NSString stringWithFormat:@"摇一摇:%@", suffix];
+    FLEXingStyleBarButtonItem(self.motionShieldItem,
+                              enabled ? FLEXingUIWarningColor() : FLEXingUIAccentColor());
+}
+
+- (void)_motionShieldTapped {
+    NSString *bundleID = self.bundleID ?: NSBundle.mainBundle.bundleIdentifier ?: @"";
+    NSNumber *override = FLEXingGetAdMotionShieldOverride(bundleID);
+    BOOL enabled = FLEXingIsAdMotionShieldEnabledForBundle(bundleID);
+    NSString *current = override
+        ? [NSString stringWithFormat:@"当前：%@（仅本 App）", enabled ? @"开启" : @"关闭"]
+        : @"当前：关闭（默认）";
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"摇一摇 / 传感器互动广告屏蔽"
+        message:[NSString stringWithFormat:
+            @"%@\n\n开屏 / 信息流广告常靠加速度计、陀螺仪、设备运动（CoreMotion）或系统摇动手势"
+            @"触发「摇一摇跳转外部 App」。开启后只在本 App 内停止传感器启动调用并吞掉摇动手势，"
+            @"摇一摇不再跳转；广告仍可正常展示，不写常驻规则，关闭立即还原。\n\n"
+            @"注意：这是可选屏蔽，开启后本 App 里依赖传感器的正常功能（如全景 / 体感）也会失效。",
+            current]
+        preferredStyle:UIAlertControllerStyleActionSheet];
+
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"开启（仅本 App）"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        FLEXingSaveAdMotionShieldOverride(bundleID, YES);
+        [[FLEXingMotionAdShield sharedShield] startForBundle:bundleID];
+        [weakSelf _refreshMotionShieldItem];
+        [weakSelf.tableView reloadData];
+        [weakSelf _setHeaderText:[weakSelf _scanSummaryText]];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"关闭（仅本 App，还原钩子）"
+        style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        FLEXingSaveAdMotionShieldOverride(bundleID, NO);
+        [[FLEXingMotionAdShield sharedShield] startForBundle:bundleID];
+        [weakSelf _refreshMotionShieldItem];
+        [weakSelf.tableView reloadData];
+        [weakSelf _setHeaderText:[weakSelf _scanSummaryText]];
+    }]];
+    if (override) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"恢复默认（清除本 App 覆盖）"
+            style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            FLEXingSaveAdMotionShieldOverride(bundleID, NO);
+            [[FLEXingMotionAdShield sharedShield] startForBundle:bundleID];
+            [weakSelf _refreshMotionShieldItem];
+            [weakSelf.tableView reloadData];
+            [weakSelf _setHeaderText:[weakSelf _scanSummaryText]];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+
+    sheet.popoverPresentationController.barButtonItem = self.motionShieldItem;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 

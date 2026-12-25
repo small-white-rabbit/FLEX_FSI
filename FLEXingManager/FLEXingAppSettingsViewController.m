@@ -78,6 +78,7 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 @property (nonatomic, copy) NSArray<FLEXingRule *> *rules;
 @property (nonatomic, strong) UISwitch *adSkipFallbackSwitch;
 @property (nonatomic, strong) UISwitch *placeholderHealSwitch;
+@property (nonatomic, strong) UISwitch *motionShieldSwitch;
 /// 规则行的固定高度：避免动态行高在长列表滚动时反复做自适应布局。
 @property (nonatomic, assign) CGFloat ruleRowHeight;
 /// 本次进入页面时读取的命中统计；为空表示尚未加载。
@@ -95,6 +96,7 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 @property (nonatomic, assign) BOOL cachedAdSkipEffectiveOn;
 @property (nonatomic, copy) NSNumber *cachedHealOverride;
 @property (nonatomic, assign) BOOL cachedHealEffectiveOn;
+@property (nonatomic, assign) BOOL cachedMotionShieldOn;
 // 批量选择
 @property (nonatomic, strong) UIBarButtonItem *selectBarButton;
 @property (nonatomic, strong) UIBarButtonItem *doneBarButton;
@@ -331,6 +333,8 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 
     self.cachedHealOverride = FLEXingGetPlaceholderHealOverride(bundleID);
     self.cachedHealEffectiveOn = FLEXingIsPlaceholderHealEnabledForBundle(bundleID);
+
+    self.cachedMotionShieldOn = FLEXingIsAdMotionShieldEnabledForBundle(bundleID);
 }
 
 - (void)adSkipFallbackSwitchChanged:(UISwitch *)sender {
@@ -367,6 +371,21 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
                                     enabled ? @"开启" : @"关闭"]];
     [self persistLaunchSwitchChange:^{
         FLEXingSavePlaceholderHealOverride(bundleID, enabled);
+    }];
+}
+
+/// 摇一摇 / 传感器互动广告屏蔽（可选，默认关闭）。改完写共享配置；
+/// 目标 App 下次启动（或 ADS 页热切换）时由注入侧安装 / 还原传感器钩子。
+- (void)motionShieldSwitchChanged:(UISwitch *)sender {
+    NSString *bundleID = self.applicationInfo[FLEXingAppBundleIDKey] ?: @"";
+    if (bundleID.length == 0) return;
+    BOOL enabled = sender.isOn;
+    self.cachedMotionShieldOn = enabled;
+    [self updateLaunchDetailForRow:4
+                              text:[NSString stringWithFormat:@"本 App：%@",
+                                    enabled ? @"开启" : @"关闭"]];
+    [self persistLaunchSwitchChange:^{
+        FLEXingSaveAdMotionShieldOverride(bundleID, enabled);
     }];
 }
 
@@ -993,7 +1012,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         case FLEXingAppSettingsSectionControl: return 1;
         case FLEXingAppSettingsSectionLaunch: {
             // 0 引擎 / 1 加载时机 / 2 备用跳过（开启即自动学习）/ 3 列表占位自愈
-            return 4;
+            // 4 摇一摇 / 传感器互动广告屏蔽（可选）
+            return 5;
         }
         case FLEXingAppSettingsSectionRules:   return MAX(self.rules.count, (NSUInteger)1);
         case FLEXingAppSettingsSectionNotes:   return 1;
@@ -1117,6 +1137,19 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             }
             self.placeholderHealSwitch.on = self.cachedHealEffectiveOn;
             cell.accessoryView = self.placeholderHealSwitch;
+        } else if (indexPath.row == 4) {
+            cell.textLabel.text = @"摇一摇 / 传感器跳转屏蔽";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"本 App：%@（默认关闭）",
+                                         self.cachedMotionShieldOn ? @"开启" : @"关闭"];
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            if (!self.motionShieldSwitch) {
+                self.motionShieldSwitch = [[UISwitch alloc] init];
+                [self.motionShieldSwitch addTarget:self
+                                            action:@selector(motionShieldSwitchChanged:)
+                                  forControlEvents:UIControlEventValueChanged];
+            }
+            self.motionShieldSwitch.on = self.cachedMotionShieldOn;
+            cell.accessoryView = self.motionShieldSwitch;
         }
         return cell;
     }
@@ -1285,6 +1318,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 2) {
         [self showAlertWithTitle:@"启动广告处理"
                          message:@"本 App 开关，没有全局总开关。\n\n开启后按优先级处理启动广告：\n1. 流程直达（LaunchFlowSkipper）：扩展包 launchFlow 模式 + App 方法线索定位准入判断（adGate）、阶段入口（stageEntry）、首页路由（homeTransition）与结束回调（completion）。命中后跳过开屏阶段，依次尝试 completion block、delegate 回调，仍未进首页再调 homeTransition；支持多套开屏顺序衔接（默认 12 秒窗口 / 8 次预算）。另对开屏 present 和覆盖首页 rootViewController 做窄门禁拦截。\n2. S0/S1/S2 预防与收场：拦截已知 SDK 开屏加载/展示、推进倒计时与结束方法。\n3. 备用点击与位置记忆：10 秒基准（最长 20 秒）识别跳过按钮并合成点击，默认自动学习坐标。\n\n带精确 launchFlow bundleProfiles 画像的 App 默认开启流程直达；显式关闭本开关（AdSkipFallbackEnabled=NO）会全部停用并清除已学习坐标。不写入常驻规则。"];
+        return;
+    }
+    if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 4) {
+        [self showAlertWithTitle:@"摇一摇 / 传感器跳转屏蔽"
+                         message:@"可选屏蔽，本 App 开关，默认关闭。\n\n开屏 / 信息流广告常靠加速度计、陀螺仪、设备运动（CoreMotion）或系统摇动手势触发「摇一摇跳转外部 App」。开启后只在本 App 内停止传感器启动调用并吞掉摇动手势，摇一摇不再跳转；广告本身仍可正常展示，不写常驻规则，关闭立即还原。\n\n注意：开启后本 App 里依赖传感器的正常功能（如全景 / 体感）也会失效，请按需开启。ADS 页右上角的「摇一摇」按钮可即时切换同一开关。"];
         return;
     }
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 3) {

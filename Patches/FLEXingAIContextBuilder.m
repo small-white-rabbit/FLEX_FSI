@@ -30,6 +30,7 @@
 #import "FLEXingFeedAdDataFilter.h"
 #import "FLEXingFeedAdHider.h"
 #import "FLEXingPlaceholderHealer.h"
+#import "FLEXingMotionAdShield.h"
 #import "FLEXingUnitEngine.h"
 #import "Shared/FLEXingExternalAdLexicon.h"
 #import <objc/runtime.h>
@@ -3758,7 +3759,8 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
                            @"listStructures", @"cellIndexPath", @"cellModelBindings", @"dataFlowEvents",
                            @"arraySnapshots", @"listRuntimeObservation", @"objectRelations", @"relationKinds",
                            @"lifecycleCompare", @"controlChains", @"ruleEffects", @"configRewriteAudit",
-                           @"evidenceSummary", @"evidenceFusion", @"classQuota"],
+                           @"evidenceSummary", @"evidenceFusion", @"classQuota",
+                           @"motionAdIndex"],
         @"hint": @"本包是只读运行时快照；所有结论必须基于 viewTree / runtime / existingRules / listStructures / dataFlow 中的真实证据。先读 evidenceSummary 与 evidenceFusion。"
     };
     root[@"capture"] = @{
@@ -3827,6 +3829,13 @@ static BOOL FLEXingAIRowFrameCollapsed(NSDictionary *cell) {
     root[@"candidateSelectors"] = candidateSelectors;
     root[@"adCandidates"] = adCandidates;
     root[@"fullPageAdSlots"] = fullPageAdSlots;
+    // 摇一摇 / 传感器互动广告（加速度计 / 陀螺仪 / 设备运动 / 系统摇动手势）：
+    // 识别结果 + 可选屏蔽开关状态。识别只读、不装规则；屏蔽由「摇一摇屏蔽」按 App 开关执行。
+    @try {
+        root[@"motionAd"] = [FLEXingMotionAdShield analysisReport] ?: @{};
+    } @catch (NSException *exception) {
+        root[@"motionAd"] = @{@"detected": @NO, @"shieldOptional": @YES, @"shieldEnabled": @NO};
+    }
     // 用户主动导入的可选外部情报先验（只读、精确类名）。
     {
         NSString *intelBundle = NSBundle.mainBundle.bundleIdentifier ?: @"";

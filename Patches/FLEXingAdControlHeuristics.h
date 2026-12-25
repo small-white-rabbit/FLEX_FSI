@@ -66,6 +66,18 @@ typedef NS_ENUM(NSInteger, FLEXingAdControlRole) {
 + (NSString *)scopeTextForRole:(FLEXingAdControlRole)role;
 + (NSString *)explanationForRole:(FLEXingAdControlRole)role;
 
+// ── 摇一摇 / 传感器互动广告（陀螺仪 / 加速度计 / 旋转）────────────────────
+/// 类名是否像「摇一摇 / 陀螺仪 / 加速度计 / 旋转互动」广告类：
+/// 必须同时满足「广告语境（广告 SDK 前缀 / 广告类名 / SDK 画像）」+「运动/传感器语义词」，
+/// 避免把系统 CMMotionManager、业务类 BDPanGyroscopeMonitor 误判成广告。
++ (BOOL)classNameLooksLikeMotionAd:(NSString *)className;
+/// 选择器是否像摇一摇 / 传感器触发入口（startAccelerometer / startTwistUpdates /
+/// shakeTrigger / motionMonitor …）。ADS 用来把「摇动触发跳转」当成一类可识别、可选屏蔽的广告互动。
++ (BOOL)selectorLooksLikeMotionTrigger:(NSString *)selector;
+/// 扫描当前 App 自身镜像里所有摇一摇 / 传感器互动广告类，输出「停止传感器监测 / 摇动触发」
+/// 的控制点建议（已按可选屏蔽口径降权：只关互动跳转，不拦广告展示本身）。
++ (NSArray<FLEXingAdControlSuggestion *> *)motionAdSuggestionsWithLimit:(NSUInteger)limit;
+
 // ── 选择器学习 ─────────────────────────────────────────────────────────
 /// 该 selector 是否属于「载入 / 展示 / 数据 / 布局」类广告控制方法。
 + (BOOL)selectorLooksLikeAdControl:(NSString *)selector;

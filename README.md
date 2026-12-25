@@ -761,6 +761,13 @@ FLEX_FSI/
 - 补丁 4 取消安全模式后同步清理所有废弃接口与死分支：`FLEXingLaunchGuard` 删除 `FLEXingLaunchGuardState` 枚举与 `shouldSkipAllRulesForBundle:` / `exitSafeModeForBundle:` / `ruleUUIDToDisableForBundle:` / `recordMostRecentRuleUUID:`，改为 `beginLaunchForBundle:`（清旧 `safeMode` 状态 + 标记 pending）与 `markStableForBundle:` / `isStableForBundle:`（仅服务 `launchOnly` 规则清理）；`RuleInstaller` 删除不可达安全模式分支与热重载拦截；`Tweak.xm` / `AdConfigRewriter` / `AdVerification` 移除相关引用；`LaunchFlowSkipper` 整体删除一次性冷却状态机（`launchflow.plist`、`gLFSCooldown`、`gLFSDowngradeNote`、`cooldown`/`downgradeNote` 诊断字段）；同步更新各模块注释与扩展包说明并重建 `.fxpack`（gz 38,307 B / raw 221,820 B）。诊断页对旧 trace 的 `safemode` 字样保留只读兼容显示。
 - 离线回归 **30,699** 项断言通过、0 失败；未在 macOS 真编译，真机验证需经 Theos / CI。
 
+**3.9.0 补丁 6：修复全部 L1 规则误报「签名不一致」+ ADS 识别摇一摇/传感器互动广告并可选择屏蔽**
+
+- **修复 L1 签名校验恒差 1**：`FLEXingUnitEngine installRule:` 3.9.0 补丁 5 引入的二次校验把 `method_getNumberOfArguments(method)` 与 `[FLEXingTypeEncoding typeTokensForTypeEncoding:cur].count` 直接比相等——前者是「含 self + `_cmd`、不含返回类型」的个数，后者是「含返回类型 + self + `_cmd` + 用户参数」的 token 数，两者恒差 1，导致所有带 `typeEncoding` 的 L1 方法规则安装时都误报 `signatureMismatch`（规则列表显示「签名不一致」）。现改为 `method_getNumberOfArguments(method) + 1 == runtimeTokens.count`，并继续逐 token 校验参数类型。
+- **ADS 识别摇一摇 / 传感器互动广告**：`FLEXingAdControlHeuristics` 新增 `classNameLooksLikeMotionAd:` / `selectorLooksLikeMotionTrigger:` / `motionAdSuggestionsWithLimit:`：按「广告语境（广告词表 / SDK 画像 / 广告 SDK 前缀：CSJ、GDT、BeiZi、QuMeng、UBiX、MVlion、Menta、MSAd、BaiduMob、BDNC…）+ CamelCase 运动/传感器整词（shake / yaoyao / gyro / accelerometer / deviceMotion / motion / twist / tilt / sensor）」识别 App 自身镜像里的摇一摇广告类，排除 `promotion→motion`、`MotionBlur`、`ReducedMotion`、系统 `CMMotionManager` 等误判。ADS 全局探索页专项补扫这些类，把停止传感器监测 / 摇动触发的入口并入方法控制点清单；AI 分析包新增顶层 `motionAd`（classes[].signals / triggers[] / shieldEnabled / recommendations），`ruleGuide` 明确禁止对 CoreMotion 系统类生成规则。
+- **可选屏蔽「摇一摇屏蔽」**（默认关闭，按 App 开关）：管理端 App 设置页「Hook 与加载」新增「摇一摇 / 传感器跳转屏蔽」，ADS 页右上角新增「摇一摇」按钮即时切换同一开关（配置键 `AdMotionShieldEnabled`）。开启后 `FLEXingMotionAdShield` 在本 App 进程内把 `CMMotionManager` 的加速度计 / 陀螺仪 / 设备运动启动入口置空实现，并吞掉 `UIResponder -motionEnded:withEvent:` 的 `UIEventSubtypeMotionShake`；关闭 / 撤销授权 / 热重载即还原全部钩子。不写常驻规则、不拦广告展示本身；因会影响依赖传感器的正常功能，必须用户显式开启。
+- 离线回归 **30,767** 项断言通过、0 失败；未在 macOS 真编译，真机验证需经 Theos / CI。
+
 **3.8.0：新增智能扩展包（`.fxpack`）与广告识别推理引擎**
 
 - 管理端「导入导出」新增「智能扩展包」入口（`flexing://packs`）：支持包总开关、按 App 覆盖、越狱模板绑定、导出与卸载；包格式 `FLEXing.Pack/v1`（gzip / 明文 JSON，解压上限 64MB），误选 `.fxpack` 会自动转入扩展包安装预览，不污染本地规则。

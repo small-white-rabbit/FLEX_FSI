@@ -12,6 +12,7 @@
 #import "FLEXingFeedAdHider.h"
 #import "FLEXingFeedAdDataFilter.h"
 #import "FLEXingPullPosterGuard.h"
+#import "FLEXingMotionAdShield.h"
 #import "FLEXingLaunchGuard.h"
 #import "FLEXingLazyLoadController.h"
 #import "FLEXingNetworkAdBlocker.h"
@@ -420,6 +421,8 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // 广告自带「摇一摇」跳转，摇一下就跳去别的 App。刷新本身要保留，广告要拦掉。
     // 它是「拦一次 present」，不留空白、不改布局，同样可以独立于规则。
     [[FLEXingPullPosterGuard sharedGuard] startForBundle:bundleID];
+    // 摇一摇 / 传感器互动广告可选屏蔽：仅当本 App 显式开启「摇一摇屏蔽」才装钩子（默认关闭）。
+    [[FLEXingMotionAdShield sharedShield] startForBundle:bundleID];
 
     // ── 序 2：规则快照 ─────────────────────────────────────────────────────────
     [[FLEXingRuleStore sharedStore] reloadFromDisk];
@@ -775,6 +778,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // 运行中才授权的进程也要补装配置改写钩子（冷启动未准入时不会走到安装点）。
     FLEXingAdConfigRewriterStart();
     [[FLEXingPullPosterGuard sharedGuard] startForBundle:bundleID];
+    [[FLEXingMotionAdShield sharedShield] startForBundle:bundleID];
     [[FLEXingFeedAdDataFilter sharedFilter] startForBundle:bundleID];
     [[FLEXingPageAdSlotTakeover sharedTakeover] startForBundle:bundleID];
     if (FLEXingIsAdSkipFallbackEnabledForBundle(bundleID)) {
@@ -894,6 +898,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     [[FLEXingFeedAdHider sharedHider] stop];
     [[FLEXingFeedAdDataFilter sharedFilter] stop];
     [[FLEXingPullPosterGuard sharedGuard] stop];
+    [[FLEXingMotionAdShield sharedShield] stop];
     [FLEXingHitReporter stop];
     FLEXingLaunchAdTerminatorTeardown();
     [[FLEXingPageAdSlotTakeover sharedTakeover] stop];

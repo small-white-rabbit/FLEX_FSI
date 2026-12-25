@@ -7,6 +7,7 @@
 #import "FLEXingMethodAnalyzer.h"
 #import "FLEXingUnitEngine.h"
 #import "FLEXingElementPriors.h"
+#import "FLEXingAdSDKPresets.h"
 #import <objc/runtime.h>
 
 @implementation FLEXingAdControlSuggestion
@@ -30,9 +31,40 @@ static NSArray<NSString *> *FLEXingAdTokens(void) {
                    @"gdt", @"gad", @"csj", @"pangle", @"applovin", @"unityads",
                    @"vungle", @"ironsource", @"mintegral", @"sigmob",
                    @"baidumob", @"inmobi", @"mopub", @"chartboost", @"tapjoy",
-                   @"adcolony", @"fyber", @"kwai", @"ksad"];
+                   @"adcolony", @"fyber", @"kwai", @"ksad",
+                   // 国内聚合 / 厂商 SDK（摇一摇广告识别同样依赖这些前缀）：
+                   @"beizi", @"qumeng", @"ubix", @"mvlion", @"menta", @"msad"];
     });
     return tokens;
+}
+
+// ─── 摇一摇 / 传感器互动广告词表 ────────────────────────────────────────────
+
+/// 运动 / 传感器语义（CamelCase 整词，小写）。注意不能用裸子串 "motion"：
+/// 它会把 promotion 之类的业务词误判成运动。
+static NSArray<NSString *> *FLEXingMotionAdTokens(void) {
+    static NSArray<NSString *> *tokens;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        tokens = @[@"shake", @"shaking", @"shaker", @"yaoyao", @"gyro", @"gyroscope",
+                   @"accelerometer", @"accelerometers", @"acceleration", @"devicemotion",
+                   @"motion", @"tilt", @"twist", @"sensor", @"sensors",
+                   @"vibrate", @"vibration", @"gravity", @"gravitysensor"];
+    });
+    return tokens;
+}
+
+/// 明确属于广告 SDK 的类名前缀（小写子串）。用于给「类名不含 Ad 词」的摇一摇类补广告语境，
+/// 例如 BeiZiShakeManager / QuMengShakeManager / UBiXMotionMonitor / MentaVL48ShakeInteractionDetector。
+static NSArray<NSString *> *FLEXingMotionAdSDKPrefixes(void) {
+    static NSArray<NSString *> *prefixes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        prefixes = @[@"csj", @"pangle", @"gdt", @"beizi", @"qumeng", @"ubix", @"mvlion",
+                     @"menta", @"msad", @"baidumob", @"bdnc", @"sigmob", @"oct",
+                     @"ksad", @"kuaishou", @"mintegral", @"mtg", @"ugen", @"mvmotion", @"aldevice"];
+    });
+    return prefixes;
 }
 
 static NSArray<NSString *> *FLEXingDataTokens(void) {
@@ -254,17 +286,63 @@ static NSInteger FLEXingAdLaunchRootScore(NSString *selector, FLEXingRuleAction 
     return [FLEXingElementPriors isSuspiciousClassName:className];
 }
 
++ (BOOL)classNameLooksLikeMotionAd:(NSString *)className {
+    NSString *lower = FLEXingLower(className);
+    if (lower.length == 0) return NO;
+    if ([lower hasPrefix:@"flexing"] || [lower hasPrefix:@"flexpatch"] ||
+        [lower hasPrefix:@"fhs"]) return NO;
+    // 明确不是摇一摇广告的运动类：动态模糊（相册）、减弱动态效果（无障碍）、
+    // 视差动效（UIInterpolatingMotionEffect / _UIMotionEffect）。
+    if ([lower containsString:@"motionblur"] || [lower containsString:@"reducedmotion"] ||
+        [lower containsString:@"motioneffect"] || [lower containsString:@"slowmotion"] ||
+        [lower containsString:@"motionflow"]) return NO;
+    // 运动语义必须按 CamelCase 整词匹配：promotion / emotion 不能算 motion。
+    BOOL motion = NO;
+    NSArray<NSString *> *motionTokens = FLEXingMotionAdTokens();
+    for (NSString *token in [FLEXingElementPriors classTokensForName:className]) {
+        if ([motionTokens containsObject:token]) { motion = YES; break; }
+    }
+    if (!motion) return NO;
+    // 广告语境：广告词表 / SDK 画像 / 明确的广告 SDK 前缀，三者任一即可。
+    if ([self classNameLooksLikeAdRelated:className]) return YES;
+    if ([FLEXingAdSDKPresets sdkNameForClassName:className].length > 0) return YES;
+    for (NSString *prefix in FLEXingMotionAdSDKPrefixes()) {
+        if ([lower containsString:prefix]) return YES;
+    }
+    return NO;
+}
+
++ (BOOL)selectorLooksLikeMotionTrigger:(NSString *)selector {
+    NSString *lower = FLEXingLower(selector);
+    if (lower.length == 0) return NO;
+    NSArray<NSString *> *hints = @[
+        @"shake", @"yaoyao", @"gyro", @"accelerometer", @"devicemotion",
+        @"motionmanager", @"motionmonitor", @"motiondetect", @"motiontrigger",
+        @"startmotion", @"stopmotion", @"updatemotion", @"twist", @"tilt",
+        @"sensordetect", @"sensormonitor", @"startsensor", @"startacceler",
+        @"startgyro", @"triggershake", @"motionshake", @"motionrotate"
+    ];
+    for (NSString *hint in hints) {
+        if ([lower containsString:hint]) return YES;
+    }
+    return NO;
+}
+
 + (BOOL)classNameLooksLikeAdManager:(NSString *)className {
     NSString *lower = FLEXingLower(className);
     // 传原始类名：分词依赖 CamelCase 边界，传小写串会丢掉边界。
-    if (![self classNameLooksLikeAdRelated:className]) return NO;
+    if (![self classNameLooksLikeAdRelated:className] &&
+        ![self classNameLooksLikeMotionAd:className]) return NO;
     if ([self classNameLooksLikePageController:className]) return NO;
     // 只认真正的控制/加载器命名，避免把 GDTSplashAd 这类广告对象误判成管理器。
+    // monitor / detector / trigger 用于摇一摇类（UBiXMotionMonitor / MentaVL48ShakeInteractionDetector /
+    // CSJShakeTriggerManager）：它们就是「传感器监测与触发跳转」的控制点。
     NSArray<NSString *> *strict = @[@"manager", @"service", @"provider", @"preloader",
                                     @"loader", @"engine", @"policy", @"handler",
                                     @"request", @"config", @"api", @"helper",
                                     @"downloader", @"scheduler", @"dispatcher",
-                                    @"mediator", @"coordinator", @"tracker"];
+                                    @"mediator", @"coordinator", @"tracker",
+                                    @"monitor", @"detector", @"trigger"];
     return FLEXingNameContainsAny(lower, strict);
 }
 
@@ -420,7 +498,14 @@ static NSInteger FLEXingAdLaunchRootScore(NSString *selector, FLEXingRuleAction 
         @"ontimer", @"skipad", @"closead", @"skipaction", @"setadmodel",
         @"setadmanager", @"setadinfo", @"setsplash", @"canshowad", @"needshowad",
         @"isadshowing", @"isnoad", @"hasad", @"setnativead", @"refreshad",
-        @"autorefresh", @"setrefreshinterval", @"setrefreshtime", @"updateskipbutton"
+        @"autorefresh", @"setrefreshinterval", @"setrefreshtime", @"updateskipbutton",
+        // 摇一摇 / 传感器互动广告：摇动/旋转触发跳转的监测入口（陀螺仪 / 加速度计 / 设备运动）。
+        // 关掉这些入口，摇一摇不再跳去别的 App；广告展示本身不受影响（可选屏蔽）。
+        @"shake", @"yaoyao", @"gyro", @"accelerometer", @"devicemotion",
+        @"motionmanager", @"motionmonitor", @"motiondetect", @"motiontrigger",
+        @"startmotion", @"stopmotion", @"updatemotion", @"twist", @"tilt",
+        @"sensordetect", @"sensormonitor", @"startsensor", @"startacceler",
+        @"startgyro", @"triggershake", @"allowshowshakesplash"
     ];
     for (NSString *hint in hints) {
         if ([lower containsString:hint]) return YES;
@@ -498,6 +583,9 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
     NSString *lower = FLEXingLower(selector);
     char ret = encoding.length > 0 ? [encoding characterAtIndex:0] : 'v';
     BOOL countdown = FLEXingSelectorLooksLikeCountdownControl(selector);
+    // 摇一摇 / 陀螺仪 / 加速度计互动广告：类名或选择器带运动语义 + 广告语境。
+    BOOL motionAd = [self classNameLooksLikeMotionAd:className] ||
+                    [self selectorLooksLikeMotionTrigger:selector];
 
     // 倒计时驱动动作（tick / countDown / timerFire 这类 void 方法）不能跳过原实现：
     // 停掉它等于把倒计时冻住，开屏永远不结束。但 skipCountdown / endCountdown /
@@ -523,6 +611,11 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
     // 之后会被直接截掉，探索页就永远看不到「不启动 / 倒计时归零」这些关键点。
     if (FLEXingClassNameLooksLikeLaunch(className)) {
         s.authority = MAX(s.authority, 92);
+    }
+    // 摇一摇 / 传感器互动控制点抬到 86：确保不被信息流数据层建议挤出全局 120 条上限，
+    // 用户才能在 ADS 清单里一眼看到并选择是否屏蔽。
+    if (motionAd) {
+        s.authority = MAX(s.authority, 86);
     }
     s.argumentIndex = 1;
 
@@ -562,6 +655,11 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
         } else {
             s.value = hideIntent ? @"1" : @"0";
         }
+        if (motionAd) {
+            s.explanation = @"摇一摇 / 传感器互动广告：把摇动检测开关或灵敏度参数置 0/NO，摇一摇不再跳转外部 App（可选屏蔽，不影响广告展示）。";
+            s.riskText = @"低：只改摇一摇相关配置";
+            return s;
+        }
         s.explanation = @"改写广告配置参数，让广告开关/尺寸/超时等配置失效（配置层，影响该配置所管理的广告子树）。";
         s.riskText = @"低：只改配置值";
         return s;
@@ -599,7 +697,9 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
             return nil; // 结构体/联合体/函数指针等复杂签名不自动生成
     }
 
-    if (countdown) {
+    if (motionAd) {
+        s.explanation = @"摇一摇 / 陀螺仪互动广告：拦截传感器监测 / 摇动触发入口（加速度计、陀螺仪、设备运动），摇一摇不再跳转外部 App；广告本身仍可正常展示（可选屏蔽，按需启用）。";
+    } else if (countdown) {
         s.explanation = @"启动广告倒计时 / 剩余时间返回 0：跳过按钮立即可用或开屏直接走完结束（时间层，最接近根治）。";
     } else if ([lower containsString:@"load"] || [lower containsString:@"request"] ||
         [lower containsString:@"preload"] || [lower containsString:@"download"]) {
@@ -632,6 +732,9 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
             s.riskText = @"低";
             break;
     }
+    if (motionAd) {
+        s.riskText = @"中：可选屏蔽——只关摇一摇/传感器互动跳转，不影响广告展示；不想禁用整类互动时也可用设置里的「摇一摇屏蔽」开关";
+    }
     return s;
 }
 
@@ -641,7 +744,10 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
     // 只分析目标 App 自身镜像：系统框架里的 Splash / Welcome 控制器不是它的广告。
     if (!FLEXingAdClassInMainBundle(cls)) return @[];
     NSString *className = NSStringFromClass(cls);
-    if (![self classNameLooksLikeAdRelated:className]) return @[];
+    // 摇一摇 / 传感器互动广告类（如 BeiZiShakeManager / OctShakeEvent）即使类名不含 Ad 词，
+    // 只要 SDK 前缀 + 运动语义命中，也进入控制点分析。
+    if (![self classNameLooksLikeAdRelated:className] &&
+        ![self classNameLooksLikeMotionAd:className]) return @[];
     // 开屏类多留两条：请求 / 预加载、展示、倒计时、剩余时间经常同时存在，
     // maxCount=3 会把「倒计时」这条最关键的截掉。
     if (FLEXingClassNameLooksLikeLaunch(className)) maxCount = MAX(maxCount, 6);
@@ -945,15 +1051,20 @@ static BOOL FLEXingInsertionSelectorIsSystemStructural(NSString *selector) {
             }
             // 系统框架类即使名字里有 Splash / Launch，也不是目标 App 的开屏广告。
             if (!FLEXingAdClassInMainBundle(cls)) continue;
-            if (![self classNameLooksLikeAdRelated:className]) continue;
+            BOOL adRelated = [self classNameLooksLikeAdRelated:className];
+            BOOL motionAd = [self classNameLooksLikeMotionAd:className];
+            if (!adRelated && !motionAd) continue;
             if ([seenClass containsObject:className]) continue;
             [seenClass addObject:className];
 
             FLEXingAdControlRole role = [self roleForClassName:className];
+            // 纯摇一摇互动类即使被归成数据层 / 视图层也保留：它是「摇动跳转」的唯一控制点，
+            // 不属于开屏展示链，但同样需要出现在 ADS 清单里供用户可选屏蔽。
             if (role != FLEXingAdControlRoleManager &&
                 role != FLEXingAdControlRoleDataModel &&
                 role != FLEXingAdControlRolePage &&
-                role != FLEXingAdControlRoleAdContainer) {
+                role != FLEXingAdControlRoleAdContainer &&
+                !motionAd) {
                 continue;
             }
             NSMutableArray<FLEXingAdControlSuggestion *> *items =
@@ -1012,6 +1123,44 @@ static BOOL FLEXingInsertionSelectorIsSystemStructural(NSString *selector) {
             [kept addObject:s];
         }
         return kept;
+    }
+    return all;
+}
+
+/// 摇一摇 / 传感器互动广告专项扫描：只挑「广告语境 + 运动/传感器语义」的 App 内类，
+/// 输出停止传感器监测 / 摇动触发的控制点（Skip / ReturnValue NO / 配置置 0）。
+/// 与全局扫描分开跑：全局 120 条上限会被信息流数据层建议占满，摇一摇类很容易被截掉。
++ (NSArray<FLEXingAdControlSuggestion *> *)motionAdSuggestionsWithLimit:(NSUInteger)limit {
+    unsigned int classCount = 0;
+    Class *classes = objc_copyClassList(&classCount);
+    if (!classes) return @[];
+    NSMutableArray<FLEXingAdControlSuggestion *> *all = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenClass = [NSMutableSet set];
+    for (unsigned int i = 0; i < classCount; i++) {
+        @autoreleasepool {
+            Class cls = classes[i];
+            if (!cls) continue;
+            if (!FLEXingAdClassInMainBundle(cls)) continue;
+            NSString *className = NSStringFromClass(cls);
+            if (![self classNameLooksLikeMotionAd:className]) continue;
+            if ([seenClass containsObject:className]) continue;
+            [seenClass addObject:className];
+            NSArray<FLEXingAdControlSuggestion *> *items = [self suggestionsForClass:cls maxCount:4];
+            [all addObjectsFromArray:items];
+        }
+    }
+    free(classes);
+    [all sortUsingComparator:^NSComparisonResult(FLEXingAdControlSuggestion *a,
+                                                 FLEXingAdControlSuggestion *b) {
+        if (a.authority != b.authority) {
+            return a.authority > b.authority ? NSOrderedAscending : NSOrderedDescending;
+        }
+        NSComparisonResult c = [a.className compare:b.className];
+        if (c != NSOrderedSame) return c;
+        return [a.selector compare:b.selector];
+    }];
+    if (limit > 0 && all.count > limit) {
+        return [all subarrayWithRange:NSMakeRange(0, limit)];
     }
     return all;
 }

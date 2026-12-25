@@ -2028,6 +2028,86 @@ def main() -> int:
           "id replacement = FLEXingAdCompatibleReplacement(value, FLEXingAdReplacementForEntry(entry));" in ac_m,
           "JSON 配置改写缺少线程局部防重入或原值/替换值类型一致性保护")
 
+    # ── 3.9.0 补丁 6：L1 签名校验 off-by-one 修复 + 摇一摇 / 传感器互动广告识别与可选屏蔽 ──
+    check("(NSUInteger)method_getNumberOfArguments(method) + 1 != runtimeTokens.count" in ue_m and
+          "method_getNumberOfArguments(method) != (int)[FLEXingTypeEncoding typeTokensForTypeEncoding:cur].count" not in ue_m,
+          "UnitEngine 运行时签名校验仍把 method_getNumberOfArguments 与 token 数直接相等比较"
+          "（前者含 self/_cmd 不含返回类型，后者含返回类型，恒差 1，所有 L1 规则会误报 signatureMismatch）")
+
+    ms_h = (ROOT / "Patches/FLEXingMotionAdShield.h").read_text(encoding="utf-8")
+    ms_m = (ROOT / "Patches/FLEXingMotionAdShield.m").read_text(encoding="utf-8")
+    heur_h = (ROOT / "Patches/FLEXingAdControlHeuristics.h").read_text(encoding="utf-8")
+    heur_m = (ROOT / "Patches/FLEXingAdControlHeuristics.m").read_text(encoding="utf-8")
+    appcfg_h = (ROOT / "Shared/FLEXingAppConfig.h").read_text(encoding="utf-8")
+    appcfg_m = (ROOT / "Shared/FLEXingAppConfig.m").read_text(encoding="utf-8")
+    installer_m = (ROOT / "Patches/FLEXingRuleInstaller.m").read_text(encoding="utf-8")
+    ai_ctx_m = (ROOT / "Patches/FLEXingAIContextBuilder.m").read_text(encoding="utf-8")
+    ai_spec_m = (ROOT / "Patches/FLEXingAIRuleSpec.m").read_text(encoding="utf-8")
+    scout_m = (ROOT / "Patches/FLEXingGlobalAdScoutController.m").read_text(encoding="utf-8")
+    settings_m = (ROOT / "FLEXingManager/FLEXingAppSettingsViewController.m").read_text(encoding="utf-8")
+    mk_m = (ROOT / "Makefile").read_text(encoding="utf-8")
+
+    check("FLEXingMotionAdShield" in ms_h and
+          "classNameLooksLikeMotionAd:" in ms_h and
+          "analysisReport" in ms_h and
+          "startForBundle:" in ms_h and
+          "- (void)stop;" in ms_h,
+          "FLEXingMotionAdShield 头文件缺少识别 / 分析报告 / 可选屏蔽入口声明")
+    check("CMMotionManager" in ms_m and
+          "startAccelerometerUpdatesToQueue:withHandler:" in ms_m and
+          "startDeviceMotionUpdatesUsingReferenceFrame:toQueue:withHandler:" in ms_m and
+          "motionEnded:withEvent:" in ms_m and
+          "UIEventSubtypeMotionShake" in ms_m and
+          "FLEXingIsAdMotionShieldEnabledForBundle" in ms_m and
+          "FLEXingIsPatchesEnabled" in ms_m and
+          "method_setImplementation(record.method, record.original)" in ms_m and
+          "gMotionShieldEnabled = NO" in ms_m,
+          "FLEXingMotionAdShield 缺少 CoreMotion / 摇动手势钩子、总开关门禁或关闭还原逻辑")
+    check("classTokensForName" in ms_m and
+          "FLEXingAdControlHeuristics classNameLooksLikeMotionAd:" in ms_m,
+          "FLEXingMotionAdShield 未复用统一的类名运动语义判定（CamelCase 整词，避免 promotion 误判 motion）")
+
+    check("classNameLooksLikeMotionAd:" in heur_h and
+          "selectorLooksLikeMotionTrigger:" in heur_h and
+          "motionAdSuggestionsWithLimit:" in heur_h and
+          "FLEXingMotionAdTokens" in heur_m and
+          "FLEXingMotionAdSDKPrefixes" in heur_m and
+          '@"shake"' in heur_m and '@"gyro"' in heur_m and
+          "摇一摇 / 陀螺仪互动广告" in heur_m and
+          "FLEXingMotionAdTokens" in heur_m and
+          "for (NSString *token in [FLEXingElementPriors classTokensForName:className])" in heur_m,
+          "广告控制启发式缺少摇一摇/传感器互动识别（或未按 CamelCase 整词匹配，存在 promotion→motion 误判风险）")
+    check("beizi" in heur_m and "qumeng" in heur_m and "ubix" in heur_m and
+          "mvlion" in heur_m and "menta" in heur_m,
+          "广告词表缺少国内聚合 SDK 前缀，BeiZi/QuMeng/UBiX/MVlion/Menta 的摇一摇类无法进入 ADS 清单")
+    check("motionAdSuggestionsWithLimit:24" in scout_m and
+          "_motionShieldTapped" in scout_m and
+          "FLEXingSaveAdMotionShieldOverride" in scout_m and
+          "FLEXingMotionAdShield sharedShield] startForBundle:" in scout_m and
+          "self.motionShieldItem" in scout_m,
+          "ADS 全局探索页未接入摇一摇识别建议或「摇一摇屏蔽」可选开关")
+
+    check("kAdMotionShield" in appcfg_m and '@"AdMotionShieldEnabled"' in appcfg_m and
+          "FLEXingIsAdMotionShieldEnabledForBundle" in appcfg_h and
+          "FLEXingSaveAdMotionShieldOverride" in appcfg_h and
+          "return override ? override.boolValue : NO;" in appcfg_m,
+          "AppConfig 缺少摇一摇屏蔽的单 App 开关（默认必须关闭，属于可选屏蔽）")
+    check("Patches/FLEXingMotionAdShield.m" in mk_m,
+          "Makefile 未把 FLEXingMotionAdShield.m 加入 Tweak 编译集")
+    check("[[FLEXingMotionAdShield sharedShield] startForBundle:bundleID]" in installer_m and
+          "[[FLEXingMotionAdShield sharedShield] stop]" in installer_m,
+          "规则安装器未在冷启动 / 热重载 / 卸载路径启动或还原摇一摇屏蔽")
+
+    check('root[@"motionAd"] = [FLEXingMotionAdShield analysisReport]' in ai_ctx_m and
+          '"motionAdIndex"' in ai_ctx_m and
+          '@"motionAd"' in ai_spec_m and
+          "CMMotionManager" in ai_spec_m,
+          "AI 分析包 / 规则指南缺少 motionAd 识别导出或未禁止对 CMMotionManager 生成规则")
+    check("motionShieldSwitchChanged:" in settings_m and
+          "FLEXingSaveAdMotionShieldOverride" in settings_m and
+          "摇一摇 / 传感器跳转屏蔽" in settings_m,
+          "管理 App 设置页缺少摇一摇 / 传感器跳转屏蔽的可选开关")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0
 

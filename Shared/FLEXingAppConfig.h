@@ -140,6 +140,15 @@ NSNumber * _Nullable FLEXingGetPlaceholderHealOverride(NSString *bundleIdentifie
 BOOL FLEXingSavePlaceholderHealOverride(NSString *bundleIdentifier, BOOL enabled);
 BOOL FLEXingIsPlaceholderHealEnabledForBundle(NSString *bundleIdentifier);
 
+// ─── 摇一摇 / 传感器互动广告屏蔽（可选，按 App 开关，默认关闭）───────────────
+// 开屏 / 信息流广告靠加速度计、陀螺仪、设备运动（CoreMotion）或系统摇动手势触发
+// 「摇一摇跳转外部 App」。开启后注入侧停止本 App 的传感器启动调用并吞掉摇动手势，
+// 不写常驻规则、不拦广告展示本身。因为会影响依赖传感器的正常功能，必须用户显式开启；
+// 未设置时默认关闭。关闭即还原全部钩子。
+NSNumber * _Nullable FLEXingGetAdMotionShieldOverride(NSString *bundleIdentifier);
+BOOL FLEXingSaveAdMotionShieldOverride(NSString *bundleIdentifier, BOOL enabled);
+BOOL FLEXingIsAdMotionShieldEnabledForBundle(NSString *bundleIdentifier);
+
 // ─── 写入函数 ──────────────────────────────────────────────────────────────
 
 BOOL FLEXingSavePatchesEnabled(NSString *bundleIdentifier, BOOL enabled);

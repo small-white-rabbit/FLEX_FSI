@@ -661,7 +661,14 @@ static void FLEXingRestoreDirectUnitRecord(FLEXingUnitRecord *record) {
     // 不再只看返回类型首字符，防止把返回类型碰巧相同的兄弟方法 / 新旧版本签名错位套用。
     const char *currentEnc = method_getTypeEncoding(method);
     NSString *cur = currentEnc ? [NSString stringWithUTF8String:currentEnc] : nil;
-    if (cur.length == 0 || method_getNumberOfArguments(method) != (int)[FLEXingTypeEncoding typeTokensForTypeEncoding:cur].count) {
+    NSArray<NSString *> *runtimeTokens = cur.length > 0
+        ? [FLEXingTypeEncoding typeTokensForTypeEncoding:cur] : @[];
+    // 3.9.0 补丁 6：method_getNumberOfArguments 返回的是「含 self + _cmd、不含返回类型」的个数，
+    // token 列表则是「含返回类型 + self + _cmd + 用户参数」——两者恒差 1。之前直接拿二者相等比较，
+    // 导致所有带 typeEncoding 的 L1 规则在安装期全部误报 signatureMismatch（列表显示「签名不一致」）。
+    // 正确关系：tokens.count == method_getNumberOfArguments + 1（返回类型 1 个）。
+    if (runtimeTokens.count < 3 ||
+        (NSUInteger)method_getNumberOfArguments(method) + 1 != runtimeTokens.count) {
         rule.installStatus = @"signatureMismatch";
         [_lock unlock];
         return FLEXingUnitInstallResultSignatureMismatch;
@@ -671,7 +678,7 @@ static void FLEXingRestoreDirectUnitRecord(FLEXingUnitRecord *record) {
             // 通配返回：采用运行时真实签名，后续 typed / 转发引擎按它分派。
             rule.typeEncoding = cur;
         } else if (!FLEXingRuleTokensMatchRuntime([FLEXingTypeEncoding typeTokensForTypeEncoding:rule.typeEncoding],
-                                                  [FLEXingTypeEncoding typeTokensForTypeEncoding:cur])) {
+                                                  runtimeTokens)) {
             rule.installStatus = @"signatureMismatch";
             [_lock unlock];
             return FLEXingUnitInstallResultSignatureMismatch;

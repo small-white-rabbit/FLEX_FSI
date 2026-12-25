@@ -179,6 +179,7 @@ static NSDictionary *FLEXingAIBaseRule(NSString *name, NSString *className, NSIn
         @"coverage": @"顶层 coverage：每个 focus 类是否具备 detailedClasses / viewTree 证据、关联规则数与可操作重采建议；intentAlignment 提示「描述场景与关注类不符」，webContent 摘要与 recommendations 里的 WebView 盲区提示说明目标页面是否被采集；canProduceL1Rules/canProduceL2Rules 为 false 时不要硬凑规则。",
         @"candidateSelectors": @"顶层 candidateSelectors：结束/跳过 selector 与广告标记 getter 候选；source 区分 runtime.detailedClasses 与 existingRules，usableForInvokeAdFinish=true 可直接作为 action=18 的 value；adFlagGetter / adFlagSetter / adFlagRuleFromExistingRule 与 suggestedAdFilterKey 是信息流广告的数据层证据。",
         @"adCandidates": @"顶层 adCandidates：当前页面疑似广告位节点索引（nodeId/className/frame/ancestorSignature）。信息流广告常与正常内容共用同一 Cell 类，此处可能没有独立节点，需改用 candidateSelectors 里的广告身份证据。",
+        @"motionAd": @"顶层 motionAd：摇一摇 / 传感器互动广告识别（加速度计 / 陀螺仪 / 设备运动 / 系统摇动手势）。detected=true 表示 App 自身镜像里存在带运动语义的广告类，classes[].triggers[] 给出可选屏蔽入口（suggestedAction，optional=true），shieldEnabled 是用户是否已开启「摇一摇屏蔽」一键开关。系统类 CMMotionManager 不属于广告类，禁止对其生成规则；需要屏蔽时优先建议用户在设置/ADS 页开启「摇一摇屏蔽」，或只对 triggers 里的广告类方法生成 enabled=false 的可选规则。",
         @"webViews": @"顶层 webViews：当前页面 WKWebView 索引（onScreen / offscreenPreload / compositingViewCount / businessViewControllers）、blockAdHostsEnabled、原生视图树盲区说明与手动处理步骤。visibleWebContentCount=0 表示目标广告所在页面没被采集；WKCompositingView 以下的 DOM 广告不能用 L2/L3 视图规则。",
         @"ruleSummary": @"顶层 ruleSummary：existingRules 数量、启用分布、按 action/layer/adType 与类名的统计；warnings 会指出 Skip 占比过高这类策略失衡。",
         @"capture.truncation": @"capture.truncation：结构化裁剪观测值与限额；truncated=true 时优先确认 focus 类是否被裁掉。",
@@ -214,6 +215,7 @@ static NSDictionary *FLEXingAIBaseRule(NSString *name, NSString *className, NSIn
             @"schemaVersion 3：先读 evidenceSummary 与 evidenceFusion。isInsertionPoint 里 evidence=runtime_observed 的出口（hostClass + selector）优先生成 FilterAdItems(13)，className 用 hostClass、selector 用该出口；evidence=display_side_only 只是展示侧数据源，必须在 runtime.detailedClasses 找到其返回数组的方法后再生成，并在 note 写明「待数据流确认」。",
             @"广告 Cell 与正常 Cell 同属一个列表（listStructures 同一 listNodeId）时，禁止对广告 Cell 生成 Hidden(4) / PersistentHidden(15) / AlphaZero(5) / RemoveFromSuperview(7)；ruleEffects.listCellViewLayerWarnings 中已有的此类规则应建议停用并改为数据层规则。evidenceFusion.protectedNeighbors 中的行必须在 note 中说明会被保留。",
             @"evidenceSummary.recommendedNextCapture 不为 none 且证据不足以确定数据入口时，输出空数组 []（用户会按该建议重新采集），不要用视图层规则硬凑。",
+            @"motionAd.detected=true 时：摇一摇 / 陀螺仪互动广告是可选屏蔽，不要对 CMMotionManager 等系统类或 CoreMotion 方法生成规则；如需拦截跳转，只从 motionAd.classes[].triggers 里选广告类自身的传感器启动 / 触发入口，enabled=false，并在 note 写明「可选屏蔽：只关摇一摇互动跳转，不影响广告展示」，或直接提示用户开启「摇一摇屏蔽」开关。",
             @"WKCompositingView / WKContentView 以下的广告是 DOM 元素，不是 UIView，FLEX 视图选择器与原生视图树都无法选择具体广告元素；禁止对这类广告生成 L2/L3 视图规则（action=4/5/6/7/10/11/12/15/19）。先读 webViews：若 webAdRuleEnabled=false 或 visibleWebContentCount=0，不要硬凑规则，输出 [] 并在 note 里提示用户在插件内「探测网页广告 → 存为规则」生成 action=20 HideWebAd 规则，或在广告真实显示的页面重新采集；action=20 与 action=16 都使用虚拟类，无法通过 AI 导入校验，不要输出这两个动作的 AI 规则，也不要建议开启域名拦截。"
         ],
         @"requiredBaseFields": @[

@@ -36,6 +36,8 @@ static NSString * const kCustomDomainBlock      = @"CustomDomainBlockEnabled";
 static NSString * const kAdSkipLearnedPoints    = @"AdSkipLearnedPoints";
 // 列表占位自愈（F6）：只有 Applications[bundleID] 级开关。默认 YES。
 static NSString * const kPlaceholderHeal        = @"PlaceholderHealEnabled";
+// 摇一摇 / 传感器互动广告屏蔽：只有 Applications[bundleID] 级开关。默认 NO（可选屏蔽）。
+static NSString * const kAdMotionShield         = @"AdMotionShieldEnabled";
 static NSString * const FLEXingAdSkipPointsFile =
     @"com.github.devnoname120.flexing.adskippoints.plist";
 
@@ -674,6 +676,26 @@ BOOL FLEXingIsPlaceholderHealEnabledForBundle(NSString *bundleIdentifier) {
 BOOL FLEXingSavePlaceholderHealOverride(NSString *bundleIdentifier, BOOL enabled) {
     if (bundleIdentifier.length == 0) return NO;
     return _saveBundleKey(bundleIdentifier, kPlaceholderHeal, @(enabled));
+}
+
+// ─── 摇一摇 / 传感器互动广告屏蔽（可选）──────────────────────────────────────
+// 只有单 App 开关，没有全局总开关。未设置时默认关闭：它会影响依赖传感器的正常功能，
+// 必须用户在本 App 设置或 ADS 页显式开启；关闭即还原注入侧全部传感器钩子。
+
+NSNumber *FLEXingGetAdMotionShieldOverride(NSString *bundleIdentifier) {
+    if (bundleIdentifier.length == 0) return nil;
+    id value = _appDict(bundleIdentifier)[kAdMotionShield];
+    return [value isKindOfClass:NSNumber.class] ? value : nil;
+}
+
+BOOL FLEXingIsAdMotionShieldEnabledForBundle(NSString *bundleIdentifier) {
+    NSNumber *override = FLEXingGetAdMotionShieldOverride(bundleIdentifier);
+    return override ? override.boolValue : NO;
+}
+
+BOOL FLEXingSaveAdMotionShieldOverride(NSString *bundleIdentifier, BOOL enabled) {
+    if (bundleIdentifier.length == 0) return NO;
+    return _saveBundleKey(bundleIdentifier, kAdMotionShield, @(enabled));
 }
 
 // ─── 可读描述 ─────────────────────────────────────────────────────────────────
