@@ -1511,6 +1511,11 @@ def main() -> int:
         ("MTBSplashAdManager", "fireSplashDurationTimer"),
         ("MTBSplashAdManager", "notiFailToDisplayAdWithError:"),
         ("MTBSplashAdManager", "adView:didFailLoadingWithError:"),
+        ("MTBSplashAdManager", "adView:didFinishLoadingUsingCache:"),
+        ("MTBSplashAdManager", "adView:didFinishLoadingWithError:"),
+        ("MTBSplashAdManager", "delegate:didCompleteLoadingWithData:"),
+        ("MTBSplashAdManager", "notiSplashFinishLoaded"),
+        ("MTBSplashAdManager", "splashAdViewDisplay"),
         ("GDTSmartSplashStateMachine", "splashAdFailToPresent:withError:"),
     ]
     exit_crit_false = [
@@ -1530,15 +1535,30 @@ def main() -> int:
     for cls, sel in exit_crit_false:
         check(im.is_exit_critical_callback(cls, sel) is False, f"正常拦截/加载方法被误判为自毁回调：{cls}.{sel}")
 
+    # setter 命名判定与「setter 只允许 SetArgument、禁止泛化 Skip」门禁
+    for s_name in ("setIsShowPopviewAd:", "setDisplaySplash:", "setAdLoaded:", "setInterstitialPreLoad:"):
+        check(im.is_setter_selector(s_name) is True, f"setter 命名未识别：{s_name}")
+    for s_name in ("setupAd", "skipAd", "settings", "set", "adView:didFinishLoadingUsingCache:"):
+        check(im.is_setter_selector(s_name) is False, f"非 setter 被误判为 setter：{s_name}")
+
     meitu_model = runtime_model(engine, "com.meitu.myxj")
     for cls, sel, enc in [
         ("MTBSplashAdManager", "notiFailToDisplayAdWithError:", "v24@0:8@16"),
         ("MTBSplashAdManager", "adView:didFailLoadingWithError:", "v32@0:8@16@24"),
         ("BaiduMobAdSTManager", "countdownFinish", "v16@0:8"),
+        ("MTBSplashAdManager", "adView:didFinishLoadingUsingCache:", "v28@0:8@16B24"),
+        ("MTBSplashAdManager", "adView:didFinishLoadingWithError:", "v24@0:8@16"),
+        ("MTBSplashAdManager", "setIsShowPopviewAd:", "v20@0:8B16"),
+        ("MTBTouTiaoSplashAdLoader", "setDisplaySplash:", "v24@0:8@16"),
+        ("MTBBaiduSplashAdLoader", "setDisplaySplashView:", "v24@0:8@16"),
     ]:
         sug_t = im.evaluate_method(meitu_model, cls, sel, enc)
         check(sug_t is None or sug_t["action"] != im.ACT_SKIP,
-              f"泛化推理仍对自毁式退出回调推荐 Skip：{cls}.{sel} -> {sug_t}")
+              f"泛化推理仍对自毁式退出回调/setter 推荐 Skip：{cls}.{sel} -> {sug_t}")
+    # setter 参数改写（SetArgument action=2）是合法配置拦截（如 LOO cleanGT 中的 setInterstitialPreLoad:），不得误杀
+    sug_setarg = im.evaluate_method(meitu_model, "CSJSplashAd", "setAdShowEnabled:", "v20@0:8B16")
+    check(sug_setarg is not None and sug_setarg["action"] == im.ACT_SET_ARG,
+          f"setBoolArgSafe 参数改写被 setter Skip 门禁误杀：{sug_setarg}")
     # 精确 bundleHint 属已验证线索，豁免上述泛化门禁（构造一条精确 hint 验证仍生效）
     hint_pack_t = json.loads(json.dumps(engine))
     hb_t = hint_pack_t["intelligence"]["bundleHints"]
@@ -1555,14 +1575,27 @@ def main() -> int:
     eng_m_txt = (ROOT / "Patches/FLEXingAdIntelligenceEngine.m").read_text(encoding="utf-8")
     check("FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction" in lat_h and
           "FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback" in lat_h and
+          "FLEXingLaunchAdTerminatorSelectorIsSetterName" in lat_h and
+          "FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched" in lat_h and
           "FLEXingLATInvokeTimerFinishMethods" in lat_m_src and
           "FLEXingLATInvokeTypedVoid" in lat_m_src and
           "FLEXingLATS1TriedMapRef" in lat_m_src and
           "FLEXingLATCollectLaunchSessionWindows" in lat_m_src and
           "FLEXingLATFindSessionAnchorView" in lat_m_src and
+          "FLEXingLATCollectSingletonManagersForSeedClass" in lat_m_src and
+          "FLEXingLATTrySingletonGettersOnClass" in lat_m_src and
+          "FLEXingLATSplashManagerCandidateClasses" in lat_m_src and
+          "objc_copyClassList" in lat_m_src and
+          "FLEXingLATFindObstructionWindow" in lat_m_src and
+          "FLEXingLATForceTeardownObstructionWindow" in lat_m_src and
+          "FLEXingLATRuleExitTimerTick" in lat_m_src and
           "if (fired == 0) ended =" not in lat_m_src and
-          '@"timerFinishCalls": @(gLATTimerFinishCalls)' in lat_m_src,
-          "LAT S1 多轮候选/S2T GCD 计时结束/自动会话锚点/遮挡判定未完整落地")
+          "(ended == 0) ? FLEXingLATInvokeTimerFinishMethods" not in lat_m_src and
+          lat_m_src.index("if (resetWindowEarly) return 31;") < lat_m_src.index('@"animat"') and
+          'FLEXingLATCallVoid0Safe(appDelegate, @"handleLaunchSplashDidFinish");' in lat_m_src and
+          '@"timerFinishCalls": @(gLATTimerFinishCalls)' in lat_m_src and
+          '@"ruleExitEscalations": @(gLATRuleExitEscalations)' in lat_m_src,
+          "LAT S1 多轮候选/S2T GCD 计时结束/规则收尾监视器/自动会话锚点未完整落地")
     check("gFLEXingRuleHandledYielding" in scout_m_src and
           "kFLEXingMaxRuleHandledAttempts" in scout_m_src and
           "FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction" in scout_m_src and
@@ -1570,13 +1603,19 @@ def main() -> int:
           "adskip.rule.exhausted" in scout_m_src,
           "Scout 规则处置让路仍在未确认遮挡消失时谎报完成")
     check('FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(rule.className, rule.selector)' in ue_m and
+          'FLEXingLaunchAdTerminatorSelectorIsSetterName(rule.selector)' in ue_m and
+          'FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(rule.className);' in ue_m and
           'rule.source == FLEXingRuleSourceLocal' in ue_m and
           '[rule.note hasPrefix:@"[全局广告探索]"]' in ue_m and
-          '!rule.hasConditions' in ue_m, "UnitEngine 未接入存量 Scout 毒规则中和门禁")
+          '!rule.hasConditions' in ue_m, "UnitEngine 未接入存量 Scout 毒规则/setter 中和门禁或规则监视器唤醒")
     check('FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector)' in eng_m_txt and
+          'FLEXingLaunchAdTerminatorSelectorIsSetterName(selector)' in eng_m_txt and
           'matchedHint == nil && plan.action == FLEXingRuleActionSkip' in eng_m_txt and
-          'if matched_hint is None and pl[0] == ACT_SKIP and is_exit_critical_callback(cls_name, sel):' in
-          (ROOT / "tools/inference_mirror.py").read_text(encoding="utf-8"),
+          'is_exit_critical_callback(cls_name, sel) or is_setter_selector(sel)' in
+          (ROOT / "tools/inference_mirror.py").read_text(encoding="utf-8") and
+          'is_setter_selector(sel) and pat.get("strategy") == "skipVoid"' in
+          (ROOT / "tools/inference_mirror.py").read_text(encoding="utf-8") and
+          'isSetterName && [pat[@"strategy"] isEqualToString:@"skipVoid"]' in eng_m_txt,
           "推理引擎 ObjC 与 Python 镜像的泛化 Skip 出口门禁未同步接线")
 
     tweak_xm = (ROOT / "Tweak.xm").read_text(encoding="utf-8")

@@ -715,11 +715,27 @@ def is_exit_critical_callback(cls_name: str, sel: str) -> bool:
         return True
     if "fire" in lower and "timer" in lower:
         return True
-    if lower.startswith("noti") and ("fail" in lower or "error" in lower):
+    if lower.startswith("noti") and (
+        "fail" in lower or "error" in lower or "finish" in lower or "loaded" in lower or "complete" in lower
+    ):
         return True
     fail_exit = any(x in lower for x in ("didfail", "failtodisplay", "failloading", "failtopresent"))
     launch_cls = any(x in cls_lower for x in ("splash", "launchad", "kaiping", "openscreen"))
-    return bool(fail_exit and launch_cls)
+    if fail_exit and launch_cls:
+        return True
+    if launch_cls and "viewdisplay" in lower:
+        return True
+    if "didfinishloading" in lower or "didcompleteloading" in lower:
+        return True
+    return False
+
+
+def is_setter_selector(sel: str) -> bool:
+    """与 ObjC FLEXingLaunchAdTerminatorSelectorIsSetterName 一致：set 前缀 + 第 4 字符大写。
+
+    setter 只允许用 SetArgument（action=2）改参数，泛化 Skip（action=1）会跳过整个赋值破坏状态机。
+    """
+    return isinstance(sel, str) and len(sel) >= 4 and sel.startswith("set") and "A" <= sel[3] <= "Z"
 
 
 def _is_feed_source_selector(sel_tokens: Set[str]) -> bool:
@@ -776,7 +792,9 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
 
     def make_sug(pl: Plan, confidence: float, evidence: str, source_kind: str) -> Optional[Dict[str, Any]]:
         # 与 ObjC 出口门禁一致：只拦泛化 Skip（精确 matched_hint 是已验证线索，豁免）。
-        if matched_hint is None and pl[0] == ACT_SKIP and is_exit_critical_callback(cls_name, sel):
+        if matched_hint is None and pl[0] == ACT_SKIP and (
+            is_exit_critical_callback(cls_name, sel) or is_setter_selector(sel)
+        ):
             return None
         return {
             "className": cls_name,
@@ -828,6 +846,9 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
         for pat in pats:
             score, ev, psig, pcls = match_pattern(pat, sel_lower, sel_tokens, ret, args, ctx_level, is_uiview, model)
             if score <= 0:
+                continue
+            # setter 绝不能用 skipVoid（会被 show-ad-void 91 分抢走并 Skip 掉赋值）：交给 setBoolArgSafe 参数改写。
+            if is_setter_selector(sel) and pat.get("strategy") == "skipVoid":
                 continue
             if score > best_score:
                 best_score = score

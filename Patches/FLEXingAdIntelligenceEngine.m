@@ -1253,6 +1253,7 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
         NSString *bestPatEvidence = nil;
         NSInteger bestParamSignal = 0;
         NSString *bestParamClass = nil;
+        BOOL isSetterName = FLEXingLaunchAdTerminatorSelectorIsSetterName(selector);
 
         for (NSDictionary *pat in model.patterns) {
             NSInteger pSignal = 0;
@@ -1260,6 +1261,8 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
             NSInteger score = FLEXingInferMatchPattern(pat, selLower, selTokens, ret, args, ctxLevel, isUIViewSub,
                                                        model, &pEvid, &pSignal, &pClass);
             if (score <= 0) continue;
+            // setter 绝不能用 skipVoid（否则会被高分的 show-ad-void 抢走并 Skip 掉赋值），交给 setBoolArgSafe 参数改写。
+            if (isSetterName && [pat[@"strategy"] isEqualToString:@"skipVoid"]) continue;
             // 强上下文模式的优先级高于纯先验低分模式；直接按模式 score 取最高者
             if (score > bestPatScore) {
                 bestPatScore = score;
@@ -1398,7 +1401,8 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
     // （Skip 掉它们会导致广告画面没了、SDK 状态机却只能干等兜底计时）。精确 matchedHint 是已验证线索，
     // 不在此拦截；信息流有效的 didFinishLoad 数据分发拦截也不在此列。与 inference_mirror make_sug 一致。
     if (matchedHint == nil && plan.action == FLEXingRuleActionSkip &&
-        FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector)) {
+        (FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector) ||
+         FLEXingLaunchAdTerminatorSelectorIsSetterName(selector))) {
         return nil;
     }
 

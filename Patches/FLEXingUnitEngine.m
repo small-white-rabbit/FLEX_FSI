@@ -437,10 +437,15 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     if (rule.action == FLEXingRuleActionSkip && !rule.hasConditions &&
         rule.source == FLEXingRuleSourceLocal &&
         [rule.note hasPrefix:@"[全局广告探索]"] &&
-        FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(rule.className, rule.selector)) {
-        rule.installStatus = @"已安全停用：自动规则跳过了开屏/倒计时退出收尾回调，会导致广告不可见但后台卡计时（已拦截安装）";
+        (FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(rule.className, rule.selector) ||
+         FLEXingLaunchAdTerminatorSelectorIsSetterName(rule.selector))) {
+        rule.installStatus = @"已安全停用：自动规则跳过了开屏/倒计时状态回调或 setter 方法，会导致广告不可见但后台卡计时（已拦截安装）";
         return FLEXingUnitInstallResultDisabled;
     }
+
+    // 规则级开屏收尾监视器：L1 规则装在开屏/广告类上（如 Skip 加载完成回调或 show）可能留下
+    // 「画面没了、外层开屏窗口与 GCD 计时还在」的残局。唤醒 LAT 内置有界收尾监视器（不依赖备用跳过开关）。
+    FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(rule.className);
 
     // P3a 准入（与 FLEXingRule.validationError 同源，安装路径也自己判一次）：
     //   · 多条件在旧版本里被保存丢失 → 绝不允许退化成「无条件生效」；
