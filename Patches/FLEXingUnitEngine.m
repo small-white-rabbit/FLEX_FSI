@@ -44,6 +44,10 @@ static inline NSString *idempotentKey(NSString *cls, NSString *sel, BOOL isCls) 
 @property (nonatomic, copy)   NSString *selector;
 @property (nonatomic)         BOOL      isClassMethod;
 @property (nonatomic)         IMP       originalIMP;
+/// 安装时实际改写的本类 Method（已通过 FLEXingHookRegistryEnsureOwnMethod 落地，非父类继承 Method）。
+@property (nonatomic)         Method    installedMethod;
+/// 本规则直写安装的 hook IMP：卸载前先核对当前 IMP 仍是它，绝不覆盖后装钩子或共享父类实现。
+@property (nonatomic)         IMP       installedHookIMP;
 @property (nonatomic, strong) FLEXingUnitIMPHolder *impHolder;
 @property (nonatomic, assign) NSInteger hitCount;
 /// 2026-12-13：YES = 经 FLEXingForwardEngine（消息转发兜底）安装，卸载必须走转发引擎 +
@@ -330,6 +334,54 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     return @"";
 }
 
+/// 逐 token 比较规则签名与运行时真实签名（忽略偏移与限定符，已在上游切分）：
+/// · 规则 token 为 '?' 时通配任意单个完整类型（不跨参数、不吞相邻 token）；
+/// · 普通对象 '@' 与具体类对象 '@"Foo"' 相容，但 '@?'（Block）只与 '@?' 匹配；
+/// · 两边都写了具体类名时必须一致，避免把旧版本 A 模型的方法签名套到新版本 B 模型方法上。
+static BOOL FLEXingRuleTokensMatchRuntime(NSArray<NSString *> *ruleTokens,
+                                          NSArray<NSString *> *runtimeTokens) {
+    if (ruleTokens.count != runtimeTokens.count || ruleTokens.count < 3) return NO;
+    for (NSUInteger i = 0; i < ruleTokens.count; i++) {
+        NSString *rt = ruleTokens[i];
+        NSString *cur = runtimeTokens[i];
+        if ([rt isEqualToString:@"?"] || [rt isEqualToString:cur]) continue;
+        if ([rt hasPrefix:@"@"] && [cur hasPrefix:@"@"]) {
+            BOOL rtBlock = [rt isEqualToString:@"@?"];
+            BOOL curBlock = [cur isEqualToString:@"@?"];
+            if (rtBlock != curBlock) return NO;
+            if (!rtBlock && [rt hasPrefix:@"@\""] && [cur hasPrefix:@"@\""]) return NO;
+            continue;
+        }
+        return NO;
+    }
+    return YES;
+}
+
+/// 改参数时校验对象参数类型：禁止把字符串字面量写进 Block（@?）或特定模型类（@"FooModel"）参数。
+static BOOL FLEXingSetArgumentObjectValueAllowed(NSString *rawArgEncoding, NSString *value) {
+    if (rawArgEncoding.length == 0) return NO;
+    NSArray<NSString *> *tokens = [FLEXingTypeEncoding typeTokensForTypeEncoding:rawArgEncoding];
+    NSString *token = tokens.firstObject;
+    if (token.length == 0 || [token characterAtIndex:0] != '@' || [token isEqualToString:@"@?"]) return NO;
+    NSString *trimmed = value ?: @"";
+    BOOL nilLiteral = trimmed.length == 0 || [trimmed isEqualToString:@"(FLNULL)"] ||
+                      [trimmed.lowercaseString isEqualToString:@"nil"];
+    if (nilLiteral) return YES;   // 传 nil 对任何对象类型都安全
+    if ([token hasPrefix:@"@\""] &&
+        ![token isEqualToString:@"@\"NSString\""] &&
+        ![token isEqualToString:@"@\"NSMutableString\""]) {
+        return NO;
+    }
+    return YES;
+}
+
+/// 卸载直写 Hook 的安全还原：只操作安装时保存的本类 Method，且当前 IMP 仍是本规则的 IMP 才写回。
+static void FLEXingRestoreDirectUnitRecord(FLEXingUnitRecord *record) {
+    if (!record.installedMethod || !record.installedHookIMP || !record.originalIMP) return;
+    if (method_getImplementation(record.installedMethod) != record.installedHookIMP) return;
+    method_setImplementation(record.installedMethod, record.originalIMP);
+}
+
 @implementation FLEXingUnitEngine
 
 // ─── 消息转发兜底安装（调用方持有 _lock，返回后由调用方解锁） ─────────────────────
@@ -387,6 +439,7 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     record.hitCount       = 0;
     record.isForward      = YES;
     record.forwardOwner   = owner;
+    record.installedMethod = method;
     _installed[iKey]      = record;
     _byUUID[rule.ruleUUID] = record;
 
@@ -595,20 +648,52 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
         return FLEXingUnitInstallResultMethodNotFound;
     }
 
-    // typeEncoding 二次校验（分支3）
+    // 继承方法先落地到 lookupClass 本类方法表：后续 MSHookMessageEx / method_setImplementation /
+    // HookRegistry 都只改本类，绝不改共享的父类 Method 而波及其他子类。
+    method = FLEXingHookRegistryEnsureOwnMethod(lookupClass, sel, method);
+    if (!method) {
+        rule.installStatus = @"methodMaterializeFailed";
+        [_lock unlock];
+        return FLEXingUnitInstallResultMethodNotFound;
+    }
+
+    // typeEncoding 二次校验：比对参数个数与逐参数完整 token（忽略偏移与限定符），
+    // 不再只看返回类型首字符，防止把返回类型碰巧相同的兄弟方法 / 新旧版本签名错位套用。
     const char *currentEnc = method_getTypeEncoding(method);
-    if (currentEnc && rule.typeEncoding.length > 0) {
-        NSString *cur = [NSString stringWithUTF8String:currentEnc];
-        // 只比较返回类型字符（忽略数字偏移），App 更新后偏移可能变但类型不变
-        char curRet = currentEnc[0];
-        char ruleRet = rule.typeEncoding.UTF8String[0];
-        if (ruleRet == '?' && cur.length > 0) {
-            // 通配：采用运行时真实签名，后续 typed / 转发引擎按它分派。
+    NSString *cur = currentEnc ? [NSString stringWithUTF8String:currentEnc] : nil;
+    if (cur.length == 0 || method_getNumberOfArguments(method) != (int)[FLEXingTypeEncoding typeTokensForTypeEncoding:cur].count) {
+        rule.installStatus = @"signatureMismatch";
+        [_lock unlock];
+        return FLEXingUnitInstallResultSignatureMismatch;
+    }
+    if (rule.typeEncoding.length > 0) {
+        if (wildcardReturnType) {
+            // 通配返回：采用运行时真实签名，后续 typed / 转发引擎按它分派。
             rule.typeEncoding = cur;
-        } else if (curRet != ruleRet) {
+        } else if (!FLEXingRuleTokensMatchRuntime([FLEXingTypeEncoding typeTokensForTypeEncoding:rule.typeEncoding],
+                                                  [FLEXingTypeEncoding typeTokensForTypeEncoding:cur])) {
             rule.installStatus = @"signatureMismatch";
             [_lock unlock];
             return FLEXingUnitInstallResultSignatureMismatch;
+        }
+    }
+
+    // 安装期严格 SetArgument 参数门禁（独立于推理推荐口径）：改参数要按类型写值，
+    // typed 拼不出指针/结构体参数时改走能校验宽度的转发引擎；转发也不支持则拒绝安装。
+    // Skip / ReturnValue 不读改参数编码，保持原有行为（如 drawRect: 的 CGRect 参数不受影响）。
+    if (!viaForward && rule.action == FLEXingRuleActionSetArgument) {
+        NSString *strictTyped = [FLEXingTypeEncoding typedInstallUnsupportedReasonForTypeEncoding:rule.typeEncoding];
+        if (strictTyped) {
+            NSString *forwardReason = forwardHandlesAction ? FLEXingForwardIneligibleReason(rule) : @"动作不走转发";
+            if (forwardHandlesAction && !forwardReason) {
+                viaForward = YES;
+                unsupported = strictTyped;
+            } else {
+                rule.installStatus = [NSString stringWithFormat:@"不支持：%@%@",
+                                      strictTyped, FLEXingForwardHint(forwardReason)];
+                [_lock unlock];
+                return FLEXingUnitInstallResultUnsupportedSignature;
+            }
         }
     }
 
@@ -677,13 +762,9 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
         if (originalIMP) registryOwner = hookOwner;
     }
     if (!registryOwner) {
-        if (MSHookMessageEx != NULL) {
-            // ElleKit / Substrate 路径
-            MSHookMessageEx(lookupClass, sel, newIMP, &originalIMP);
-        } else {
-            // 降级：method_setImplementation
-            originalIMP = method_setImplementation(method, newIMP);
-        }
+        // method 已由 FLEXingHookRegistryEnsureOwnMethod 落地为 lookupClass 本类 Method，
+        // 直接改本类 IMP：既不触碰父类方法表，也保证卸载时能精确比对 installedHookIMP。
+        originalIMP = method_setImplementation(method, newIMP);
     }
 
     // SetArgument 的 IMP 需要调用原实现，把原 IMP 注入回盒子里。
@@ -697,6 +778,8 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     record.selector       = rule.selector;
     record.isClassMethod  = rule.isClassMethod;
     record.originalIMP    = originalIMP;
+    record.installedMethod = method;
+    record.installedHookIMP = newIMP;
     record.registryOwner  = registryOwner;
     record.impHolder      = impHolder;
     record.hitCount       = 0;
@@ -1054,7 +1137,13 @@ static id FLEXingObjectArgumentValue(FLEXingRule *rule) {
 
     char *argType1Raw = method_copyArgumentType(method, 2);
     char t1 = argType1Raw ? argType1Raw[0] : '\0';
+    // 严格按完整参数 token 取首字符（跳过 const/in 等限定符），并拒绝把规则字符串当 Block 参数。
+    NSString *argType1String = argType1Raw ? [NSString stringWithUTF8String:argType1Raw] : nil;
+    NSArray<NSString *> *argType1Tokens = argType1String ? [FLEXingTypeEncoding typeTokensForTypeEncoding:argType1String] : @[];
+    NSString *argType1Token = argType1Tokens.firstObject;
+    if (argType1Token.length > 0) t1 = (char)[argType1Token characterAtIndex:0];
     free(argType1Raw);
+    if ([argType1Token isEqualToString:@"@?"]) return nil;
 
     SEL sel = NSSelectorFromString(rule.selector);
 
@@ -1089,6 +1178,7 @@ static id FLEXingObjectArgumentValue(FLEXingRule *rule) {
         }
 
         if (t1 == '@') {
+            if (!FLEXingSetArgumentObjectValueAllowed(argType1Token, rule.value)) return nil;
             id value = FLEXingObjectArgumentValue(rule);
             if (rt == 'v') {
                 return imp_implementationWithBlock(^(__unsafe_unretained id self, id p1) {
@@ -1219,9 +1309,13 @@ static id FLEXingObjectArgumentValue(FLEXingRule *rule) {
     // ── 2 个参数：(id, BOOL)，如 configAdStartViewWithData:isFromBg: ───────────
     char *argType2Raw = method_copyArgumentType(method, 3);
     char t2 = argType2Raw ? argType2Raw[0] : '\0';
+    NSString *argType2String = argType2Raw ? [NSString stringWithUTF8String:argType2Raw] : nil;
+    NSArray<NSString *> *argType2Tokens = argType2String ? [FLEXingTypeEncoding typeTokensForTypeEncoding:argType2String] : @[];
+    if (argType2Tokens.firstObject.length > 0) t2 = (char)[argType2Tokens.firstObject characterAtIndex:0];
     free(argType2Raw);
 
     if (t1 == '@' && (t2 == 'B' || t2 == 'c')) {
+        if (target == 1 && !FLEXingSetArgumentObjectValueAllowed(argType1Token, rule.value)) return nil;
         id objectValue = FLEXingObjectArgumentValue(rule);
         BOOL boolValue = FLEXingBoolArgumentValue(rule);
 
@@ -2161,16 +2255,9 @@ static id FLEXingFilterAdItems(NSArray *items, NSArray<FLEXingAdFilterKeySpec *>
     }
 
     if (record.originalIMP) {
-        Class targetClass = objc_getClass(rule.className.UTF8String);
-        if (targetClass) {
-            Class lookupClass = rule.isClassMethod ? object_getClass(targetClass) : targetClass;
-            Method method = class_getInstanceMethod(lookupClass, NSSelectorFromString(rule.selector));
-            if (method) {
-                method_setImplementation(method, record.originalIMP);
-            }
-        }
+        FLEXingRestoreDirectUnitRecord(record);
         [_installed removeObjectForKey:iKey];
-        [_byUUID removeObjectForKey:rule.ruleUUID];
+        [_byUUID removeObjectForKey:(record.ruleUUID ?: rule.ruleUUID)];
         rule.installStatus = nil;
         [_lock unlock];
         if (needsReboot) *needsReboot = NO;
@@ -2208,29 +2295,9 @@ static id FLEXingFilterAdItems(NSArray *items, NSArray<FLEXingAdFilterKeySpec *>
             }
             continue;
         }
-        if (record.originalIMP && record.className.length > 0 && record.selector.length > 0) {
-            Class c = objc_getClass(record.className.UTF8String);
-            if (c) {
-                Class lc = record.isClassMethod ? object_getClass(c) : c;
-                Method m = class_getInstanceMethod(lc, NSSelectorFromString(record.selector));
-                if (m) method_setImplementation(m, record.originalIMP);
-            }
-        } else if (record.originalIMP) {
-            // 兜底（理论上不会再有）：按原键格式 className[+-]selector 拆最后一个符号位。
-            NSRange pmRange = [iKey rangeOfString:@"+" options:NSBackwardsSearch];
-            if (pmRange.location == NSNotFound) pmRange = [iKey rangeOfString:@"-" options:NSBackwardsSearch];
-            if (pmRange.location != NSNotFound && pmRange.location > 0 && pmRange.location + 1 < iKey.length) {
-                NSString *cls = [iKey substringToIndex:pmRange.location];
-                NSString *sel = [iKey substringFromIndex:pmRange.location + 1];
-                BOOL isCls = [[iKey substringWithRange:pmRange] isEqualToString:@"+"];
-                Class c = objc_getClass(cls.UTF8String);
-                if (c) {
-                    Class lc = isCls ? object_getClass(c) : c;
-                    Method m = class_getInstanceMethod(lc, NSSelectorFromString(sel));
-                    if (m) method_setImplementation(m, record.originalIMP);
-                }
-            }
-        }
+        // 直写安装的还原只碰安装时保存的本类 Method，且仅当链顶仍是本规则 IMP 时写回，
+        // 不再用 class_getInstanceMethod 取共享父类 Method 强行覆盖。
+        FLEXingRestoreDirectUnitRecord(record);
     }
     // 卸载前把命中数存进本次运行的累计表，重装后可以继续累计。
     FLEXingCumulativeStoreRecords(_installed);

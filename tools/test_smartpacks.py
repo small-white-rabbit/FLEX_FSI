@@ -1951,6 +1951,13 @@ def main() -> int:
         "Patches/FLEXingLaunchFlowSkipper.m",
         "Patches/FLEXingAdDiagnostics.m",
         "FLEXingManager/FLEXingAppSettingsViewController.m",
+        "Patches/FLEXingHookRegistry.h",
+        "Patches/FLEXingHookRegistry.m",
+        "Patches/FLEXingForwardEngine.m",
+        "Patches/FLEXingTypeEncoding.h",
+        "Patches/FLEXingTypeEncoding.m",
+        "Patches/FLEXingAdConfigRewriter.m",
+        "Shared/FLEXingConfig.m",
     ]
     for rel in objc_files:
         p = ROOT / rel
@@ -1965,6 +1972,54 @@ def main() -> int:
             root_target = (ROOT / imp).resolve()
             if not local_target.exists() and not root_target.exists() and "/" in imp:
                 check(False, f"{rel}: 找不到 #import \"{imp}\"")
+
+    # ── 百度网盘冷启动闪退审计回归（继承 Method 跨类污染 / 签名错配 / SetArgument 类型混淆 / JSON 热路径读盘）──
+    hr_h = (ROOT / "Patches/FLEXingHookRegistry.h").read_text(encoding="utf-8")
+    hr_m = (ROOT / "Patches/FLEXingHookRegistry.m").read_text(encoding="utf-8")
+    fe_m = (ROOT / "Patches/FLEXingForwardEngine.m").read_text(encoding="utf-8")
+    te_m = (ROOT / "Patches/FLEXingTypeEncoding.m").read_text(encoding="utf-8")
+    ac_m = (ROOT / "Patches/FLEXingAdConfigRewriter.m").read_text(encoding="utf-8")
+    cfg_m = (ROOT / "Shared/FLEXingConfig.m").read_text(encoding="utf-8")
+
+    check("FLEXingHookRegistryEnsureOwnMethod(" in hr_h,
+          "HookRegistry 头文件缺少 FLEXingHookRegistryEnsureOwnMethod 声明")
+    install_idx = hr_m.find("IMP FLEXingHookRegistryInstall(Method method, Class cls, SEL sel")
+    restore_idx = hr_m.find("BOOL FLEXingHookRegistryRestore(", install_idx)
+    install_body = hr_m[install_idx:restore_idx] if install_idx != -1 and restore_idx != -1 else ""
+    own_pos = install_body.find("method = FLEXingHookRegistryEnsureOwnMethod(cls, sel, method);")
+    setimp_pos = install_body.find("method_setImplementation(method, hookIMP);")
+    check(own_pos != -1 and setimp_pos != -1 and own_pos < setimp_pos and
+          "chainedMethod != method" in install_body and "class_addMethod(cls, sel, imp, types)" in hr_m,
+          "HookRegistryInstall 必须在改写 IMP 前落地本类 Method，且拒绝同 key 跨 Method 串链")
+
+    check("method = FLEXingHookRegistryEnsureOwnMethod(lookupClass, sel, method);" in ue_m and
+          "FLEXingRuleTokensMatchRuntime" in ue_m and
+          "method_getNumberOfArguments(method)" in ue_m and
+          "record.installedMethod = method;" in ue_m and
+          "method_getImplementation(record.installedMethod) != record.installedHookIMP" in ue_m and
+          "method_setImplementation(m, record.originalIMP)" not in ue_m,
+          "UnitEngine 未使用本类 Method 安装/精确还原，或运行时签名校验仍只比对返回类型首字符")
+
+    check("if ([argType1Token isEqualToString:@\"@?\"]) return nil;" in ue_m and
+          "FLEXingSetArgumentObjectValueAllowed" in ue_m and
+          "typedInstallUnsupportedReasonForTypeEncoding" in ue_m,
+          "UnitEngine SetArgument 未拦截 Block(@?) 或特定模型类参数")
+
+    check("method = FLEXingHookRegistryEnsureOwnMethod(lookupClass, sel, method);" in fe_m and
+          "不能把字符串字面量当模型传入" in fe_m,
+          "ForwardEngine 未在 _objc_msgForward 前落地本类 Method，或缺少 Block/特定模型参数保护")
+    check("typedInstallUnsupportedReasonForTypeEncoding" in te_m and
+          "for (NSInteger i = (NSInteger)FLEXingAIReturnTypeLength(enc); enc[i] != '\\0'; i++)" in te_m,
+          "TypeEncoding 缺少安装期严格 typed 校验，或公共推荐方法被改动破坏 Python 镜像契约")
+
+    check("st_mtimespec.tv_nsec" in cfg_m and "hasCachedStat" in cfg_m and
+          "propertyListWithData:data" in cfg_m and
+          "FLEXingLoadPreferences(void)" in cfg_m,
+          "FLEXingLoadPreferences 缺少基于 stat 的缓存，JSON Hook 热路径仍会每次全量解析 plist")
+    check("gFLEXingInsideJSONHook" in ac_m and "@finally" in ac_m and
+          "FLEXingAdCompatibleReplacement" in ac_m and
+          "id replacement = FLEXingAdCompatibleReplacement(value, FLEXingAdReplacementForEntry(entry));" in ac_m,
+          "JSON 配置改写缺少线程局部防重入或原值/替换值类型一致性保护")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0

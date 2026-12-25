@@ -704,6 +704,11 @@ NSString *FLEXingForwardEngineInstall(Class lookupClass, SEL sel, BOOL isClassMe
     NSString *gate = FLEXingForwardGateReason(lookupClass, sel, isClassMethod, requireAppImage);
     if (gate) return gate;
 
+    // 先落地本类 Method：否则 method 属于父类而 forwardInvocation: 只在 lookupClass 接管时，
+    // 父类与未接管的兄弟子类会一起被写成 _objc_msgForward，最终落入默认 doesNotRecognizeSelector:。
+    method = FLEXingHookRegistryEnsureOwnMethod(lookupClass, sel, method);
+    if (!method) return @"目标类无法落地本类 Method";
+
     IMP forwardIMP = FLEXingFwdMsgForwardIMP();
     if (!forwardIMP) return @"取不到消息转发入口";
     IMP current = method_getImplementation(method);
@@ -772,6 +777,15 @@ NSString *FLEXingForwardEngineInstall(Class lookupClass, SEL sel, BOOL isClassMe
         record.resolvedClass = FLEXingRuleClassFromLiteral(value);
         record.argumentInvocationIndex = invocationIndex;
         NSString *argToken = tokens[2 + (NSUInteger)index];
+        if ([argToken isEqualToString:@"@?"] && !nilLiteral) {
+            return [NSString stringWithFormat:@"参数 #%ld 是 Block，只能改成 nil", (long)index];
+        }
+        if ([argToken hasPrefix:@"@\""] && !nilLiteral &&
+            ![argToken isEqualToString:@"@\"NSString\""] &&
+            ![argToken isEqualToString:@"@\"NSMutableString\""]) {
+            return [NSString stringWithFormat:@"参数 #%ld 是特定类对象 %@，不能把字符串字面量当模型传入",
+                    (long)index, argToken];
+        }
         NSData *bytes = FLEXingFwdArgumentBytes(argToken, record);
         NSUInteger expected = 0;
         NSGetSizeAndAlignment([signature getArgumentTypeAtIndex:invocationIndex], &expected, NULL);

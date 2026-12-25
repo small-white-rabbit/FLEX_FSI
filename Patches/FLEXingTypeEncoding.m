@@ -112,6 +112,42 @@ static NSUInteger FLEXingAIReturnTypeLength(const char *enc) {
     return nil; // 支持
 }
 
++ (nullable NSString *)typedInstallUnsupportedReasonForTypeEncoding:(NSString *)encoding {
+    if (encoding.length == 0) return @"typeEncoding 为空";
+    // 与公共 unsupportedReasonForTypeEncoding: 分开：本方法只在 UnitEngine 实际安装时调用，
+    // 用完整 token 严格检查参数，不改变情报推理与 Python 镜像依赖的推荐口径。
+    NSArray<NSString *> *tokens = [self typeTokensForTypeEncoding:encoding];
+    if (tokens.count < 3) return @"typeEncoding 不完整";
+    NSString *retToken = tokens[0];
+    char retType = retToken.length > 0 ? (char)[retToken characterAtIndex:0] : '\0';
+    if ([retToken isEqualToString:@"@?"]) {
+        return @"不支持返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 时崩溃）";
+    }
+    if (retType == '{') {
+        if (FLEXingRuleTypeEncodingIsCGRect(retToken)) {
+            return nil;   // typed 引擎对 CGRect 有专门分支（_makeIMPForRule: 内判定）
+        }
+        return @"不支持结构体返回值（仅精确 CGRect 可用）";
+    }
+    if (retType == '(' || retType == 'b') return @"不支持联合体/位域返回值";
+    if (retType == '^' || retType == '*') return @"不支持指针返回值";
+    if (!isSupportedReturnType(retType)) return [NSString stringWithFormat:@"不支持的返回类型 '%c'", retType];
+
+    for (NSUInteger i = 3; i < tokens.count; i++) {
+        NSString *token = tokens[i];
+        char c = token.length > 0 ? (char)[token characterAtIndex:0] : '\0';
+        if (c == '^') return @"不支持指针类型参数";
+        if (c == '{') return @"不支持结构体类型参数";
+        if (c == '[') return @"不支持数组类型参数";
+        if (c == '(' || c == 'b') return @"不支持联合体/位域类型参数";
+        if (c == '?' || c == 'D') return @"不支持未知类型/long double 参数";
+        if (!isSupportedArgType(c)) {
+            return [NSString stringWithFormat:@"不支持的参数类型 '%c'", c];
+        }
+    }
+    return nil;
+}
+
 + (NSString *)readableDescriptionForTypeEncoding:(NSString *)encoding {
     if (encoding.length == 0) return @"(unknown)";
     NSDictionary *map = @{
@@ -268,10 +304,30 @@ static const char *FLEXingSkipOneType(const char *p) {
         if (a == '{') {
             return [NSString stringWithFormat:@"参数 #%ld 是结构体，改不了（会写坏调用栈）", (long)index];
         }
-        BOOL pointerLike = (a == '^' || a == '*' || a == ':' || [argToken isEqualToString:@"@?"]);
-        if (pointerLike && valueType >= 0 && ![self literalIsZeroForValueType:valueType value:value]) {
-            return [NSString stringWithFormat:@"参数 #%ld 是指针 / C 字符串 / SEL / Block，只能改成 nil / 0",
-                    (long)index];
+        if (a == '^' || a == '*' || a == ':') {
+            if (valueType >= 0 && ![self literalIsZeroForValueType:valueType value:value]) {
+                return [NSString stringWithFormat:@"参数 #%ld 是指针 / C 字符串 / SEL，只能改成 nil / 0",
+                        (long)index];
+            }
+        }
+        // 对象参数（含 @? Block 与 @"FooModel"）：nilLiteral 必须是真 nil，不能把字符串 "0"
+        // 当零指针（"0" 作为对象值最终写入的是 NSString @"0"，而非 NULL）。
+        if (a == '@' && valueType >= 0) {
+            NSString *lowerVal = value.lowercaseString ?: @"";
+            BOOL objectNilLiteral = valueType == FLEXingRuleValueTypeNull ||
+                                    value.length == 0 || [value isEqualToString:@"(FLNULL)"] ||
+                                    [lowerVal isEqualToString:@"nil"] || [lowerVal isEqualToString:@"null"];
+            if ([argToken isEqualToString:@"@?"] && !objectNilLiteral) {
+                return [NSString stringWithFormat:@"参数 #%ld 是 Block，只能改成 nil", (long)index];
+            }
+            if (![argToken isEqualToString:@"@?"] && [argToken hasPrefix:@"@\""] && !objectNilLiteral) {
+                BOOL isStringClass = [argToken isEqualToString:@"@\"NSString\""] ||
+                                     [argToken isEqualToString:@"@\"NSMutableString\""];
+                if (!isStringClass) {
+                    return [NSString stringWithFormat:@"参数 #%ld 声明为特定模型类型 %@，非 nil 字符串字面量不能写入",
+                            (long)index, argToken];
+                }
+            }
         }
     }
     return nil;

@@ -24,6 +24,12 @@ NS_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
+/// 确保返回的 Method 落地在 cls 自身方法表内（cls 可以是元类）。
+/// 若 method 来自父类继承，则用当前实现与类型编码 class_addMethod 到 cls 后再取本类 Method；
+/// 绝不修改父类 Method 本体。失败返回 NULL。可在不触发 +initialize 的前提下调用。
+Method _Nullable FLEXingHookRegistryEnsureOwnMethod(Class _Nullable cls, SEL _Nullable sel,
+                                                    Method _Nullable method);
+
 /// 安装一条钩子并登记 owner（owner 建议用「类名 + selector」这种稳定字符串）。
 /// 必须传入已经解析好的 Method：数据层扫描可能在后台队列，禁止再走
 /// class_getInstanceMethod（会触发 +initialize，违反 MEMORY §8）。

@@ -427,6 +427,25 @@ static id FLEXingAdReplacementForEntry(NSDictionary *entry) {
     return replacement ?: @0;
 }
 
+/// 替换值与原值类型兼容性兜底：expectedType 缺省时也不能把 NSString 字段换成 NSNumber（@0），
+/// 否则宿主按 NSString 取长度/拼 URL 会收到错误类型对象。布尔原值用布尔替换，保持 JSON 序列化类型稳定。
+static id FLEXingAdCompatibleReplacement(id original, id replacement) {
+    if (!original || !replacement) return nil;
+    CFTypeID originalID = CFGetTypeID((__bridge CFTypeRef)original);
+    CFTypeID replacementID = CFGetTypeID((__bridge CFTypeRef)replacement);
+    if (originalID == CFBooleanGetTypeID()) {
+        if (![replacement isKindOfClass:NSNumber.class]) return nil;
+        return replacementID == CFBooleanGetTypeID() ? replacement : @([replacement boolValue]);
+    }
+    if ([original isKindOfClass:NSNumber.class]) {
+        return [replacement isKindOfClass:NSNumber.class] ? replacement : nil;
+    }
+    if ([original isKindOfClass:NSString.class]) {
+        return [replacement isKindOfClass:NSString.class] ? replacement : nil;
+    }
+    return replacement;
+}
+
 /// 无 path 的扁平键：沿用「字段名全局匹配」，兼容旧情报与内置键表。
 /// stack 记录当前路径，用于审计与按路径停用；changes 收集本次解析的改写明细。
 static NSInteger FLEXingAdRewriteNode(id node, NSSet<NSString *> *keys,
@@ -544,7 +563,8 @@ static NSInteger FLEXingAdRewriteTrieNode(id node, NSDictionary *trie,
                     gFLEXingAdRewriteSkippedDisabled++;
                     continue;
                 }
-                id replacement = FLEXingAdReplacementForEntry(entry);
+                id replacement = FLEXingAdCompatibleReplacement(value, FLEXingAdReplacementForEntry(entry));
+                if (!replacement) continue;
                 NSString *matchedBy = [entry[@"matchedBy"] isKindOfClass:NSString.class] ? entry[@"matchedBy"] : @"path";
                 FLEXingAdRewriteNoteChange(changes, path, key, value, replacement, matchedBy);
                 dict[key] = replacement;
@@ -594,11 +614,9 @@ static id FLEXingAdDeepMutableCopy(id node, NSInteger depth) {
     return node;
 }
 
-static id FLEXingHookJSONObjectWithData(Class self, SEL cmd, NSData *data,
-                                        NSJSONReadingOptions options, NSError **error) {
-    id original = gFLEXingOrigJSONObjectWithData
-        ? gFLEXingOrigJSONObjectWithData(self, cmd, data, options, error) : nil;
-    if (!original) return original;
+static __thread BOOL gFLEXingInsideJSONHook = NO;
+
+static id FLEXingProcessJSONObjectResult(id original) {
     // 运行中撤销授权时，已安装的钩子必须立即失效，不能继续改宿主数据。
     if (!FLEXingIsBundleAdmittedForPatches(gFLEXingAdRewriteBundleID)) return original;
 
@@ -672,6 +690,26 @@ static id FLEXingHookJSONObjectWithData(Class self, SEL cmd, NSData *data,
         // 任何异常都退回原始解析结果，绝不因为改写影响宿主解析。
     }
     return original;
+}
+
+static id FLEXingHookJSONObjectWithData(Class self, SEL cmd, NSData *data,
+                                        NSJSONReadingOptions options, NSError **error) {
+    id original = gFLEXingOrigJSONObjectWithData
+        ? gFLEXingOrigJSONObjectWithData(self, cmd, data, options, error) : nil;
+    if (!original) return original;
+    // 防重入：配置改写开关 / 外部情报字典加载自身也可能走 NSJSONSerialization 解析词表 JSON，
+    // 若再次进入本 Hook 会重复做准入判断与深拷贝，严重时形成递归放大。内层解析直接透传。
+    if (gFLEXingInsideJSONHook) return original;
+    gFLEXingInsideJSONHook = YES;
+    id result = original;
+    @try {
+        result = FLEXingProcessJSONObjectResult(original);
+    } @catch (__unused NSException *exception) {
+        result = original;
+    } @finally {
+        gFLEXingInsideJSONHook = NO;
+    }
+    return result;
 }
 
 void FLEXingAdConfigRewriterStart(void) {

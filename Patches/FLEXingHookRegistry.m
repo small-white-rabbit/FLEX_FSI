@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingHookRegistry.h"
+#import <stdlib.h>
 
 @interface FLEXingHookOwner : NSObject
 @property (nonatomic, copy) NSString *owner;
@@ -36,6 +37,34 @@ static NSString *FLEXingHookKey(Class cls, SEL sel, BOOL isClassMethod) {
     return [NSString stringWithFormat:@"%c|%s|%s", isClassMethod ? 'M' : 'C', cn, sel_getName(sel)];
 }
 
+/// 只查 cls 本类方法表（不走继承链、不触发 +initialize）。
+static Method FLEXingFindOwnMethod(Class cls, SEL sel) {
+    if (!cls || !sel) return NULL;
+    unsigned int count = 0;
+    Method *list = class_copyMethodList(cls, &count);
+    Method found = NULL;
+    for (unsigned int i = 0; i < count; i++) {
+        if (method_getName(list[i]) == sel) { found = list[i]; break; }
+    }
+    free(list);
+    return found;
+}
+
+Method FLEXingHookRegistryEnsureOwnMethod(Class cls, SEL sel, Method method) {
+    if (!cls || !sel) return NULL;
+    if (method && method_getName(method) != sel) return NULL;
+    Method own = FLEXingFindOwnMethod(cls, sel);
+    if (own) return own;
+    if (!method) return NULL;
+    IMP imp = method_getImplementation(method);
+    const char *types = method_getTypeEncoding(method);
+    if (!imp || !types) return NULL;
+    // 继承方法落地到 cls 自身：此后 method_setImplementation / MSHookMessageEx 只改 cls，
+    // 不会波及父类和其它未接管的兄弟子类。
+    class_addMethod(cls, sel, imp, types);
+    return FLEXingFindOwnMethod(cls, sel);
+}
+
 IMP FLEXingHookRegistryInstall(Method method, Class cls, SEL sel, BOOL isClassMethod,
                                NSString *owner, IMP hookIMP) {
     if (!method || !cls || !sel || !hookIMP || owner.length == 0) return NULL;
@@ -44,6 +73,10 @@ IMP FLEXingHookRegistryInstall(Method method, Class cls, SEL sel, BOOL isClassMe
 
     NSLock *lock = FLEXingHookLock();
     [lock lock];
+    // 防御性收口：即便调用方传了继承 Method，也必须落到 cls 本类 Method 上再改，
+    // 保证链 key（cls）与 chain[@"method"] 指向同一个类的方法表。
+    method = FLEXingHookRegistryEnsureOwnMethod(cls, sel, method);
+    if (!method) { [lock unlock]; return NULL; }
     IMP current = method_getImplementation(method);
     NSMutableDictionary *chain = FLEXingHookChains()[key];
     if (!chain) {
@@ -54,7 +87,9 @@ IMP FLEXingHookRegistryInstall(Method method, Class cls, SEL sel, BOOL isClassMe
         } mutableCopy];
         FLEXingHookChains()[key] = chain;
     } else {
-        chain[@"method"] = [NSValue valueWithPointer:method];
+        // 已有链必须继续作用在同一个本类 Method 上，绝不跨类串链。
+        Method chainedMethod = (Method)[chain[@"method"] pointerValue];
+        if (chainedMethod != method) { [lock unlock]; return NULL; }
     }
     NSMutableArray<FLEXingHookOwner *> *owners = chain[@"owners"];
     // 同一 owner 重复安装：不叠加，直接把上次那条置为 revoked，避免自链递归。

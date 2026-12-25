@@ -28,7 +28,12 @@ FOUNDATION_EXPORT const NSInteger FLEXingReturnGroupCount;
 @interface FLEXingTypeEncoding : NSObject
 
 /// 返回阶段1不支持该签名的原因；支持时返回 nil
+/// 注意：情报推理与 Python 镜像依赖本方法现行口径，不在安装热路径做全参数严格校验。
 + (nullable NSString *)unsupportedReasonForTypeEncoding:(NSString *)encoding;
+
+/// UnitEngine 实际安装时的严格 typed 签名门禁（不影响情报推理推荐口径）：
+/// 按完整类型 token 解析，正确跳过 @"Class" 与限定符，拒绝 typed IMP 无法安全承接的参数类型。
++ (nullable NSString *)typedInstallUnsupportedReasonForTypeEncoding:(NSString *)encoding;
 
 /// 返回返回类型的可读描述，如 "(void)方法"
 + (NSString *)readableDescriptionForTypeEncoding:(NSString *)encoding;

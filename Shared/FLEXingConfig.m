@@ -739,8 +739,70 @@ NSString *FLEXingLaunchTraceWriteTestReport(void) {
 }
 
 NSDictionary *FLEXingLoadPreferences(void) {
-    NSDictionary *preferences = [NSDictionary dictionaryWithContentsOfFile:FLEXingPreferencesPath()];
-    return [preferences isKindOfClass:NSDictionary.class] ? preferences : @{};
+    // 热路径缓存：JSON Hook（每次宿主解析 JSON）与准入判断都会走到这里。旧实现每次
+    // dictionaryWithContentsOfFile 都同步做 roothide 路径解析 + 全量 XML/plist 解析，
+    // 实测在网盘启动期让 PhotoQueue / hybridpackage 等多个后台线程同时卡在 plist 解析上。
+    // 现在每次只做一次轻量 stat（纳秒级 mtime + size + inode 比对），文件没变直接复用
+    // 不可变缓存；原子替换文件后 inode/mtime 立即变化，下一次读取即刷新，开关语义不变。
+    static NSString *resolvedPath;
+    static NSLock *cacheLock;
+    static NSDictionary *cachedPrefs;
+    static struct stat cachedStat;
+    static BOOL hasCachedStat = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        resolvedPath = [FLEXingPreferencesPath() copy];
+        cacheLock = [NSLock new];
+    });
+    NSString *path = resolvedPath ?: FLEXingPreferencesPath();
+
+    [cacheLock lock];
+    struct stat st;
+    BOOL haveStat = NO;
+    if (path.length > 0) {
+        haveStat = (stat(path.fileSystemRepresentation, &st) == 0);
+    }
+    if (cachedPrefs && haveStat && hasCachedStat &&
+        st.st_dev == cachedStat.st_dev && st.st_ino == cachedStat.st_ino &&
+        st.st_size == cachedStat.st_size &&
+        st.st_mtimespec.tv_sec == cachedStat.st_mtimespec.tv_sec &&
+        st.st_mtimespec.tv_nsec == cachedStat.st_mtimespec.tv_nsec) {
+        NSDictionary *cached = cachedPrefs;
+        [cacheLock unlock];
+        return cached;
+    }
+    // 文件不存在（被删除）时清掉缓存；权限 / 路径暂时不可达时保留上次有效缓存，避免瞬时误判成未授权。
+    if (!haveStat) {
+        int statErrno = errno;
+        if (statErrno == ENOENT) {
+            cachedPrefs = nil;
+            hasCachedStat = NO;
+        } else if (cachedPrefs) {
+            NSDictionary *cached = cachedPrefs;
+            [cacheLock unlock];
+            return cached;
+        }
+    }
+
+    NSDictionary *parsed = nil;
+    if (haveStat) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data.length > 0) {
+            id plist = [NSPropertyListSerialization propertyListWithData:data
+                                                                 options:NSPropertyListImmutable
+                                                                  format:NULL
+                                                                   error:nil];
+            if ([plist isKindOfClass:NSDictionary.class]) parsed = plist;
+        }
+    }
+    if (parsed) {
+        cachedPrefs = [parsed copy];
+        cachedStat = st;
+        hasCachedStat = YES;
+    }
+    NSDictionary *result = cachedPrefs ?: @{};
+    [cacheLock unlock];
+    return result;
 }
 
 NSRecursiveLock *FLEXingPreferencesTransactionLock(void) {
