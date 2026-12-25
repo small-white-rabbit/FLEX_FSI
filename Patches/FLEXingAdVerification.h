@@ -43,8 +43,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// - Pass → 保持当前等级，不降级；
 /// - Partial → 保留当前规则，同时给出下一等级作为候选（由调用方决定是否追加）；
 /// - Fail → 应卸载当前规则并尝试 fallbackRank；
-/// - Crashed → 应卸载当前规则，交由 FLEXingLaunchGuard 的既有崩溃兜底处理，
-///   本轮不再自动降级（§10.2："转 D8，UI 明确写出"）。
+/// - Crashed → 应卸载当前规则并提示用户排查，本轮不再自动降级（§10.2："转 D8，UI 明确写出"）。
 typedef NS_ENUM(NSInteger, FLEXingAdDowngradeAction) {
     FLEXingAdDowngradeActionKeep = 0,
     FLEXingAdDowngradeActionKeepAndSuggestNext,

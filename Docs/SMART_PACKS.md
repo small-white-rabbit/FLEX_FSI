@@ -410,28 +410,27 @@
 
 ### 5.3 生效矩阵
 
-| 对象 | 需要包对该 App 生效 | 需要该 App 已授权注入 | 需要非安全模式 | 是否自动写规则 |
+| 对象 | 需要包对该 App 生效 | 需要该 App 已授权注入 | 备注 | 是否自动写规则 |
 | --- | --- | --- | --- | --- |
-| 推理增强（ADS / 智能识别中心） | 是 | 是 | 是 | **否**，用户确认后生成 |
+| 推理增强（ADS / 智能识别中心） | 是 | 是 | — | **否**，用户确认后生成 |
 | 画像类元素先验 / 开屏识别 / SDK 指纹 | 是 | 是（对应功能运行时） | 依原功能门禁 | 否 |
-| **启动流程级跳过（`launchFlow`）** | 是 | **否**（可在只开「启动广告处理」的未准入进程路径运行；已准入 App 同样生效） | 是（`LaunchGuard` 安全模式强制关闭） | **否**（只临时装开屏窗口钩子，不落常驻规则） |
-| 包内越狱方法规则（ABC 26 条） | 是 | 是 | 是 | 包导入时按包开关/按 App 覆盖同步写入规则 `enabled`（不生成广告规则） |
-| 通用越狱模板 | 是 + 该 App 已绑定 | 是 | 是 | 绑定后实例化 |
-| C 层路径隐藏 | 是（profile 命中或模板已绑定） | 是 | 是 | 运行期原子表切换生效 |
+| **启动流程级跳过（`launchFlow`）** | 是 | **否**（可在只开「启动广告处理」的未准入进程路径运行；已准入 App 同样生效） | — | **否**（只临时装开屏窗口钩子，不落常驻规则） |
+| 包内越狱方法规则（ABC 26 条） | 是 | 是 | — | 包导入时按包开关/按 App 覆盖同步写入规则 `enabled`（不生成广告规则） |
+| 通用越狱模板 | 是 + 该 App 已绑定 | 是 | — | 绑定后实例化 |
+| C 层路径隐藏 | 是（profile 命中或模板已绑定） | 是 | — | 运行期原子表切换生效 |
 
-> 其它常规对象的实际生效判定：`FLEXingIsBundleAdmittedForPatches(bundleID)` + 非安全模式 + 包对 App 实际生效（`bundleOverrides` 或总开关）。启动流程级跳过有自己的独立门禁 `FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)`（见下表）。
+> 其它常规对象的实际生效判定：`FLEXingIsBundleAdmittedForPatches(bundleID)` + 包对 App 实际生效（`bundleOverrides` 或总开关）。安全模式已于 2026-12-25 取消（见 §14 补丁 4/5），规则是否生效只由单 App 开关、总开关与逐条启停决定。启动流程级跳过有自己的独立门禁 `FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)`（见下表）。
 
 **「启动广告处理」开关矩阵**（底层配置键仍为 `AdSkipFallbackEnabled`，单 App override 用 `FLEXingGetAdSkipFallbackOverride`；管理端单 App 页行标题由「启动广告备用跳过」改为「启动广告处理」）：
 
 | 优先级（从高到低） | 条件 | `ShouldEnableForBundle` 结果 |
 | --- | --- | --- |
-| 1（最高） | 用户对 `AdSkipFallbackEnabled` 显式 override 为 `NO`（或上次装钩未稳定触发本次一次性冷却 `gLFSCooldown`） | **NO**，全部流程跳过逻辑停用；显式关闭同时停用备用点击与坐标记忆 |
-| 2 | 安全模式（`FLEXingLaunchGuard shouldSkipAllRulesForBundle:` 为 YES） | **NO**，已装钩子经 RuleInstaller 安全模式分支 / 调和卸载 |
-| 3 | 当前 App 无生效 `launchFlow`（`hasLaunchFlow == NO`） | **NO** |
-| 4 | 有精确 `bundleProfiles` 且贡献 `stages` 或 `gates`（`hasBundleProfile == YES`） | **YES**（默认开启，不要求用户手动开 `AdSkipFallbackEnabled`，也不伪造 admission） |
-| 5（最低） | 只有通用 `launchFlow.patterns` | 跟随 `FLEXingIsAdSkipFallbackEnabledForBundle`（外部开屏词典已收录的 App 默认开，或用户在单 App 页手动开启） |
+| 1（最高） | 用户对 `AdSkipFallbackEnabled` 显式 override 为 `NO` | **NO**，全部流程跳过逻辑停用；显式关闭同时停用备用点击与坐标记忆 |
+| 2 | 当前 App 无生效 `launchFlow`（`hasLaunchFlow == NO`） | **NO** |
+| 3 | 有精确 `bundleProfiles` 且贡献 `stages` 或 `gates`（`hasBundleProfile == YES`） | **YES**（默认开启，不要求用户手动开 `AdSkipFallbackEnabled`，也不伪造 admission） |
+| 4（最低） | 只有通用 `launchFlow.patterns` | 跟随 `FLEXingIsAdSkipFallbackEnabledForBundle`（外部开屏词典已收录的 App 默认开，或用户在单 App 页手动开启） |
 
-开启后的整体处理层次：**流程级直达（launchFlow，仅在冷启动窗口内）→ 现有 S0/S1/S2 与开屏 watcher / LAT → 备用跳过按钮点击与位置记忆**。`Tweak.xm` `%ctor` 早期分支判断 `FLEXingIsAdSkipFallbackEnabledForBundle || FLEXingLaunchFlowSkipperShouldEnableForBundle`，因此只有精确 profile 默认开启的 App 也能进入只开开屏处理的早期路径；`RuleInstaller` 未准入分支随后的 `_teardownAllModules` **不会**拆 `FLEXingLaunchFlowSkipper`（刻意未放进该清单），安全模式与 `uninstallAll` 则显式调用 `FLEXingLaunchFlowSkipperTeardown()`。
+开启后的整体处理层次：**流程级直达（launchFlow，仅在冷启动窗口内）→ 现有 S0/S1/S2 与开屏 watcher / LAT → 备用跳过按钮点击与位置记忆**。`Tweak.xm` `%ctor` 早期分支判断 `FLEXingIsAdSkipFallbackEnabledForBundle || FLEXingLaunchFlowSkipperShouldEnableForBundle`，因此只有精确 profile 默认开启的 App 也能进入只开开屏处理的早期路径；`RuleInstaller` 未准入分支随后的 `_teardownAllModules` **不会**拆 `FLEXingLaunchFlowSkipper`（刻意未放进该清单），`uninstallAll` 则显式调用 `FLEXingLaunchFlowSkipperTeardown()`。
 
 ---
 
@@ -522,13 +521,13 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
   - `UIViewController -presentViewController:animated:completion:`：要求当前在主线程、`viewController` 为强开屏广告类对象才跳过 present；把 `completion`（第 3 个用户参数，`slots[2]`）copy 后与 target 一起交给推进器。
   - `UIWindow -setRootViewController:`：仅当当前 `curRoot` 非空、非 `target` 本身、非强开屏类、且类名小写**不含 `launch`**（避免卡在 LaunchScreen 占位页导致无法进首页）时拦截覆盖并推进；`curRoot` 为 nil 时不拦，让宿主正常建立初始界面。
 
-**窗口结束、配置调和与一次性冷却保护**：
+**窗口结束与配置调和**：
 
 - `InstallForBundle` 为调和入口：配置签名 `bundleID|windowSeconds|maxStageSkips|flow.description.hash` 不变且窗口开着时直接幂等返回；门禁关闭或参数变化时按需卸载或重建。距进程启动已超过 `windowSeconds` 才尝试武装时记 `launchflow.late` 并不武装。
 - 窗口到达 `windowSeconds` 后，主线程定时器把 `gLFSActiveFlag` 原子置 0（`gLFSWindowOpen = NO`），已装钩子走 `prev` 快速放行，避免在窗口刚结束瞬间并发拆钩引发 IMP 竞争。
-- 独立状态文件 `<容器>/Library/Preferences/com.github.devnoname120.flexing.launchflow.plist`：首次装钩标 `pending = [@"flow"], stable = NO`，8 秒后标记 `stable = YES`。下次启动若发现上次 `pending` 含 `flow` 且未达稳定点，则置 `gLFSCooldown = YES` **仅本次启动冷却一次**，并把本次启动的 pending 清空——**再下一次启动自动恢复正常**（不会永久降级）。
+- 原「上次未稳定本次自动冷却一次」状态机（`launchflow.plist` / `gLFSCooldown` / `launchflow.downgrade`）已于 2026-12-25 取消，不再持久化任何冷却状态。
 
-**诊断字段与 trace 事件**：`FLEXingAdDiagnostics` 报告新增 `launchFlowSkipper` 字典（JSON 安全处理），包含 `enabled, bundleID, windowSeconds, hookCount, hooks(最多60个label), hintHooks, hintCompletionNames, stageSkips, maxStageSkips, gateBlocks, routeIntercepts, blockCallbacks, delegateCallbacks, homeCalls, alreadyHomeChecks, callbackSuppressed, cooldown, downgradeNote, log(最近32条)`（`LaunchAdTerminator` 诊断另含 `s0DeferredToFlow` 统计让位给 LFS 的 S0 入口数，以及 `timerFinishCalls` 统计 S2T 调用次数）。trace 事件包括 `launchflow.stage.skip`、`launchflow.callback.delegate`、`launchflow.home.direct`、`launchflow.ready`、`launchflow.retry.summary`、`launchflow.window.end`、`launchflow.downgrade`、`launchflow.late`、`launchflow.stop`。排查时重点看：`gateBlocks` 是否增长、`stageSkips` 是否耗尽、`alreadyHomeChecks`（宿主已自行进首页）与 `homeCalls`/`delegateCallbacks` 是否衔接、是否处于 `cooldown`。
+**诊断字段与 trace 事件**：`FLEXingAdDiagnostics` 报告新增 `launchFlowSkipper` 字典（JSON 安全处理），包含 `enabled, bundleID, windowSeconds, hookCount, hooks(最多60个label), hintHooks, hintCompletionNames, stageSkips, maxStageSkips, gateBlocks, routeIntercepts, blockCallbacks, delegateCallbacks, homeCalls, alreadyHomeChecks, callbackSuppressed, log(最近32条)`（`LaunchAdTerminator` 诊断另含 `s0DeferredToFlow` 统计让位给 LFS 的 S0 入口数，以及 `timerFinishCalls` 统计 S2T 调用次数）。trace 事件包括 `launchflow.stage.skip`、`launchflow.callback.delegate`、`launchflow.home.direct`、`launchflow.ready`、`launchflow.retry.summary`、`launchflow.window.end`、`launchflow.late`、`launchflow.stop`。排查时重点看：`gateBlocks` 是否增长、`stageSkips` 是否耗尽、`alreadyHomeChecks`（宿主已自行进首页）与 `homeCalls`/`delegateCallbacks` 是否衔接。
 
 ### 7.2 「广告不可见但后台卡开屏计时」根治（LAT S1/S2T 与 Scout 让路闭环）
 
@@ -565,7 +564,7 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
   - **触发方式**：`FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(rule.className)` 在两处直接唤醒——① `UnitEngine installRule:` 中每条通过门禁的 L1 规则安装时（`RuleInstaller` 先调 `Teardown` 再 `installRules:`，唤醒顺序在 `Teardown` 之后）；② `MarkViewHiddenByRule:` 判定为开屏视图被规则隐藏时。类名过滤只放行开屏相关类（`ClassLooksLaunch` 或含 `splash/kaiping/launchad`），普通信息流 L1 规则不会启动监视器。
   - **节拍与行为**：主线程 0.4s 节拍的 `NSTimer`（`NSRunLoopCommonModes`）最长运行 **14 秒**硬上限自动停止（或见过遮挡消失后持续 1.2s 无遮挡、或从未见遮挡满 10s 自动停止）。只要 `FLEXingLATFindObstructionWindow()` 仍返回开屏遮挡窗口，就按 **0.55s 节流**调 `FLEXingLaunchAdTerminatorFinishSplash`（trace `launchterm.ruleexit.run`）。
   - **多轮推不掉的原生强收尾**：连续 **4 个 tick（约 1.6s）**遮挡仍在且距上次强收尾 ≥2.5s 时调 `FLEXingLATForceTeardownObstructionWindow(obsWin)`：通过锚点 owner 与单例 Manager（含全局候选 Manager 类的 0 参 `share*/default*` 单例 getter 发现，兼容历史拼写差异）对 Manager 核签名依次调用 `resetWindow:animated:`（传 `NO,NO`）、`fireSplashDurationTimer`，再经 `splashDelegate` getter 调宿主 delegate 的 `onAdClose:`（传 `nil`），再调 `destroySplashWindow`、AppDelegate `handleLaunchSplashDidFinish`，最后 **`obsWin.hidden = YES`** 强制隐藏外层遮挡窗口露出主窗口首页（不销毁对象、不改 alpha，下次冷启动可正常重建），trace `launchterm.ruleexit.force`、诊断计数 `ruleExitEscalations`（另有 `ruleExitRuns`）。遮挡消失后打 `launchterm.ruleexit.done` 并停止监视器。
-  - **清理保证**：`FLEXingLaunchAdTerminatorTeardown` 末尾调用 `FLEXingLATStopRuleExitMonitor()` invalidate 定时器并复位状态，因此安全模式、关闭规则、`RuleInstaller` 重装时的 `Teardown` 都会立即终止监视器。LAT 同时保留全仓静态检查（无 `Class.class`、无 `method_getDeclaringClass`、无漏写方括号、所有 `FLEXingLAT*` 函数与 `gLAT*` 全局变量先声明后使用）。
+  - **清理保证**：`FLEXingLaunchAdTerminatorTeardown` 末尾调用 `FLEXingLATStopRuleExitMonitor()` invalidate 定时器并复位状态，因此关闭规则、`RuleInstaller` 重装时的 `Teardown` 都会立即终止监视器。LAT 同时保留全仓静态检查（无 `Class.class`、无 `method_getDeclaringClass`、无漏写方括号、所有 `FLEXingLAT*` 函数与 `gLAT*` 全局变量先声明后使用）。
 
 ---
 
@@ -630,7 +629,7 @@ python3 tools/test_smartpacks.py
 
 **LOO（Leave-One-App-Out，留一 App 交叉验证）口径**：评估某个 App 时，临时排除它的 `bundleHints`、它的 `knowledge.adClasses/launchClasses` 类画像，并用**其它 App** 重新计算 `selectorPriors`，只保留公开通用 SDK 前缀，模拟真正“没见过的 App”。Ground truth 剔除 delegate/回调/布局/纯视图高度等用户导出噪音（clean GT）。
 
-当前实测（全部作为硬断言通过，测试输出：**通过 30,692 项断言，失败 0 项**）：
+当前实测（全部作为硬断言通过，测试输出：**通过 30,699 项断言，失败 0 项**）：
 
 | 指标 | 结果 | 测试阈值 |
 | --- | --- | --- |
@@ -656,7 +655,7 @@ v2.2 新增 `launchFlow` 测试段落覆盖：
 1. Schema 白名单：版本、`windowSeconds` 4~30、`maxStageSkips` 1~20、四种 role 白名单、字段集合、`returnChars` 合法字符、`maxParams` 0~6、`score` 10~100、模式非空且 id 唯一、bundleProfiles 非 `*` 合法 bundle 与紧凑行权重范围；整合包 `version == "2.3.1"`、`launchFlow.patterns` 覆盖全部 4 种 role、`bundleProfiles` 为空对象、`build-manifest.json` 的 `launchFlowPatterns`/`launchFlowProfiles`/`intel_launch_flow_patterns` 与包一致。
 2. 归一化与合并镜像（`normalize_launch_flow` / `merge_launch_flow`）：越界参数回退默认、非法 role/空条件/重复 id 丢弃、非法字符/权重回退与去重、禁止 `*` profile、全空块归一化为 `{}`、`homes/classes` 不触发 `hasBundleProfile`、多包 window 取合法最大值且 pattern/method 取高分高权重。
 3. 四角色匹配正反例：camelCase 分词（`canShowSplashAd`、`shouldShowLaunchAd`、`showSplashAd`、`showKaiPingAd`、`startLaunchAd`、`loadAndShowAd`、`enterMain`、`splashAdDidClose:` 等）命中对应角色；`closeSplashAd`、`dismissSplashAd`、`tapSkipAd`、倒计时/点击/埋点、`interstitial/banner/reward` 准入、带参或非 `v` 返回的 home、带 `ad` token 的 home 一律不命中；验证 `ad/ads` 只在 `tokensAny/tokensAll` 互通、`tokensNot` 精确排除。
-4. 开关优先级矩阵：override=NO 与安全模式最高优先、精确 `stages/gates` profile 默认开启（不依赖 `AdSkipFallbackEnabled`）、仅通用模式跟随 `AdSkipFallbackEnabled`。
+4. 开关优先级矩阵：override=NO 最高优先、精确 `stages/gates` profile 默认开启（不依赖 `AdSkipFallbackEnabled`）、仅通用模式跟随 `AdSkipFallbackEnabled`。
 5. 源码接线与静态检查：PackManager/`.h` 新 C 接口与统计字段、`LaunchFlowSkipper` 全部经 HookRegistry 与 `class_copyMethodList`（不含 `class_getInstanceMethod(` 等危险 API，去注释后检查）、对 `selName` 原始大小写分词（防回归为 `selLower`）、`Tweak.xm` / `RuleInstaller` / `AdDiagnostics` / `AppSettingsViewController` 接线、`LaunchFlowSkipper.m` 只在 TWEAK 编译集 1 次且不进 `FLEXingManager_FILES`，并把 `LaunchFlowSkipper.h/.m`、`FLEXingAdDiagnostics.m`、`AppSettingsViewController.m` 纳入括号/嵌套消息/泛型/import 静态检查。
 
 v2.3.1 新增启动原生优化镜像与源码接线断言：
@@ -675,7 +674,7 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 
 | 症状 | 可能原因 | 排查与处理 |
 | --- | --- | --- |
-| 装好包后 ADS / 智能识别中心完全没有推理建议 | 包未开启；App 未授权注入；安全模式；包变更未广播 | 管理 App 查看包总开关与按 App 状态；确认 `FLEXingIsBundleAdAllowedForPatches` / 授权；确认 `com.github.devnoname120.flexing.packschanged` 收到；重新进入目标 App |
+| 装好包后 ADS / 智能识别中心完全没有推理建议 | 包未开启；App 未授权注入；包变更未广播 | 管理 App 查看包总开关与按 App 状态；确认 `FLEXingIsBundleAdAllowedForPatches` / 授权；确认 `com.github.devnoname120.flexing.packschanged` 收到；重新进入目标 App |
 | 某 App 的线索一条都不生效 | `bundleHints` 的 bundle 键与实际不一致（历史上大小写混写）；类未加载；selector 不在当前类/类方法不匹配 | 重新跑 `tools/build_smartpacks.py`（v2.1 已统一小写）；核对包内 `bundleHints` 键；推理要求“当前类确实存在该 selector 且 isClassMethod 一致” |
 | 泛化推荐很多但都低分/看不到 | 低于 62 门槛被丢弃；或反馈表把它下调；或用途桶去重被同桶更高分覆盖 | 调式查看 `packEvidence` 与置信度；检查是否被 `FLEXingRuleAudit` 判为疑似无效（-18）；同桶只保留最高分一条 |
 | 某条本应推荐的广告方法没出现 | 被硬黑名单拦截（前缀/子串/token）；参数/返回签名被门禁拒绝；倒计时守卫；`needAdContext`/`excludeUIView` 不满足；模式 `tokensNot` 命中 | 对照 §3.5/§3.6 逐项核查 selector 是否含噪声子串或 token；检查 typeEncoding 是否合法可适配；看测试中 `hard_blocked` |
@@ -684,8 +683,7 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 | 导入 `.fxpack` 报格式不支持 / 无可用内容 | 不是 `FLEXing.Pack/v1`；或全部条目被安全过滤 | 查看 `filterStats` 与错误码（3 超 64MB、6 非 JSON、7 格式不符、8 id 非法、9 无内容） |
 | 编译报 `FLEXingInferStructuralContext` / `FLEXingRuleAudit` 未定义 | 编译集或头文件缺失 | 确认 `FLEXingAdIntelligenceEngine.m` 仅在 Tweak 编译集、`FLEXingRuleAudit.h` import 路径有效；Mac 上用 Theos 或 GitHub Actions 复现 |
 | 改了 ObjC 黑名单后 Python 测试失败 | 镜像未同步 | 同步修改 `tools/inference_mirror.py` 的 `BAD_*_V21` / `FEEDBACK_*` 与 `_class_ad_context_level`，再跑 `test_smartpacks.py` |
-| 冷启动仍播完开屏才进首页 | `launchFlowSkipper.enabled` 为 false（override=NO / 安全模式 / 只有通用模式但未开「启动广告处理」/ `cooldown`）；或宿主阶段入口命名未命中模式与既有线索 | 看诊断 `launchFlowSkipper` 的 `enabled/cooldown/downgradeNote/gateBlocks/stageSkips`；若是第三方已验证路由，可在自定义包 `bundleProfiles` 写精确 `stages/gates/homes`；注意只有 `homes/classes` 不会默认开启 |
-| 上次装后这次启动流程跳过没工作，再下次又恢复 | 上次装钩后 8 秒内进程退出/崩溃，触发一次性冷却保护 | 属预期自愈行为（`cooldown=YES`、`launchflow.downgrade` 日志）；本次启动冷却一次后自动清除，无需手动重置 |
+| 冷启动仍播完开屏才进首页 | `launchFlowSkipper.enabled` 为 false（override=NO / 只有通用模式但未开「启动广告处理」）；或宿主阶段入口命名未命中模式与既有线索 | 看诊断 `launchFlowSkipper` 的 `enabled/gateBlocks/stageSkips`；若是第三方已验证路由，可在自定义包 `bundleProfiles` 写精确 `stages/gates/homes`；注意只有 `homes/classes` 不会默认开启 |
 | 阶段入口跳过了但卡在开屏占位页或黑屏 | 宿主完成逻辑依赖的 block/delegate 签名超安全上限，或精确首页路由未命中且 delegate 回调名不典型 | 查 `blockCallbacks` / `delegateCallbacks` / `homeCalls` 是否增长；用 `bundleProfiles.homes` 提供已验证的 0 参 void 回首页方法（窄路由 root 钩子刻意不拦类名含 `launch` 的当前 root 以免放大占位卡死） |
 | 广告画面已不可见，但卡在开屏 logo 后台计时结束才进首页 | ① 新版 ADS 泛化模式（`load-ad-void` / `show-ad-void`）又把「加载完成回调」（`adView:didFinishLoadingUsingCache:`）与 setter（`setIsShowPopviewAd:`）生成无条件 `Skip`，切断了 Manager 走向展示的驱动链；② 规则只隐藏广告 View，外层 `splashWindow` 与 GCD timer（`timerSource`）状态机仍在跑；③ 美图等 App 无外部开屏情报 → 「启动广告处理」默认关 → 旧 Scout watcher / LAT 让路根本没武装；④ 旧 S2T 被 `(ended==0)` 门控饿死、`resetWindow` 打分低于 close/skip | 新版已自动处理（§7.2 D/E）：无需手动删历史规则，`UnitEngine` 自动中和 ADS 自毁 Skip（规则列表显示「已安全停用：自动规则跳过了开屏/倒计时状态回调或 setter 方法…」），新推理不再产出这类 `Skip`（setter 改走 `SetArgument` 传 `NO`）；不依赖开关的 LAT 规则收尾监视器自动每 0.55s 调 `FinishSplash`（S2→S2T 无条件→S1），约 1.6s 推不掉则强制走 `resetWindow:animated:` / `fireSplashDurationTimer` / `splashDelegate onAdClose:` / `handleLaunchSplashDidFinish` 并隐藏外层 `splashWindow`。真机观察 trace：`launchterm.s2t.fire`、`launchterm.ruleexit.run` → `launchterm.ruleexit.done`（正常原生收尾退出）或 `launchterm.ruleexit.force`（1.6s 兜底强关外层窗口）；LAT 诊断看 `timerFinishCalls`、`ruleExitRuns`、`ruleExitEscalations` |
 
@@ -716,7 +714,7 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 6. **网络规则隔离**：包内 `networkRules` 归属 `local` 且 UUID 记账本，卸载只删本包 UUID；内置整合包恒为 0 条。
 7. **越狱规则隔离**：通用模板 `bundleIdentifier` 强制 `$target`，不设 `autoBundles`，仅手动绑定才实例化；ABC 规则只写 `com.bankabc.iphonerelease`；C 路径过滤过宽 token（`/var/jb` 等）。
 8. **无代码执行**：包只是 JSON；不支持脚本、不内嵌 dylib、不加载远程内容。
-9. **launchFlow 最小权限与可自愈**：只跳过冷启动窗口内的开屏流程，不写常驻规则、不碰 VIP/支付/插屏激励门禁语义；所有钩子经 HookRegistry 登记可精确摘除；completion block 只调 void 返回 0/1 安全参数、delegate 回调只调 0~2 个纯对象参数、homeTransition 严格 0 参 void 并配合去重与次数上限；上次未稳定自动只冷却一次并在下次启动恢复。
+9. **launchFlow 最小权限**：只跳过冷启动窗口内的开屏流程，不写常驻规则、不碰 VIP/支付/插屏激励门禁语义；所有钩子经 HookRegistry 登记可精确摘除；completion block 只调 void 返回 0/1 安全参数、delegate 回调只调 0~2 个纯对象参数、homeTransition 严格 0 参 void 并配合去重与次数上限；是否生效只由开关决定，不再有自动冷却/安全模式。
 
 ### 12.2 上限清单
 
@@ -771,6 +769,32 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 
 ## 14. 变更记录
 
+### v2.3.1 补丁 5：清理安全模式废弃代码（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
+
+补丁 4 取消安全模式后，同步清理所有已废弃的接口、状态机与死分支，避免「功能已停用但代码仍在」造成误判：
+
+- **`FLEXingLaunchGuard.h/.m` 精简**：删除 `FLEXingLaunchGuardState` 枚举、`checkStateForBundle:`、`shouldSkipAllRulesForBundle:`、`markStableForBundle:` 之外的全部安全模式接口（`exitSafeModeForBundle:`、`ruleUUIDToDisableForBundle:`、`recordMostRecentRuleUUID:` 均无调用方，已删除）；新增 `beginLaunchForBundle:` 取代原 `checkStateForBundle:`——清除旧 `safeMode` / `unstableCount` / `safeModeEnteredAt` 并标记本次启动尚未到稳定点；保留 `markStableForBundle:` 与 `isStableForBundle:` 仅服务 `scope=launchOnly` 规则清理。
+- **`FLEXingRuleInstaller.m`**：删除不可达的安全模式冷启动分支与热重载 `shouldSkipAllRulesForBundle:` 拦截；`rulesActive` 改为「授权 + 确有规则」两条件；更新残留安全模式注释。
+- **`Tweak.xm`**：移除 `FLEXingLaunchGuard.h` 导入与 `shouldSkipAllRulesForBundle:` 判断（`FLEXingRulesShouldBeActiveForBundle` 改为授权 + 启用规则两条件）。
+- **`FLEXingAdConfigRewriter.m` / `FLEXingAdVerification.m`**：移除 `shouldSkipAllRulesForBundle:` 分支与导入；验证项的宿主稳定性只显示稳定点状态。
+- **`FLEXingLaunchFlowSkipper.m/.h`**：整体删除一次性冷却状态机（`launchflow.plist` 状态路径/读写、`kLFSStateFileName`、`kLFSStableDelay`、`gLFSStateChecked`、`gLFSCooldown`、`gLFSPendingMarked`、`gLFSDowngradeNote`、`FLEXingLFSApplyDowngradeCheckOnce`、`FLEXingLFSMarkPendingOnce`），诊断字典去掉 `cooldown` / `downgradeNote` 字段，移除 `FLEXingLaunchGuard` 引用。
+- **其它清理**：`FLEXingAdDiagnostics` 阅读说明去掉 `cooldown` 描述；`FLEXingNetworkFilterRuntime` / `FLEXingPageAdSlotTakeover` / `FLEXingRuleInstaller` / `FLEXingLaunchAdTerminator` / `FLEXingPlaceholderHealer` / `FLEXingAdVerification.h` / `Shared/FLEXingConfig.h` 更新过时注释与文案；`FLEXingInjectionDiagnosticsViewController` 保留对旧 trace `safemode` 字样的只读兼容显示（新版本不再产生）。
+- **扩展包**：`tools/build_smartpacks.py` 去掉包说明里的「安全模式」字样并重建 `Packs/flexing-smart-pack-cn.fxpack` / `FLEXingManager/Resources/SmartPacks/` 副本与 `build-manifest.json`（gz 38,307 B / raw 221,820 B）。
+- **测试**：`tools/test_smartpacks.py` 断言改为检查安全模式符号在 `Patches` / `Tweak.xm` 中不再残留、LaunchGuard 仅剩 `beginLaunch/markStable/isStable`、LaunchFlowSkipper 冷却状态机整体删除，离线 **30,699 项断言通过、0 失败**。**未做 macOS ObjC 真编译与真机验证，未执行 git commit/push**。
+
+### v2.3.1 补丁 4：取消安全模式 + 撤销 `class_getImageName` 误 free（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
+
+补丁 3 实测暴露两个问题：① **单开备用跳过闪退**——补丁 3 误给 `class_getImageName` 的返回值加了 `free((void *)img)`，该指针归运行时/镜像所有，释放即崩；② **单开规则被安全模式拦死**——补丁 3 之前/期间的崩溃让 `FLEXingLaunchGuard` 记满「连续 3 次未到稳定点」，进入安全模式后全部规则暂停、诊断显示「已暂停 · 安全模式」，看起来像插件失效。
+
+- **撤销误 free（`Patches/FLEXingLaunchAdTerminator.m`）**：`FLEXingLATTrySingletonGettersOnClass` / `FLEXingLATSplashManagerCandidateClasses` 恢复为只读判断 `if (img && strstr(img, "/System/Library/")) return/continue;`，不再 `free`。
+- **彻底取消安全模式（`Patches/FLEXingLaunchGuard.m/.h`）**：
+  - `checkStateForBundle:` 恒返回 `Normal`，并把旧版本留在容器/共享目录里的 `safeMode` / `pending` / `unstableCount` / `safeModeEnteredAt` 复位（老设备升级后下一次启动自动解除，无需手动退出）。
+  - `shouldSkipAllRulesForBundle:` 恒返回 `NO`；`isStableForBundle:` 恒返回 `YES`；`markStableForBundle:` 改为空实现；`exitSafeModeForBundle:` 保留为状态清理入口。
+  - `FLEXingRuleInstaller` / `Tweak.xm` / `FLEXingLaunchFlowSkipper` / `FLEXingAdConfigRewriter` 等所有 `shouldSkipAllRulesForBundle:` 调用点自动不再拦截；`launch.summary` 的 `safemode` 分支成为不可达历史分支。规则是否生效只由单 App 开关、总开关与逐条启停决定。
+- **同时取消 LaunchFlowSkipper 的「上次未稳定本次自动冷却一次」**：`FLEXingLFSApplyDowngradeCheckOnce` 不再置 `gLFSCooldown = YES`，只清理旧 `pending` / `stable` 状态，避免排查期崩溃让下一次启动的启动广告处理失效。
+- 管理端文案同步去掉「安全模式下全部停用」「关闭安全模式」提示（`FLEXingAppSettingsViewController.m`、`FLEXingPackViewController.m`）。
+- **测试**：`tools/test_smartpacks.py` 恢复系统类镜像断言并追加「无 `free((void *)img)`」「LaunchGuard 恒 Normal/不跳过/自动清理旧状态」「LaunchFlowSkipper 不再自动冷却」断言，离线 **30,693 项断言通过、0 失败**。**未做 macOS ObjC 真编译与真机验证，未执行 git commit/push**。
+
 ### v2.3.1 补丁 3：黑屏安全闸 + 规则模式收尾提速（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
 
 用户第 3 轮实测反馈：① 开启备用跳过 + 一些规则，触发某类开屏广告时**黑屏**（仅此类开屏，其它正常进首页；黑屏时导出 AI 分析包提示「无法采集当前屏幕」，即 `nodeCount == 0` 没有任何可用窗口）；② 关闭备用跳过、只启用规则时，进首页比开备用跳过慢约 2s（FLEX 面板出现约 4s vs 约 2s）；③ 只开备用跳过时部分广告闪现后被快速点掉属正常预期。
@@ -782,7 +806,7 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 - **规则模式收尾提速（规则隐藏开屏视图后外层壳仍等计时）**：
   - `FLEXingLATFindObstructionWindow`：除可见满屏开屏视图外，新增识别「被规则隐藏（`ViewHiddenByRule`）的满屏开屏视图 + 下面已有首页窗口」的外层开屏壳遮挡；旧版只看可见视图，规则把广告本体 hidden 后会判成「无遮挡」，规则收尾监视器空转，只能干等 App 原生计时（约 4s）。
   - 规则收尾监视器：定时器 0.4s → **0.2s** 节拍、`FinishSplash` 间隔 0.55s → **0.28s**、遮挡连续 **3 拍（约 0.6s，旧版 4 拍 1.6s）** 即升级 `ForceTeardown`；首页未就绪时 0.9s 后重试（旧版 2.5s）。`ruleexit.done` 收敛等待 1.2s → 0.8s。
-- **顺手修复**：`FLEXingLATTrySingletonGettersOnClass` / `FLEXingLATSplashManagerCandidateClasses` 中 `class_getImageName` 返回的 malloc 内存未 `free`（泄漏）。
+- **误加 free（已在补丁 4 撤销）**：补丁 3 曾给 `class_getImageName` 返回值加 `free`，实测该指针归运行时所有、释放会闪退；补丁 4 已恢复为不释放。
 - **测试**：`tools/test_smartpacks.py` 更新系统类镜像断言并追加 3 组源码接线断言（黑屏安全闸、规则隐藏遮挡识别、监视器提速），离线 **30,692 项断言通过、0 失败**。**未做 macOS ObjC 真编译与真机验证，未执行 git commit/push**。
 
 ### v2.3.1 补丁 2：备用跳过 S1 收紧 + 规则库自检 trace（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
@@ -939,8 +963,8 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ### 15.7 发布前检查
 
 - [ ] `python3 tools/build_smartpacks.py` 退出码 0，产物字节数与 §8.2 一致或已更新文档。
-- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,692 项断言）。
+- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,699 项断言）。
 - [ ] 改动返回类型门禁时同步五处：`FLEXingTypeEncoding.m` 两个 `unsupportedReasonForTypeEncoding` 入口、`FLEXingRuleModel.m validationError`、`FLEXingAdIntelligenceEngine.m` 的 `FLEXingInferReturnIsBlock`（签名门禁 + 评估入口）、`FLEXingUnitEngine.m` 的 `method_copyReturnType` 兜底 / `_makeIMPForRule:` / `_makeFilterAdItemsIMPForRule:`、`tools/inference_mirror.py` 的 `is_block_return`；**返回 block（`@?`）的方法永远不可拦截**（返回 nil/空数组会让调用方调 block 崩溃）。
 - [ ] 改 LAT S1/S2/S2T 或 Scout 钩子后，确认调用前有 `@try` 或重入保护、面包屑 trace（`launchterm.s1.call` / `s2t.call` / `s2.call` / `ruleexit.call`）仍在，且 `TrySingletonGettersOnClass` / `LATSplashManagerCandidateClasses` 仍跳过 `/System/Library/` 镜像类。
 - [ ] `git status` 确认只提交源码、文档、重生成的 `.fxpack` 与 `build-manifest.json`，不含临时文件。
-- [ ] 若改动越狱 C 层、规则 ABI 或 `launchFlow` 钩子 IMP/block 调用代码，在 macOS Theos / GitHub Actions 上完成真机编译与冒烟（重点覆盖冷启动跳过、顺序多套广告、显式关闭开关与安全模式路径）。
+- [ ] 若改动越狱 C 层、规则 ABI 或 `launchFlow` 钩子 IMP/block 调用代码，在 macOS Theos / GitHub Actions 上完成真机编译与冒烟（重点覆盖冷启动跳过、顺序多套广告与显式关闭开关路径）。

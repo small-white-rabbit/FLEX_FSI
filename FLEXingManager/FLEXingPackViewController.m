@@ -1074,7 +1074,7 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
         NSString *pid = [[FLEXingPackManager sharedManager] installPackData:data enableImmediately:YES error:&iErr];
         if (pid) {
             if (onInstalled) onInstalled(pid);
-            FLEXingShowNotice(@"已安装并启用", [NSString stringWithFormat:@"「%@」已启用。\n请确保目标 App 已授权注入并关闭安全模式；已打开的目标 App 重启后规则与 Hook 最完整。", pack[@"title"]]);
+            FLEXingShowNotice(@"已安装并启用", [NSString stringWithFormat:@"「%@」已启用。\n请确保目标 App 已授权注入；已打开的目标 App 重启后规则与 Hook 最完整。", pack[@"title"]]);
         } else {
             FLEXingShowNotice(@"安装失败", iErr.localizedDescription ?: @"写入扩展包失败。");
         }

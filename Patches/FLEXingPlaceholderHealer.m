@@ -4644,7 +4644,7 @@ static UIView *FLEXingHealerOutermostUnderTable(UIView *view, UITableView **outT
     [gStateLock unlock];
 
     // ─── 1.7.30：恢复路径的所有 UIKit 动作必须回主线程，且走同一套护栏 ───────
-    // stop 会被谁调用？规则热重载（后台串行队列，删光规则 / 关开关 / 进安全模式）、
+    // stop 会被谁调用？规则热重载（后台串行队列，删光规则 / 关开关）、
     // 安装器零规则分支、用户改设置 —— 大部分不是主线程。原来的实现直接在这里
     // 对每个容器 beginUpdates/endUpdates：那是在后台线程改 UIKit 的批量更新事务，
     // 且容器可能已经离开窗口、宿主可能正在分页插入、滚动中也可能此刻被问到高度。

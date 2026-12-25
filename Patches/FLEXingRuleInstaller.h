@@ -40,7 +40,7 @@ extern void FLEXingSetPatchRulesActive(BOOL active) __attribute__((weak));
 /// 热重载：收到 Darwin 通知时调用，增量安装/卸载变更的规则
 - (void)reloadRules;
 
-/// 完全卸载当前 bundle 的所有规则（安全模式兜底）
+/// 完全卸载当前 bundle 的所有规则（撤销授权 / 全部卸载兜底）
 - (void)uninstallAll;
 
 @end

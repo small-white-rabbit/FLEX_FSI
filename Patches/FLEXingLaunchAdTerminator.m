@@ -1104,11 +1104,8 @@ static void FLEXingLATTrySingletonGettersOnClass(Class cls, NSMutableArray *outM
     // 系统框架类绝不主动调用其单例 getter（可能触发 +initialize / 单例创建等宿主副作用）。
     {
         const char *img = class_getImageName(cls);
-        if (img) {
-            BOOL sysImg = strstr(img, "/System/Library/") != NULL;
-            free((void *)img);   // class_getImageName 返回 malloc 内存，不释放会泄漏
-            if (sysImg) return;
-        }
+        // class_getImageName 返回的是运行时/镜像自有的字符串，不能 free（释放会直接崩）。
+        if (img && strstr(img, "/System/Library/")) return;
     }
 
     Class meta = object_getClass(cls);
@@ -1175,11 +1172,7 @@ static NSArray<Class> *FLEXingLATSplashManagerCandidateClasses(void) {
                 const char *cn = class_getName(cls);
                 if (!cn || FLEXingLATIsSystemClassName(cn)) continue;
                 const char *img = class_getImageName(cls);
-                if (img) {
-                    BOOL sysImg = strstr(img, "/System/Library/") != NULL;
-                    free((void *)img);
-                    if (sysImg) continue;
-                }
+                if (img && strstr(img, "/System/Library/")) continue;
                 NSString *low = [[NSString alloc] initWithUTF8String:cn].lowercaseString;
                 if (!low) continue;
                 BOOL hasM = [low containsString:@"manager"] || [low containsString:@"manger"];

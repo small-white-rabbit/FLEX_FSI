@@ -345,7 +345,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     FLEXingStartLaunchSkipWatcher(bundleID);
     // 启动流程级跳过（LaunchFlowSkipper）：与 watcher 一样位于 admission 门禁之前，
     // 使「只开启动广告处理、未授权去广告规则」的 App 也能生效；模块内部自行判断
-    // AdSkipFallbackEnabled 显式关闭、launchFlow 画像/开关默认与 LaunchGuard 安全模式。
+    // AdSkipFallbackEnabled 显式关闭与 launchFlow 画像/开关默认。
     // 注意它故意不放进 _teardownAllModulesOnMain 清单，避免未准入分支随后把它拆掉。
     FLEXingLaunchFlowSkipperInstallForBundle(bundleID);
 
@@ -381,45 +381,19 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     }
 
     // ─── 1.7.30：门禁顺序 = 先「能不能跑」，再「要不要跑」，最后才启动模块 ────
-    // 之前这三处启动（兜底隐藏 / 数据层过滤 / 海报拦截）排在启动守卫检查之前：
-    // 安全模式的语义是「连续未到稳定点，暂停这个 App 的全部规则」，但代码在判定
-    // 安全模式**之前**就已经把会改宿主视图与数据的模块武装完毕，然后 return。
-    // 表现就是「进了安全模式，广告照旧被藏、列表照旧被删条目」—— 与准入绕过
-    // 是同一类问题：门禁只做在某一条路径上，换一条路径就漏。
-    // 现在安全模式先判、先退，模块一个都不启动。
-
-    // ── 启动守卫检查 ───────────────────────────────────────────────────────────
-    FLEXingLaunchGuard *guard = [FLEXingLaunchGuard sharedGuard];
-    FLEXingLaunchGuardState guardState = [guard checkStateForBundle:bundleID];
-
-    if (guardState == FLEXingLaunchGuardStateSafeMode) {
-        NSLog(@"[FlexPatch] 安全模式：已暂停 %@ 的全部规则（可在 FlexPatch 设置中恢复）", bundleID);
-        // 1.9.16：安全模式下规则全停，热重载也不会真正加载规则，诊断页明确标「已暂停」。
-        FLEXingTraceLaunch(@"launch.summary",
-            [NSString stringWithFormat:@"已暂停：安全模式（连续崩溃，已自动暂停 %@ 的全部规则）", bundleID]);
-        FLEXingTraceLaunchResult(@"safemode", 0, 0, 0, 0, 0);
-        // 幂等停机：安全模式必须在「什么都不改宿主」的状态下运行。
-        [[FLEXingPlaceholderHealer sharedHealer] stop];
-        [[FLEXingFeedAdHider sharedHider] stop];
-        [[FLEXingFeedAdDataFilter sharedFilter] stop];
-        [[FLEXingPullPosterGuard sharedGuard] stop];
-        [FLEXingHitReporter stop];
-        FLEXingLaunchAdTerminatorTeardown();
-        FLEXingLaunchFlowSkipperTeardown();
-        [[FLEXingPageAdSlotTakeover sharedTakeover] stop];
-        [self _registerDarwinListener];   // 用户退出安全模式后仍能热重载
-        return;
-    }
+    // 安全模式已取消（2026-12-25）：这里仅调用一次启动守卫以清理旧版本留下的 safeMode
+    // 状态并记录本次启动尚未到稳定点（仅 scope=launchOnly 规则清理使用），不再暂停任何规则。
+    [[FLEXingLaunchGuard sharedGuard] beginLaunchForBundle:bundleID];
 
     // 1.7.31：网页广告透明钩子不再在 +load 里装（+load 早于一切门禁）。这里是准入门禁
-    // 之后、安全模式判定之后的第一站：授权进程在 App 创建任何 WKWebView 之前把它们装好，
+    // 之后的第一站：授权进程在 App 创建任何 WKWebView 之前把它们装好，
     // 零规则进程也不会漏（运行中新增网页规则时旧 WebView 靠它接管）。内部幂等、再判一次准入。
     [FLEXingNetworkAdBlocker armHooksIfAllowed];
     // 独立网络规则引擎（DNS + URL Loading + WKContentRuleList）：与旧域名拦截互不相关，
-    // 在这里（准入 + 安全模式之后）启动；内部幂等并自行监听网络规则 Darwin 通知。
+    // 在这里（准入之后）启动；内部幂等并自行监听网络规则 Darwin 通知。
     [FLEXingNetworkFilterRuntime startForBundle:bundleID];
     // 扩展包越狱 C 层路径过滤（stat/lstat/access/fopen/opendir + DYLD 环境变量）：
-    // 同样在「准入 + 非安全模式」之后启动；无启用中的越狱画像时内部保持空表直接放行。
+    // 同样在准入之后启动；无启用中的越狱画像时内部保持空表直接放行。
     [FLEXingPackRuntime startForBundle:bundleID];
 
     // 服务端广告配置键改写：红果这类「剧集中间插入广告 / 直播间 / 商品卡」由服务端
@@ -428,8 +402,8 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     FLEXingAdConfigRewriterStart();
 
     // 2026-12-09（方案 §3 S0 + §6 强力档）：开屏「让它结束」的预防层。跟随「开屏处理」
-    // 开关（= AdSkipFallbackEnabled，外部情报库有记录的 App 默认开），只在准入 + 非安全模式
-    // 之后装；按名字精确探测在场的开屏类，类型编码校验后装钩，崩溃自动降档。
+    // 开关（= AdSkipFallbackEnabled，外部情报库有记录的 App 默认开），只在准入之后
+    // 装；按名字精确探测在场的开屏类，类型编码校验后装钩，崩溃自动降档。
     if (FLEXingIsAdSkipFallbackEnabledForBundle(bundleID)) {
         FLEXingLaunchAdTerminatorInstallForBundle(bundleID);
     }
@@ -481,7 +455,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
         // 标记稳定（无规则不会崩溃）
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            [guard markStableForBundle:bundleID];
+            [[FLEXingLaunchGuard sharedGuard] markStableForBundle:bundleID];
         });
         return;
     }
@@ -614,7 +588,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     FLEXingTraceLaunch(@"install.done", @"constructor install finished");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [guard markStableForBundle:bundleID];
+        [[FLEXingLaunchGuard sharedGuard] markStableForBundle:bundleID];
         [self _disableLaunchOnlyRulesForBundle:bundleID fromRules:snapshot.rules];
         NSLog(@"[FlexPatch] 稳定点已标记：%@", bundleID);
         FLEXingTraceLaunch(@"install.stable", bundleID);
@@ -670,7 +644,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
 - (void)_performReloadRules {
     NSString *bundleID = self.currentBundleID;
     if (!bundleID) return;
-    // 开关 / 包生效状态 / 安全模式变化统一先调和流程跳过器（不满足条件时它会自行卸载）。
+    // 开关 / 包生效状态变化统一先调和流程跳过器（不满足条件时它会自行卸载）。
     // 冷启动窗口外 Install 会判定 late 并保持关闭，不会运行中追加新钩子。
     FLEXingLaunchFlowSkipperInstallForBundle(bundleID);
 
@@ -682,17 +656,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
         return;
     }
 
-    // ─── 1.7.30：安全模式也要拦在热重载前面 ────────────────────────────────
-    // 之前只有冷启动 installForCurrentBundle 判安全模式；运行中任何一次 Darwin
-    // 通知（保存规则、改设置）都会走这条热重载路径，把规则整套重新装回去
-    // —— 等于用户进安全模式后，随手改一条规则就又回到了「可能继续崩」的状态。
-    // 这与准入绕过同理：门禁只做在一条路径上。
-    if ([[FLEXingLaunchGuard sharedGuard] shouldSkipAllRulesForBundle:bundleID]) {
-        [self _teardownAllModules];
-        NSLog(@"[FlexPatch] %@ 处于安全模式，热重载已跳过并卸载全部规则", bundleID);
-        return;
-    }
-
+    // 2026-12-25：安全模式已取消，不再在热重载前做「安全模式」拦截；是否生效只看授权与规则。
     NSLog(@"[FlexPatch] 收到规则变更通知，热重载…");
 
     // ─── 后台串行队列：只做读盘与分拣 ───────────────────────────────────────
@@ -786,9 +750,8 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
         });
         return;
     }
-    // 等待期间用户可能已经撤销授权 / 进入安全模式：落地前再判一次，与冷启动同口径。
-    if (!FLEXingIsBundleAdmittedForPatches(bundleID) ||
-        [[FLEXingLaunchGuard sharedGuard] shouldSkipAllRulesForBundle:bundleID]) {
+    // 等待期间用户可能已经撤销授权：落地前再判一次，与冷启动同口径。
+    if (!FLEXingIsBundleAdmittedForPatches(bundleID)) {
         [self _teardownAllModulesOnMain];
         return;
     }
@@ -863,12 +826,10 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // 否则新加的“隐藏/透明/禁用交互”规则要等视图重新出现才生效。
     //
     // 1.7.30：先把「本进程规则生效中」的标志与真实情况对齐再扫。这个标志原来是
-    // 在注入入口无条件置 YES 的，现在按「授权 + 非安全模式 + 确有规则」计算；
+    // 在注入入口无条件置 YES 的，现在按「授权 + 确有规则」计算；
     // 不在这里跟着改，运行中新增规则后 UIView 热路径仍关着 → L2/L3 规则要等重启
     // 才生效（升级后最常见的“加了规则没反应”）。weak 声明：管理 App 不编译 Tweak.xm。
-    BOOL rulesActive = FLEXingIsBundleAdmittedForPatches(bundleID) &&
-                       totalRuleCount > 0 &&
-                       ![[FLEXingLaunchGuard sharedGuard] shouldSkipAllRulesForBundle:bundleID];
+    BOOL rulesActive = FLEXingIsBundleAdmittedForPatches(bundleID) && totalRuleCount > 0;
     if (FLEXingSetPatchRulesActive) FLEXingSetPatchRulesActive(rulesActive);
 
     if (viewRulesChanged) {
@@ -905,8 +866,8 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
 // ─── 全部卸载 ─────────────────────────────────────────────────────────────────
 
 /// 把「会改宿主」的全部运行态模块停掉，并卸掉已装的规则。
-/// 三条路径共用同一份清单：撤销授权 / 进入安全模式 / 用户手动全部卸载。
-/// 之前每处各写一半 —— 撤销授权时忘了停海报拦截，进安全模式时根本没停过任何
+/// 两条路径共用同一份清单：撤销授权 / 用户手动全部卸载。
+/// 之前每处各写一半 —— 撤销授权时忘了停海报拦截等模块，留下残余钩子。
 /// 模块，零规则时忘了停兜底隐藏。清单只留一份，新增模块时只有一个地方要改。
 ///
 /// 1.7.31：可以在任意线程调用，但**清单只在主线程执行**。以前热重载直接在后台
@@ -926,7 +887,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     [[FLEXingViewEngine sharedEngine] unregisterAllDeferredRules];
     [[FLEXingViewEngine sharedEngine] uninstallAllPersistentRules];
     [FLEXingNetworkAdBlocker setEnabled:NO hostKeywords:nil];
-    // 独立网络规则引擎同步停机（撤销授权 / 安全模式 / 全部卸载共用此清单）。
+    // 独立网络规则引擎同步停机（撤销授权 / 全部卸载共用此清单）。
     [FLEXingNetworkFilterRuntime stop];
     [FLEXingPackRuntime stop];
     [[FLEXingPlaceholderHealer sharedHealer] stop];

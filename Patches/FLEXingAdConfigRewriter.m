@@ -4,7 +4,6 @@
 //
 
 #import "FLEXingAdConfigRewriter.h"
-#import "FLEXingLaunchGuard.h"
 #import "FLEXingDataFlowAnalyzer.h"
 #import "Shared/FLEXingAppConfig.h"
 #import "Shared/FLEXingExternalAdLexicon.h"
@@ -600,11 +599,8 @@ static id FLEXingHookJSONObjectWithData(Class self, SEL cmd, NSData *data,
     id original = gFLEXingOrigJSONObjectWithData
         ? gFLEXingOrigJSONObjectWithData(self, cmd, data, options, error) : nil;
     if (!original) return original;
-    // 运行中撤销授权 / 进入安全模式时，已安装的钩子必须立即失效，不能继续改宿主数据。
+    // 运行中撤销授权时，已安装的钩子必须立即失效，不能继续改宿主数据。
     if (!FLEXingIsBundleAdmittedForPatches(gFLEXingAdRewriteBundleID)) return original;
-    if ([[FLEXingLaunchGuard sharedGuard] shouldSkipAllRulesForBundle:gFLEXingAdRewriteBundleID]) {
-        return original;
-    }
 
     // 配置出口观察（只读）：记录像模块 / 入口配置的数组与带广告语义的开关字段，
     // 产出待确认的候选路径给 dataFlow 与 AI 分析包。与改写开关无关，失败也不影响解析。

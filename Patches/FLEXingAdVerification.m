@@ -45,20 +45,12 @@
     FLEXingAdVerificationReport *report = [FLEXingAdVerificationReport new];
     NSMutableArray<FLEXingAdVerificationItem *> *items = [NSMutableArray array];
 
-    // 1. 宿主稳定性：复用现有 FLEXingLaunchGuard，不新增独立的崩溃检测逻辑。
-    //    这是唯一可能产生 Crashed 判定的项——其它项取不到证据时只会判 Partial/NotRun，
-    //    不会伪造一个 Crashed 结论。
+    // 1. 宿主稳定性：安全模式已取消，这里只展示本次启动是否越过稳定点（launchOnly 规则清理口径）。
     FLEXingAdVerificationItem *stability = [FLEXingAdVerificationItem new];
     stability.title = @"宿主稳定";
     BOOL stable = [[FLEXingLaunchGuard sharedGuard] isStableForBundle:bundleID];
-    if ([[FLEXingLaunchGuard sharedGuard] shouldSkipAllRulesForBundle:bundleID]) {
-        stability.result = FLEXingAdVerificationResultCrashed;
-        stability.detailText = @"FLEXingLaunchGuard 已进入安全模式（连续启动未达稳定点）";
-    } else {
-        stability.result = stable ? FLEXingAdVerificationResultPass : FLEXingAdVerificationResultNotRun;
-        stability.detailText = stable ? @"已越过稳定点，未触发安全模式"
-                                       : @"尚未越过稳定点，暂不能判定";
-    }
+    stability.result = stable ? FLEXingAdVerificationResultPass : FLEXingAdVerificationResultNotRun;
+    stability.detailText = stable ? @"已越过稳定点" : @"尚未越过稳定点，暂不能判定";
     [items addObject:stability];
 
     // 2. 规则命中：复用 L1/L2/L3 现有的命中计数，不新增统计口径。

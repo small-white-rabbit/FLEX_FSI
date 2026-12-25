@@ -37,7 +37,7 @@
       "bundledInApp": true,
       "category": "mixed",
       "file": "flexing-smart-pack-cn.fxpack",
-      "gzipBytes": 38316,
+      "gzipBytes": 38307,
       "hintBundles": 67,
       "hintMethods": 1464,
       "id": "flexing-smart-pack-cn",
@@ -47,7 +47,7 @@
       "methodPatterns": 19,
       "methodRules": 26,
       "networkRules": 0,
-      "rawBytes": 221833,
+      "rawBytes": 221820,
       "sdkGroups": 7,
       "selectorPriors": 613,
       "version": "2.3.1"

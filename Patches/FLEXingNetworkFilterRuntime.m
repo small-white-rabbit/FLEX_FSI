@@ -385,7 +385,7 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
     [FLEXingRuntimeLock() unlock];
 
     if (!started || matcher == nil) {
-        return @"拦截引擎：未启动（当前 App 未在「应用加载」授权规则 / 被安全模式暂停，或规则尚未加载）";
+        return @"拦截引擎：未启动（当前 App 未在「应用加载」授权规则，或规则尚未加载）";
     }
     NSString *authorized = FLEXingIsBundleAdmittedForPatches(bundleID) ? @"已授权" : @"未授权";
     BOOL webViewReady = [FLEXingNetworkAdBlocker isNetworkRuleListReady];

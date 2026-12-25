@@ -201,7 +201,7 @@ static NSArray<NSString *> *FLEXingAdDiagnosticsClassChain(Class cls, NSInteger 
         @"看规则有效性：modules.ruleAudit.blank > 0 说明有规则只藏了视图、行还占高；ineffective > 0 说明命中后仍看得见。",
         @"整页广告位（广告独占翻页器一页，如 UC 小说插页）：隐藏 / 归零必然整页空白。看 modules.pageAdSlot —— pageSkips > 0 说明 UIPageViewController 已跳过广告页；collectionTakeovers > 0 说明分页列表的数据数组已证实身份并过滤；log 里 pageslot.cv.unproven 说明数组身份没证实（不猜），可改用 FilterAdItems 模板规则。不要再堆隐藏/归零规则。",
         @"开屏：modules.launchTerminator —— s0Installed 是预防层装上的钩子数，failCallbacks 是替 SDK 回调「无广告」的次数，timerFires / endCalls 是让倒计时走完 / 调结束方法的次数；downgrade 非空说明上次启动崩过、已自动降档。",
-        @"启动流程直达：modules.launchFlowSkipper —— enabled/hookCount 是本次武装状态；stageSkips 是阶段跳过次数（上限 maxStageSkips）；gateBlocks 是准入判断返回 NO 次数；blockCallbacks / delegateCallbacks 是替广告阶段调用的完成回调；homeCalls 是宿主未自行进首页时调用的 homeTransition 次数；alreadyHomeChecks 表示推进前发现宿主已到首页。cooldown=YES 表示上次装钩未稳定、本次自动冷却一次。",
+        @"启动流程直达：modules.launchFlowSkipper —— enabled/hookCount 是本次武装状态；stageSkips 是阶段跳过次数（上限 maxStageSkips）；gateBlocks 是准入判断返回 NO 次数；blockCallbacks / delegateCallbacks 是替广告阶段调用的完成回调；homeCalls 是宿主未自行进首页时调用的 homeTransition 次数；alreadyHomeChecks 表示推进前发现宿主已到首页。",
         @"FilterAdItems 学习：modules.filterKeyLearning 按条目类列出 active（参与剔除）/ shadow（影子期）/ poisoned（命中过宽已停用）的键。",
     ];
     return report;

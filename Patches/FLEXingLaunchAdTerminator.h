@@ -17,7 +17,7 @@
 //  自动降级：本模块装钩后 8 秒内若进程异常退出，下次冷启动先停用强力档，再停用 S0，
 //  trace 记录 launchterm.downgrade。
 //
-//  门禁：S0 / 强力档只在 FLEXingIsBundleAdmittedForPatches + 非安全模式 + 开屏处理开关
+//  门禁：S0 / 强力档只在 FLEXingIsBundleAdmittedForPatches + 开屏处理开关
 //  之后由 FLEXingRuleInstaller 调用；S2 只在冷启动 10 秒 watcher 窗口内武装。
 //  全部 runtime 操作在主线程、只对按名字精确拿到的具体类进行（MEMORY §8）。
 //
@@ -34,7 +34,7 @@ extern "C" {
 /// S0 + 强力档安装（幂等）。由 FLEXingRuleInstaller 在准入门禁之后调用。
 void FLEXingLaunchAdTerminatorInstallForBundle(NSString *bundleID);
 
-/// 还原 S0 / 强力档 / 定时器钩子（_teardownAllModules 与安全模式路径调用）。
+/// 还原 S0 / 强力档 / 定时器钩子（_teardownAllModules 与规则卸载路径调用）。
 void FLEXingLaunchAdTerminatorTeardown(void);
 
 /// S2：冷启动窗口内记录 NSTimer 创建（与 FLEXingScoutArm/DisarmLaunchSkipHooks 同步）。
@@ -74,7 +74,7 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsSetterName(NSString * _Nullable selector
 /// 内部自启主线程有界监视器（不依赖「启动广告处理 / AdSkipFallbackEnabled」开关）：
 /// 以 HasVisibleLaunchObstruction 为准循环调 FinishSplash；多轮原生收尾仍推不掉时，
 /// 直接隐藏外层开屏遮挡窗口并补发原生 destroy/onAdClose/handleLaunchSplashDidFinish 收尾信号。
-/// 安全模式 / Teardown / 规则卸载时由 Teardown 一并停止。线程安全（内部切主线程）。
+/// Teardown / 规则卸载时由 Teardown 一并停止。线程安全（内部切主线程）。
 void FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(NSString * _Nullable className);
 
 /// ads 自己的隐藏类规则在视图上打的标记：S3 复核时「被规则藏掉」不算广告结束。

@@ -68,7 +68,7 @@ void FLEXingTraceLaunch(NSString *event, NSString *detail);
 NSString *FLEXingCurrentLaunchID(void);
 /// 结构化启动结论（`launch.result` 行）：在旧 `launch.summary` 之外追加一行机器可读结果，
 /// 旧 `launch.summary` 原样保留以兼容旧日志/旧解析。
-/// status：ok / adskip / unauthorized / safemode / not_enabled / non_ui / manager。
+/// status：ok / adskip / unauthorized / not_enabled / non_ui / manager（旧版本日志另含 safemode，仅读侧兼容）。
 void FLEXingTraceLaunchResult(NSString *status, NSInteger rules, NSInteger l1Ok,
                               NSInteger l1Fail, NSInteger l2l3, NSInteger adskip);
 NSString *FLEXingLaunchTraceContents(void);

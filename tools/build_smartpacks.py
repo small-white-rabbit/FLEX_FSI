@@ -1519,7 +1519,7 @@ def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str
             "profiles": jb_a.get("profiles") or {},
             "notes": [
                 "广告识别推理由 intelligence 提供：开启后对所有已授权注入的 App 生效，只增强 ADS 与智能识别中心的候选推荐，不写入任何广告拦截规则。",
-                "intelligence.launchFlow 提供启动流程关键方法定位模式：在单 App 开启「启动广告处理」（AdSkipFallbackEnabled）或含精确 bundleProfiles 画像时生效，不写入常驻规则，安全模式/时间窗外自动停用。",
+                "intelligence.launchFlow 提供启动流程关键方法定位模式：在单 App 开启「启动广告处理」（AdSkipFallbackEnabled）或含精确 bundleProfiles 画像时生效，不写入常驻规则，时间窗外自动停用。",
                 f"包内 {len(abc_rules)} 条越狱兼容规则与专属 C 路径画像仅作用于 {abc_bundle}，可在「按 App 生效状态」里单独关闭。",
                 "其它 App 需要通用越狱兼容时，在下方「越狱规则模板绑定」里手动绑定目标 App：绑定后会实例化 fileExistsAtPath: / canOpenURL: 条件规则并开启通用 C 路径隐藏。",
                 "C 层路径隐藏只匹配以 / 开头的路径并放行 flexing/libflex 等自身文件；通用包不自动 Hook sysctl 或 dyld 镜像枚举。",

@@ -5,7 +5,7 @@
 //  扩展包（intelligence.launchFlow）充当「关键方法定位情报」：
 //    adGate / stageEntry / homeTransition / completion + 精确 bundleProfiles。
 //  本模块在冷启动窗口内验证并安装方法钩子、执行阶段跳过与状态推进，不写入常驻 L1 规则。
-//  用户显式关闭 AdSkipFallbackEnabled 时完全不武装；安全模式与窗口外立即让位给原实现。
+//  用户显式关闭 AdSkipFallbackEnabled 时完全不武装；窗口外立即让位给原实现。
 //
 
 #import <Foundation/Foundation.h>
@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 /// 纯只读判定：显式 AdSkipFallbackEnabled=NO 优先关闭；有当前 bundle 精确 launchFlow 画像默认开启，
-/// 否则跟随 AdSkipFallbackEnabled；安全模式下恒为 NO。可在 %ctor 早期调用，不安装任何钩子。
+/// 否则跟随 AdSkipFallbackEnabled。可在 %ctor 早期调用，不安装任何钩子。
 BOOL FLEXingLaunchFlowSkipperShouldEnableForBundle(NSString * _Nullable bundleID);
 
 /// 安装或按最新包/开关配置调和（幂等；同一配置重复调用不重复装钩；不满足条件时自动卸载）。

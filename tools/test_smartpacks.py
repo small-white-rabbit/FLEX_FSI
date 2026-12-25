@@ -149,6 +149,18 @@ def assert_no_undeclared_runtime_functions(path: Path) -> None:
     check(bad is None, f"{path.name}: 调用了 objc/runtime 中不存在的函数 method_getDeclaringClass")
 
 
+def assert_no_free_of_runtime_owned_strings(path: Path) -> None:
+    """捕获对 `class_getImageName` 返回值调用 `free`。
+
+    `class_getImageName` 返回的是运行时/镜像自有的 C 字符串，并非 malloc 分配；free 会直接崩。
+    只读判断即可，绝不释放。
+    """
+    txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
+    for name in set(re.findall(r"\b\w+\s*\*\s*(\w+)\s*=\s*class_getImageName\s*\(", txt)):
+        bad = re.search(r"\bfree\s*\(\s*(?:\(\s*void\s*\*\s*\)\s*)?" + re.escape(name) + r"\s*\)", txt)
+        check(bad is None, f"{path.name}: 不得 free class_getImageName 返回的镜像字符串 {name}")
+
+
 def assert_balanced(path: Path) -> None:
     txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
     pairs = {"}": "{", ")": "(", "]": "["}
@@ -432,9 +444,9 @@ def lf_match_score(patterns: list[dict], role: str, sel_name: str, ret: str, use
 
 
 def lf_should_enable(flow: dict, override_val, safe_mode: bool, ad_skip_enabled: bool) -> bool:
+    # 2026-12-25：安全模式已取消，safe_mode 参数保留仅为兼容调用签名，不再关闭任何流程跳过
+    _ = safe_mode
     if override_val is False:
-        return False
-    if safe_mode:
         return False
     if not flow.get("hasLaunchFlow"):
         return False
@@ -1330,7 +1342,7 @@ def main() -> int:
     f_gen = {"hasLaunchFlow": True, "hasBundleProfile": False}
     check(lf_should_enable(f_prof, None, False, False), "精确 stages/gates profile 应在未开启 AdSkipFallbackEnabled 时默认开启")
     check(not lf_should_enable(f_prof, False, False, True), "用户显式 override=NO 优先级最高，必须关闭精确 profile")
-    check(not lf_should_enable(f_prof, None, True, True), "安全模式必须关闭精确 profile")
+    check(lf_should_enable(f_prof, None, True, True), "安全模式已取消：不应再关闭精确 profile")
     check(lf_should_enable(f_gen, None, False, True) and not lf_should_enable(f_gen, None, False, False),
           "仅通用 launchFlow 模式应跟随 AdSkipFallbackEnabled")
     check(not lf_should_enable(f_gen, False, False, True) and not lf_should_enable({}, None, False, True),
@@ -1682,8 +1694,8 @@ def main() -> int:
           'FLEXingLATNote(@"launchterm.s2t.call"' in lat_m_src and
           'FLEXingLATNote(@"launchterm.s2.call"' in lat_m_src and
           'FLEXingLATNote(@"launchterm.ruleexit.call"' in lat_m_src and
-          'BOOL sysImg = strstr(img, "/System/Library/") != NULL;' in lat_m_src and
-          'free((void *)img);' in lat_m_src,
+          'if (img && strstr(img, "/System/Library/")) return;' in lat_m_src and
+          'free((void *)img)' not in lat_m_src,
           "LAT 备用跳过收尾路径未加防重入/2 参回调收紧/调用前面包屑/系统类单例跳过")
     # 阶段六补丁：S1 不得把开屏视图当 SDK 内部对象塞进回调（七猫 splash_taskDidClose:isSkip: 崩溃）
     check("if (hasObjArg && !isDelegate && !isAppDelegate) continue;" in lat_m_src and
@@ -1716,6 +1728,40 @@ def main() -> int:
           "if (nowUptime - gLATRuleExitLastRunAt >= 0.28) {" in lat_m_src and
           "if (gLATRuleExitBlockedTicks >= 3 && (nowUptime - gLATRuleExitLastEscalateAt) >= 0.9) {" in lat_m_src,
           "规则收尾监视器未提速（0.2s 节拍 / 0.28s FinishSplash / 3 拍升级）")
+    # 阶段六补丁 4：取消安全模式 + 撤销 class_getImageName free（该指针归运行时所有，free 会闪退）
+    # 补丁 5 同步清理：LaunchGuard 仅剩旧状态清理 + 稳定点记录，其余安全模式方法/枚举全部删除；
+    # LaunchFlowSkipper 的冷却状态文件 / 变量 / 诊断字段整体删除；各模块不再引用安全模式。
+    guard_m = (ROOT / "Patches/FLEXingLaunchGuard.m").read_text(encoding="utf-8")
+    guard_h = (ROOT / "Patches/FLEXingLaunchGuard.h").read_text(encoding="utf-8")
+    check("- (void)beginLaunchForBundle:(NSString *)bundleID {" in guard_m and
+          "d[@\"safeMode\"] = @NO;" in guard_m and
+          "d[@\"pending\"] = @YES;" in guard_m and
+          "- (BOOL)isStableForBundle:(NSString *)bundleID {\n"
+          "    NSDictionary *d = [self _loadForBundle:bundleID];\n"
+          "    return ![d[@\"pending\"] boolValue];\n}" in guard_m and
+          "shouldSkipAllRulesForBundle" not in guard_m and
+          "FLEXingLaunchGuardState" not in guard_m and
+          "FLEXingLaunchGuardState" not in guard_h and
+          "shouldSkipAllRulesForBundle" not in guard_h and
+          "exitSafeModeForBundle" not in guard_h and
+          "ruleUUIDToDisableForBundle" not in guard_h and
+          "recordMostRecentRuleUUID" not in guard_h,
+          "LaunchGuard 安全模式废弃代码未清理干净（仍保留跳过/计数/枚举等死接口）")
+    lfs_m = (ROOT / "Patches/FLEXingLaunchFlowSkipper.m").read_text(encoding="utf-8")
+    check("gLFSCooldown" not in lfs_m and
+          "gLFSDowngradeNote" not in lfs_m and
+          "cooldownLastLaunch" not in lfs_m and
+          "kLFSStateFileName" not in lfs_m and
+          "FLEXingLaunchGuard" not in lfs_m and
+          "FLEXingLFSApplyDowngradeCheckOnce" not in lfs_m and
+          "FLEXingLFSMarkPendingOnce" not in lfs_m,
+          "LaunchFlowSkipper 仍残留已废弃的自动冷却状态机 / 安全模式引用")
+    for rel in ("Tweak.xm", "Patches/FLEXingAdConfigRewriter.m", "Patches/FLEXingRuleInstaller.m",
+                "Patches/FLEXingAdVerification.m", "Patches/FLEXingLaunchFlowSkipper.m",
+                "Patches/FLEXingNetworkFilterRuntime.m"):
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        check("shouldSkipAllRulesForBundle" not in txt,
+              f"{rel} 仍引用已删除的安全模式跳过接口")
     check('FLEXingScoutHookedLabelSetText(id self, SEL cmd, id text) {\n    if (gOrigLabelSetText) ((void (*)(id, SEL, id))gOrigLabelSetText)(self, cmd, text);\n    if (!gFLEXingLaunchSkipArmed) return;\n    @try {' in scout_m_src and
           "FLEXingScoutDeferHookedView(UIView *view) {\n    if (!view || !FLEXingScoutHooksActive()) return;\n    // 钩子在 UILabel/UIButton/UIView 高频热路径上被调用" in scout_m_src and
           'FLEXingScoutHookedDidMoveToWindow(id self, SEL cmd) {\n    if (gOrigDidMoveToWindow) ((void (*)(id, SEL))gOrigDidMoveToWindow)(self, cmd);\n    if (!gFLEXingLaunchSkipArmed) return;\n    @try {' in scout_m_src,
@@ -1913,6 +1959,7 @@ def main() -> int:
         assert_no_primitive_generics(p)
         assert_no_immutable_sort(p)
         assert_no_undeclared_runtime_functions(p)
+        assert_no_free_of_runtime_owned_strings(p)
         for imp in re.findall(r'#import\s+"([^"]+)"', p.read_text(encoding="utf-8")):
             local_target = (p.parent / imp).resolve()
             root_target = (ROOT / imp).resolve()

@@ -1284,7 +1284,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 2) {
         [self showAlertWithTitle:@"启动广告处理"
-                         message:@"本 App 开关，没有全局总开关。\n\n开启后按优先级处理启动广告：\n1. 流程直达（LaunchFlowSkipper）：扩展包 launchFlow 模式 + App 方法线索定位准入判断（adGate）、阶段入口（stageEntry）、首页路由（homeTransition）与结束回调（completion）。命中后跳过开屏阶段，依次尝试 completion block、delegate 回调，仍未进首页再调 homeTransition；支持多套开屏顺序衔接（默认 12 秒窗口 / 8 次预算）。另对开屏 present 和覆盖首页 rootViewController 做窄门禁拦截。\n2. S0/S1/S2 预防与收场：拦截已知 SDK 开屏加载/展示、推进倒计时与结束方法。\n3. 备用点击与位置记忆：10 秒基准（最长 20 秒）识别跳过按钮并合成点击，默认自动学习坐标。\n\n带精确 launchFlow bundleProfiles 画像的 App 默认开启流程直达；显式关闭本开关（AdSkipFallbackEnabled=NO）会全部停用并清除已学习坐标。安全模式下全部停用，不写入常驻规则。"];
+                         message:@"本 App 开关，没有全局总开关。\n\n开启后按优先级处理启动广告：\n1. 流程直达（LaunchFlowSkipper）：扩展包 launchFlow 模式 + App 方法线索定位准入判断（adGate）、阶段入口（stageEntry）、首页路由（homeTransition）与结束回调（completion）。命中后跳过开屏阶段，依次尝试 completion block、delegate 回调，仍未进首页再调 homeTransition；支持多套开屏顺序衔接（默认 12 秒窗口 / 8 次预算）。另对开屏 present 和覆盖首页 rootViewController 做窄门禁拦截。\n2. S0/S1/S2 预防与收场：拦截已知 SDK 开屏加载/展示、推进倒计时与结束方法。\n3. 备用点击与位置记忆：10 秒基准（最长 20 秒）识别跳过按钮并合成点击，默认自动学习坐标。\n\n带精确 launchFlow bundleProfiles 画像的 App 默认开启流程直达；显式关闭本开关（AdSkipFallbackEnabled=NO）会全部停用并清除已学习坐标。不写入常驻规则。"];
         return;
     }
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 3) {

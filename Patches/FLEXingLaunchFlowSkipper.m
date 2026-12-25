@@ -14,7 +14,6 @@
 #import "FLEXingLaunchAdTerminator.h"
 #import "FLEXingHookRegistry.h"
 #import "FLEXingRuleModel.h"
-#import "FLEXingLaunchGuard.h"
 #import "Shared/FLEXingConfig.h"
 #import "Shared/FLEXingAppConfig.h"
 #import "Shared/FLEXingPackManager.h"
@@ -27,8 +26,6 @@
 #import <stdlib.h>
 #import <stdint.h>
 
-static NSString * const kLFSStateFileName = @"com.github.devnoname120.flexing.launchflow.plist";
-static const NSTimeInterval kLFSStableDelay = 8.0;
 static const NSUInteger kLFSMaxTotalHooks = 48;
 static const NSUInteger kLFSMaxClassesScanned = 450;
 static const NSInteger kLFSMaxGateCallsPerMethod = 200;
@@ -74,11 +71,7 @@ static NSInteger gLFSHomeCalls = 0;
 static NSInteger gLFSAlreadyHome = 0;
 static NSInteger gLFSCallbackSuppressed = 0;
 
-static BOOL gLFSStateChecked = NO;
-static BOOL gLFSCooldown = NO;
-static BOOL gLFSPendingMarked = NO;
 static BOOL gLFSDarwinRegistered = NO;
-static NSString *gLFSDowngradeNote = nil;
 static NSMutableArray<NSString *> *gLFSLog = nil;
 
 static NSDictionary *gLFSFlowSnapshot = nil;
@@ -1358,59 +1351,6 @@ static void FLEXingLFSScheduleRetries(NSUInteger gen, NSInteger attempt) {
     });
 }
 
-#pragma mark - 崩溃冷却状态（仅本次启动退避一次，下轮启动自动恢复）
-
-static NSString *FLEXingLFSStatePath(void) {
-    NSString *library = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject;
-    if (library.length == 0) return nil;
-    return [[library stringByAppendingPathComponent:@"Preferences"] stringByAppendingPathComponent:kLFSStateFileName];
-}
-
-static NSMutableDictionary *FLEXingLFSLoadState(void) {
-    NSString *path = FLEXingLFSStatePath();
-    NSDictionary *d = path ? [NSDictionary dictionaryWithContentsOfFile:path] : nil;
-    return [d isKindOfClass:NSDictionary.class] ? [d mutableCopy] : [NSMutableDictionary dictionary];
-}
-
-static void FLEXingLFSSaveState(NSDictionary *state) {
-    NSString *path = FLEXingLFSStatePath();
-    if (path.length > 0) [state writeToFile:path atomically:YES];
-}
-
-static void FLEXingLFSApplyDowngradeCheckOnce(void) {
-    if (gLFSStateChecked) return;
-    gLFSStateChecked = YES;
-    NSMutableDictionary *st = FLEXingLFSLoadState();
-    NSArray *pending = st[@"pending"];
-    if ([pending isKindOfClass:NSArray.class] && [pending containsObject:@"flow"] && ![st[@"stable"] boolValue]) {
-        gLFSCooldown = YES;
-        gLFSDowngradeNote = @"上次流程跳过装钩未到稳定点，本次启动已自动冷却一次（下次启动恢复）";
-        FLEXingLFSNote(@"launchflow.downgrade", gLFSDowngradeNote);
-    }
-    st[@"pending"] = @[];
-    st[@"stable"] = @NO;
-    st[@"cooldownLastLaunch"] = @(gLFSCooldown);
-    FLEXingLFSSaveState(st);
-}
-
-static void FLEXingLFSMarkPendingOnce(NSUInteger gen) {
-    if (gLFSPendingMarked) return;
-    gLFSPendingMarked = YES;
-    NSMutableDictionary *st = FLEXingLFSLoadState();
-    st[@"pending"] = @[@"flow"];
-    st[@"stable"] = @NO;
-    st[@"armedAt"] = @([NSDate date].timeIntervalSince1970);
-    FLEXingLFSSaveState(st);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kLFSStableDelay * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        NSMutableDictionary *s = FLEXingLFSLoadState();
-        s[@"pending"] = @[];
-        s[@"stable"] = @YES;
-        s[@"lastStableGen"] = @(gen);
-        FLEXingLFSSaveState(s);
-    });
-}
-
 #pragma mark - 公开接口
 
 static void FLEXingLFSPublishWindowOpen(BOOL open) {
@@ -1449,8 +1389,6 @@ BOOL FLEXingLaunchFlowSkipperShouldEnableForBundle(NSString *bundleID) {
         // 用户显式关闭优先于一切默认与精确画像
         NSNumber *ov = FLEXingGetAdSkipFallbackOverride(b);
         if (ov && !ov.boolValue) return NO;
-        // 安全模式期间绝不武装
-        if ([[FLEXingLaunchGuard sharedGuard] shouldSkipAllRulesForBundle:b]) return NO;
         NSDictionary *flow = FLEXingPackLaunchFlowForBundle(b);
         if (![flow[@"hasLaunchFlow"] boolValue]) return NO;
         if ([flow[@"hasBundleProfile"] boolValue]) return YES;
@@ -1522,9 +1460,8 @@ void FLEXingLaunchFlowSkipperInstallForBundle(NSString *bundleID) {
     // 确保 PackManager 先初始化并注册它自己的 Darwin 缓存清理监听，包变更时先清缓存再触发本模块调和。
     (void)[FLEXingPackManager sharedManager];
     FLEXingLFSEnsureDarwinObserver();
-    FLEXingLFSApplyDowngradeCheckOnce();
 
-    BOOL enable = !gLFSCooldown && FLEXingLaunchFlowSkipperShouldEnableForBundle(b);
+    BOOL enable = FLEXingLaunchFlowSkipperShouldEnableForBundle(b);
     NSDictionary *flow = FLEXingPackLaunchFlowForBundle(b);
     NSTimeInterval window = [flow[@"windowSeconds"] respondsToSelector:@selector(doubleValue)]
         ? [flow[@"windowSeconds"] doubleValue] : 12.0;
@@ -1579,7 +1516,6 @@ void FLEXingLaunchFlowSkipperInstallForBundle(NSString *bundleID) {
     [gLFSLock unlock];
 
     if (total > 0) {
-        FLEXingLFSMarkPendingOnce(gen);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(window * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (gen != gLFSGeneration) return;
@@ -1632,8 +1568,6 @@ NSDictionary<NSString *, id> *FLEXingLaunchFlowSkipperDiagnostics(void) {
             @"callbackSuppressed": @(suppressed),
             @"hintHooks": @(hintHooks),
             @"hintCompletionNames": @(hintComps),
-            @"cooldown": @(gLFSCooldown),
-            @"downgradeNote": gLFSDowngradeNote ?: @"",
             @"log": logCopy,
         };
     };

@@ -17,7 +17,6 @@
 #import "Patches/FLEXingRuleInstaller.h"
 #import "Patches/FLEXingRuleBridge.h"
 #import "Patches/FLEXingRuleStore.h"
-#import "Patches/FLEXingLaunchGuard.h"
 #import "Patches/FLEXingLaunchAdTerminator.h"
 #import "Patches/FLEXingLaunchFlowSkipper.h"
 #import "Patches/FLEXingLazyLoadController.h"
@@ -47,15 +46,13 @@ static NSHashTable *windowsWithGestures = nil;
 // 避免对未启用 FLEX 的进程产生任何额外开销。
 static BOOL flexpatchRulesActive = NO;
 
-/// 规则在本进程「真的会生效」吗？三条件缺一不可：允许装补丁、没进安全模式、
-/// 库里确实有启用中的规则。
+/// 规则在本进程「真的会生效」吗？两条件缺一不可：允许装补丁、库里确实有启用中的规则。
 /// 之前这条判断在各处被简化成「走到这里就 = YES」（bootstrap 里直接赋值 YES），
-/// 于是零规则 / 安全模式的进程也把 UIView didMoveToSuperview 的钩子点亮，
+/// 于是零规则的进程也把 UIView didMoveToSuperview 的钩子点亮，
 /// 每秒还在视图树上做全量补扫 —— 与「开关关着还在跑」是同一类越界。
 static BOOL FLEXingRulesShouldBeActiveForBundle(NSString *bundleID) {
     if (bundleID.length == 0) return NO;
     if (!FLEXingIsBundleAdmittedForPatches(bundleID)) return NO;
-    if ([[FLEXingLaunchGuard sharedGuard] shouldSkipAllRulesForBundle:bundleID]) return NO;
     return [[FLEXingRuleStore sharedStore] hasEnabledRulesForBundle:bundleID];
 }
 
@@ -231,7 +228,7 @@ static void FLEXingBootstrapNewModules(NSString *bundleID, id flexManager) {
     [[FLEXingLazyLoadController sharedController] startForBundle:bundleID];
 
     // 4. 允许 UIView 在进入父视图时匹配 L2/L3 规则（元素隐藏/透明/回收）
-    //    1.7.30：不再无条件点亮 —— 零规则 / 安全模式 / 未授权时钩子和补扫都是纯开销，
+    //    1.7.30：不再无条件点亮 —— 零规则 / 未授权时钩子和补扫都是纯开销，
     //    而且会让「本进程在跑规则」这个判断与真实情况不符（后续按它做的决策全歪）。
     flexpatchRulesActive = FLEXingRulesShouldBeActiveForBundle(bundleID);
     if (flexpatchRulesActive) {

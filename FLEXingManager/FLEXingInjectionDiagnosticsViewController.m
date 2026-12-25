@@ -348,6 +348,7 @@ static void FLEXingDiagClassifySession(NSMutableDictionary *session) {
                 status = @"ok";
             }
         } else if ([summary hasPrefix:@"已暂停"]) {
+            // 旧版本日志的「已暂停：安全模式」仅作历史兼容显示（安全模式已取消，新版本不再产生）
             status = @"safemode";
         } else if ([summary hasPrefix:@"已跳过"]) {
             if ([summary containsString:@"管理 App 自身"]) status = @"manager";

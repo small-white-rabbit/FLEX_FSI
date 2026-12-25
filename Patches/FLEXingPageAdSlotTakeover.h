@@ -13,7 +13,7 @@
 //      过滤广告元素，并复核 dataSource 的 numberOfItemsInSection 同步变化，否则立即撤销。
 //    · 接管后 3 秒内页面无可见内容（白屏）→ 自动撤销并记录，该类本进程不再接管。
 //
-//  门禁：与 FLEXingFeedAdDataFilter 同口径（准入 + 非安全模式），由 FLEXingRuleInstaller
+//  门禁：与 FLEXingFeedAdDataFilter 同口径（准入），由 FLEXingRuleInstaller
 //  启停；stop 还原全部 IMP（class_addMethod 装上的不能撤，记录表保留找回原实现）。
 //
 
