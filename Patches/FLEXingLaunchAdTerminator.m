@@ -1002,7 +1002,7 @@ static void FLEXingLATCollectLaunchSessionWindows(NSMutableArray<UIWindow *> *ou
             UIView *v = stack.lastObject;
             [stack removeLastObject];
             NSString *vcls = NSStringFromClass(v.class) ?: @"";
-            if (v != w && [v isKindOfClass:UIView.class] && !(v isKindOfClass:UIWindow.class) &&
+            if (v != w && [v isKindOfClass:UIView.class] && ![v isKindOfClass:UIWindow.class] &&
                 FLEXingLATViewClassIsLaunchShell(vcls)) {
                 if (![winLaunchViews containsObject:v]) [winLaunchViews addObject:v];
                 if (winLaunchViews.count >= 12) continue;

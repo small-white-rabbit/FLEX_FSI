@@ -97,6 +97,11 @@ def assert_no_bad_nested_message(path: Path) -> None:
     bad = re.search(r":\s*\[[^\[\]]*\]\s*[A-Za-z_]\w*\s*\]", txt)
     check(bad is None, f"{path.name}: 疑似嵌套消息缺少外层方括号（...: [a b] c]）")
 
+    # 捕获 `!(v isKindOfClass:UIWindow.class)` 这类在 C 括号表达式里漏写方括号的消息发送；
+    # clang 会报 `expected ']'`。Objective-C 消息必须写成 `[v isKindOfClass:...]`。
+    bad = re.search(r"\(\s*!?\s*[A-Za-z_]\w*\s+[A-Za-z_]\w*\s*:", txt)
+    check(bad is None, f"{path.name}: 疑似 ObjC 消息漏写方括号（应为 [recv sel:...]）")
+
 
 def assert_no_primitive_generics(path: Path) -> None:
     """捕获 `NSMutableDictionary<NSString *, NSUInteger> *` 这类轻量泛型参数写成本地基本类型。
