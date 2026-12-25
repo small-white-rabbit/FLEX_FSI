@@ -52,12 +52,17 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
     NSUInteger hintApps = stats ? [stats[@"hintBundles"] integerValue]
                                 : ([intel[@"bundleHints"] isKindOfClass:NSDictionary.class] ? [intel[@"bundleHints"] count] : 0);
     NSUInteger hintMethods = [stats[@"hintMethods"] integerValue];
-    if (m == 0 && n == 0 && (priors > 0 || patterns > 0 || hintApps > 0)) {
+    NSDictionary *lf = [intel[@"launchFlow"] isKindOfClass:NSDictionary.class] ? intel[@"launchFlow"] : @{};
+    NSUInteger lfPats = stats ? [stats[@"launchFlowPatterns"] integerValue] : [lf[@"patterns"] count];
+    NSUInteger lfProfiles = stats ? [stats[@"launchFlowProfiles"] integerValue] : [lf[@"bundleProfiles"] count];
+    if (m == 0 && n == 0 && (priors > 0 || patterns > 0 || hintApps > 0 || lfPats > 0 || lfProfiles > 0)) {
         NSMutableArray<NSString *> *intelParts = [NSMutableArray arrayWithObject:@"识别推理包（不直接装规则）"];
         if (priors > 0) [intelParts addObject:[NSString stringWithFormat:@"先验 %lu", (unsigned long)priors]];
         if (patterns > 0) [intelParts addObject:[NSString stringWithFormat:@"模式 %lu", (unsigned long)patterns]];
         if (hintApps > 0) [intelParts addObject:[NSString stringWithFormat:@"%lu App / %lu 条方法线索", (unsigned long)hintApps, (unsigned long)hintMethods]];
         if (ad > 0) [intelParts addObject:[NSString stringWithFormat:@"画像 %lu 类", (unsigned long)ad]];
+        if (lfPats > 0) [intelParts addObject:[NSString stringWithFormat:@"流程跳过模式 %lu", (unsigned long)lfPats]];
+        if (lfProfiles > 0) [intelParts addObject:[NSString stringWithFormat:@"流程画像 %lu App", (unsigned long)lfProfiles]];
         return [intelParts componentsJoinedByString:@" · "];
     }
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
@@ -999,6 +1004,9 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
     NSDictionary *intel = [pack[@"intelligence"] isKindOfClass:NSDictionary.class] ? pack[@"intelligence"] : @{};
     NSDictionary *bh = [intel[@"bundleHints"] isKindOfClass:NSDictionary.class] ? intel[@"bundleHints"] : @{};
     for (NSString *b in bh) if (![b isEqualToString:@"*"]) [bundles addObject:b];
+    NSDictionary *lf = [intel[@"launchFlow"] isKindOfClass:NSDictionary.class] ? intel[@"launchFlow"] : @{};
+    NSDictionary *lfProf = [lf[@"bundleProfiles"] isKindOfClass:NSDictionary.class] ? lf[@"bundleProfiles"] : @{};
+    for (NSString *b in lfProf) if (![b isEqualToString:@"*"]) [bundles addObject:b];
     BOOL isInferencePack = (intel.count > 0);
 
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
@@ -1011,7 +1019,11 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
         [lines addObject:[NSString stringWithFormat:@"识别推理模型：selector 先验 %lu 条 · 方法模式 %lu 个 · 按 App 方法线索 %lu 条（覆盖 %lu 个 App）",
                           (unsigned long)[intel[@"selectorPriors"] count],
                           (unsigned long)[intel[@"methodPatterns"] count],
-                          (unsigned long)hintMethodsTotal, (unsigned long)bh.count]];
+                          (unsigned long)                          hintMethodsTotal, (unsigned long)bh.count]];
+        NSUInteger lfPats = [lf[@"patterns"] count], lfProfCount = lfProf.count;
+        if (lfPats > 0 || lfProfCount > 0) {
+            [lines addObject:[NSString stringWithFormat:@"启动流程跳过（launchFlow）：%lu 条定位模式 · %lu 个 App 精确 bundleProfiles", (unsigned long)lfPats, (unsigned long)lfProfCount]];
+        }
     }
     [lines addObject:[NSString stringWithFormat:@"直接写入的方法规则 %lu 条 · 网络规则 %lu 条", (unsigned long)[pack[@"methodRules"] count], (unsigned long)[pack[@"networkRules"] count]]];
     [lines addObject:[NSString stringWithFormat:@"广告类画像 %lu · 开屏画像 %lu · SDK 分组 %lu", (unsigned long)adClasses, (unsigned long)launchClasses, (unsigned long)sdkGroups]];

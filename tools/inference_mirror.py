@@ -89,6 +89,18 @@ AD_CORE_TOKENS = {
     "splash", "splashad", "interstitial", "bannerad", "nativead", "guanggao", "kaiping",
 }
 
+# 信息流「关键类 → 源头方法」深挖（与 FLEXingAdIntelligenceEngine.m 对齐）：
+# 先决条件是关键类因果门禁（强广告画像 ctxLevel==2，或类名自身带 ad 核心 token 的 ctxLevel==1），
+# 普通业务类（UserManager / HomeFeedManager / 任意 ViewController）即使方法同名也不触发。
+FEED_SOURCE_VERBS = {"load", "fetch", "request", "refresh", "pull", "start", "begin", "prepare"}
+FEED_SOURCE_OBJECTS = {"session", "feed", "feeds", "data", "material", "creative", "inventory", "slot"}
+FEED_SOURCE_EXCLUDE_TOKENS = {
+    "image", "images", "icon", "url", "uri", "html", "web", "webview",
+    "user", "profile", "avatar", "font", "skin", "audio", "video", "player",
+    "view", "cell", "page", "tab", "menu", "push", "message", "chat",
+    "completion", "callback", "handler", "block", "success", "fail", "failure",
+}
+
 # 模式内允许的 action（与 PackManager FLEXingPackIntelligenceActionAllowed 对齐）
 INTEL_ALLOWED_ACTIONS = {0, 1, 2, 13, 17}
 INTEL_STRATEGIES = {
@@ -682,15 +694,47 @@ def _apply_feedback(conf: float, evidence: str, feedback: Optional[Dict[str, Any
     return conf, evidence
 
 
+def _has_block_arg(args: List[str]) -> bool:
+    return any("@?" in at for at in args)
+
+
+def _is_feed_source_selector(sel_tokens: Set[str]) -> bool:
+    """信息流会话/源头加载方法语义（只针对不带 ad token 的方法；带 ad 的由 methodPatterns 处理）。"""
+    if has_ad_core_token(sel_tokens) or (sel_tokens & FEED_SOURCE_EXCLUDE_TOKENS):
+        return False
+    if not (sel_tokens & FEED_SOURCE_VERBS):
+        return False
+    objs = sel_tokens & FEED_SOURCE_OBJECTS
+    if not objs:
+        return False
+    # session 是用户实测源头锚点；data/feed 等泛宾语额外限制 token 数，避免长业务方法名误命中
+    if "session" not in objs and len(sel_tokens) > 4:
+        return False
+    return True
+
+
+def _feed_source_class_gate(cls_name: str, ctx_level: int, is_uiview: bool, vc_like: bool) -> bool:
+    """因果门禁：规则挂在哪个类上必须该类本身是广告关键类，普通业务类同名方法不触发。"""
+    if is_uiview or vc_like or not cls_name:
+        return False
+    if cls_name.startswith(("UI", "_UI", "NS", "WK", "FLEX")):
+        return False
+    if ctx_level == 2:
+        return True
+    return ctx_level == 1 and has_ad_core_token(infer_tokens(cls_name))
+
+
 def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
                     is_cm: bool = False, is_uiview: bool = False,
                     min_general_conf: float = 62.0,
                     cls_meta: Optional[Dict[str, Any]] = None,
-                    feedback: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+                    feedback: Optional[Dict[str, Any]] = None,
+                    is_vc: bool = False) -> Optional[Dict[str, Any]]:
     """与 FLEXingInferEvaluateMethod 对齐的单方法推理。返回 None 或候选字典。
 
     cls_meta: 可选结构证据（superClasses / referencedClasses，ObjC 端由运行时读取）。
     feedback: 可选规则检查反馈（{delta, label}，ObjC 端由 FLEXingRuleAudit 快照生成）。
+    is_vc: 可选显式标记类为 UIViewController 子类（默认同时按 ViewController 后缀兜底）。
     """
     parsed = parse_encoding(enc)
     if not parsed or not sel:
@@ -703,6 +747,23 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
 
     ctx_level = _class_ad_context_level(model, cls_name, infer_tokens(cls_name), cls_meta)
     ins_elig, filt_elig = eligibility(cls_name, ret, args, is_uiview)
+    vc_like = bool(is_vc) or cls_name.endswith("ViewController")
+    has_block = _has_block_arg(args)
+
+    def make_sug(pl: Plan, confidence: float, evidence: str, source_kind: str) -> Dict[str, Any]:
+        return {
+            "className": cls_name,
+            "selector": sel,
+            "typeEncoding": enc,
+            "isClassMethod": is_cm,
+            "action": pl[0],
+            "valueType": pl[1],
+            "value": pl[2],
+            "argumentIndex": pl[3],
+            "inferenceConfidence": confidence,
+            "packEvidence": evidence,
+            "sourceKind": source_kind,
+        }
 
     matched_hint = None
     for h in (model.get("hintMethodsByClass") or {}).get(cls_name, []):
@@ -723,6 +784,7 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
         conf = min(99, w + (3 if ctx_level == 2 else 0))
         evidence = f"{matched_hint.get('source') or '本 App 历史线索'} · 已核验当前类存在该 selector"
         conf, evidence = _apply_feedback(conf, evidence, feedback)
+        kind = "hint"
     else:
         # 防倒计时冻结只约束泛化猜测；精确 bundleHints 是已验证线索，不在此拦截。
         countdown_word = _contains_any(sel_lower, ["countdown", "remain", "lefttime", "skiptime", "tick", "timerfire"])
@@ -766,18 +828,50 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
                         best_psig = ps
                         best_pcls = pc
 
-        if best_score <= 0 or not best_strategy:
-            return None
-
         prior = (model.get("priorBySelector") or {}).get(sel)
         p_score = int(prior.get("score", 0)) if prior else 0
         p_support = int(prior.get("support", 0)) if prior else 0
+        pa = int(prior.get("action", 1)) if prior else -1
+        pvt = int(prior.get("valueType", 0)) if prior else 0
+        pval = prior.get("value") if (prior and isinstance(prior.get("value"), str)) else None
+
+        if best_score <= 0 or not best_strategy:
+            # 分支 B1：强画像类内的实战先验直通（此前先验被绑死在模式命中之后，loadSession 无 ad token 永远无法触发）
+            if (prior and p_support >= 2 and p_score >= 60 and pa in (ACT_RETURN, ACT_SKIP, ACT_FILTER_ITEMS)
+                    and ctx_level == 2 and not is_uiview and not vc_like and not has_block
+                    and not cls_name.startswith(("UI", "_UI", "NS", "WK", "FLEX"))):
+                cand = adapt_hint_plan(pa, pvt, pval, sel, ret, args, ins_elig, filt_elig)
+                if validate_plan(cand, cls_name, enc):
+                    c_pd = min(88, 52 + (p_score * 34) // 100 + min(4, max(0, p_support - 2)) * 3)
+                    ev_pd = (f"实战先验直通（资料支持度 {p_support}） · 强广告画像类因果门禁通过，"
+                             "仅在广告关键类内生效，非广告业务类同名方法不推荐")
+                    c_pd, ev_pd = _apply_feedback(c_pd, ev_pd, feedback)
+                    if c_pd < min_general_conf:
+                        return None
+                    return make_sug(cand, c_pd, ev_pd, "priorDirect")
+
+            # 分支 B2：信息流广告关键基类的源头会话/数据加载入口（如 CQAdBaseAd 的 loadSession）
+            if _feed_source_class_gate(cls_name, ctx_level, is_uiview, vc_like) and _is_feed_source_selector(sel_tokens):
+                if not has_block:
+                    if ret == "@":
+                        cand = plan_for_strategy("returnNilObject", sel, ret, args, ins_elig, filt_elig, False)
+                    elif ret in ("B", "c"):
+                        cand = plan_for_strategy("returnBoolNo", sel, ret, args, ins_elig, filt_elig, False)
+                    else:
+                        cand = plan_for_strategy("skipVoid", sel, ret, args, ins_elig, filt_elig, False)
+                    if validate_plan(cand, cls_name, enc):
+                        c_fs = (72 if ret in ("@", "B", "c") else 70) + (10 if ctx_level == 2 else 0) + (3 if (prior and p_score >= 60 and p_support >= 2) else 0)
+                        c_fs = min(86, c_fs)
+                        ev_fs = ("信息流源头推理 · 广告关键类/基类因果门禁通过 · 会话或数据加载源头（"
+                                 "返回 nil/NO 或中断加载，普通业务类与带 block 回调方法不生效）")
+                        c_fs, ev_fs = _apply_feedback(c_fs, ev_fs, feedback)
+                        if c_fs < min_general_conf:
+                            return None
+                        return make_sug(cand, c_fs, ev_fs, "feedSource")
+            return None
 
         plan = plan_for_strategy(best_strategy, sel, ret, args, ins_elig, filt_elig, True)
         if prior and p_support >= 2:
-            pa = int(prior.get("action", 1))
-            pvt = int(prior.get("valueType", 0))
-            pval = prior.get("value") if isinstance(prior.get("value"), str) else None
             same_dir = (plan[0] == pa) or (plan[0] == ACT_SKIP and pa == ACT_RETURN and ret == "@") or (best_strategy == "safeByReturn")
             if same_dir or pa == plan[0]:
                 cand = adapt_hint_plan(pa, pvt, pval, sel, ret, args, ins_elig, filt_elig)
@@ -811,19 +905,9 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
         if c < min_general_conf:
             return None
         conf = c
+        kind = "pattern"
 
-    return {
-        "className": cls_name,
-        "selector": sel,
-        "typeEncoding": enc,
-        "isClassMethod": is_cm,
-        "action": plan[0],
-        "valueType": plan[1],
-        "value": plan[2],
-        "argumentIndex": plan[3],
-        "inferenceConfidence": conf,
-        "packEvidence": evidence,
-    }
+    return make_sug(plan, conf, evidence, kind)
 
 
 def eligibility(cls_name: str, ret: str, args: List[str], is_uiview: bool = False) -> Tuple[bool, bool]:

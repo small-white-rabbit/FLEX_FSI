@@ -1,6 +1,6 @@
 # FLEXing 智能扩展包（`.fxpack`）：识别与推理情报包
 
-> 版本：扩展包格式 `FLEXing.Pack/v1` ｜ 内置整合包 `2.1.0` ｜ 推理引擎 v2.1 ｜ 更新：2026-12-25
+> 版本：扩展包格式 `FLEXing.Pack/v1` ｜ 内置整合包 `2.3.1`（插件 3.9.0）｜ 推理引擎 v2.3 ｜ 更新：2026-12-25
 
 智能扩展包（Smart Pack）的核心定位是：**让 ADS 更快、更准地找到全局广告的关键元素与关键方法控制点，让智能识别中心在选中任意元素后更快找到控制它显示的关键方法**。
 
@@ -27,6 +27,8 @@
 | **置信度（`inferenceConfidence`）** | 0~99 的**启发式排序分**，用于列表排序与默认勾选门槛，**不是经过校准的概率**（见 §4.10） |
 | **用途桶（bucket）** | data / time / load / show / config / end / other；同一类内每个用途桶只保留置信度最高的一条建议，防止候选爆炸 |
 | **生效包** | 包总开关为开（或该 App 的 `bundleOverrides[bundleID]` 为 YES）且该包对该 App 有内容 |
+| **launchFlow（启动流程级跳过）** | `intelligence.launchFlow` 中描述「开屏准入判断 → 阶段入口 → 完成回调 → 回首页路由」四类关键方法定位模式与 App 精确画像的情报；运行期由 `FLEXingLaunchFlowSkipper` 消费，目标是跳过广告阶段本身而非点击跳过按钮 |
+| **stage / gate / home / completion** | `launchFlow` 的四种定位角色：`stageEntry`（跳过原实现的阶段入口）、`adGate`（返回 NO 的准入判断）、`homeTransition`（0 参 void 回首页方法）、`completion`（用于在 delegate 上查找完成/关闭/失败回调 selector 的特征，不 hook 回调本身） |
 
 ---
 
@@ -84,7 +86,7 @@
 
 ---
 
-## 3. 运行时推理引擎（`Patches/FLEXingAdIntelligenceEngine.m`，v2.1）
+## 3. 运行时推理引擎（`Patches/FLEXingAdIntelligenceEngine.m`，v2.3）
 
 ### 3.1 模型加载与隔离
 
@@ -114,6 +116,19 @@
 4. **selector 先验修正**：查 `safePriorBySelector[selector]`，若先验 `support >= 2` 且动作方向不冲突（同动作，或泛化策略是 `safeByReturn` / 先验跳过与返回对象方向一致），先验动作可覆盖泛化动作；修正项 `(priorScore - 50) * 0.16`（约 -6.4 ~ +8）。
 5. **防倒计时冻结守卫**（只作用于分支 B）：selector 含 `countdown/remain/lefttime/skiptime/tick/timerfire` 且返回 void 时，除非含 `skip/end/finish/complete/stop/timeup` 结束语义，否则直接丢弃——防止把广告倒计时冻住。分支 A 的已验证线索（如 `setCountDown:`）不受此守卫误杀。
 6. 置信度：`round(bestPatScore * 0.78 + ctxBonus(14 / 8) + paramSignal(10 / 4) + (priorScore - 50) * 0.16)`，夹到 `[0, 97]`；低于 **62** 丢弃（反馈下调后同样先丢弃）。
+
+**模式未命中时的两个补充源头分支（v2.3 新增，与 `inference_mirror.py` 严格对齐）**：在 v2.2 及以前，`bestPatScore <= 0` 会直接 `return nil`，`selectorPriors` 只能做锦上添花、不能独立产出建议；像 `CQAdBaseAd loadSession` 这类不含 `ad` token 的源头方法因此永远推荐不出来。现在模式与参数信号均未命中时，依次尝试：
+
+1. **分支 B1：强画像先验直通（`priorDirect`）**
+   - 门禁（全部同时满足）：`prior` 存在且 `support >= 2`、`score >= 60`、先验动作为 `ReturnValue / Skip / FilterAdItems`；**类上下文 `ctxLevel == 2`**（精确广告画像 / 类类型图 / 开屏画像 / SDK / 广告画像父类继承 / 结构强引用广告类）；**非 `UIView` 子类、非 `UIViewController` 子类**、类名不以 `UI/_UI/NS/WK/FLEX` 开头；**参数不含 block（`@?`）**。
+   - 动作：`adapt_hint_plan` 后必须过 `ValidatePlan`（如 `loadSession` 先验 `[82,0,1,"nil",3]` 适配为 `ReturnValue(0) / Object(1) / "nil"`）。
+   - 置信度：`min(88, 52 + (priorScore*34)/100 + min(4, max(0, support-2))*3)`（`loadSession` 直通为 **82**），**严格 < 90**，不会触发 ADS `>= 90` 默认勾选。
+2. **分支 B2：信息流源头会话/数据加载推理（`feedSource`）**
+   - **关键类因果门禁**（`FLEXingInferFeedSourceClassGate`）：非 UIView/VC/系统/FLEX 类，且 `ctxLevel == 2`（强画像或其非 VC/UIView 子类），或 `ctxLevel == 1` **且类名自身含 `ad` 核心 token**（如 `CQAdBaseAd`）。普通业务类（`UserManager`、`UserSessionManager`、`HomeFeedManager`）即使存在同名 `loadSession` 也不触发——**同名方法只有在广告关键类内才有广告因果**。
+   - **方法语义门禁**（`FLEXingInferIsFeedSourceSelector`）：selector **不带 ad 核心 token**（带 ad 的已由 `methodPatterns` 覆盖），token 同时含加载动词（`load/fetch/request/refresh/pull/start/begin/prepare`）与源头宾语（`session/feed/feeds/data/material/creative/inventory/slot`）；排除图片/URL/网页/用户/音视频/视图及 `completion/callback/handler/block` 等噪声或回调 token，非 `session` 宾语还要求 token 数 ≤ 4。
+   - **参数与动作安全**：参数含 block（`@?`）一律拒绝（防 Skip 后回调不触发导致宿主 loading 悬挂）；返回 `@` → `ReturnValue nil`，返回 `B/c` → `ReturnValue NO`，返回 `v` → `Skip`，均需过 `ValidatePlan`。
+   - 置信度：`min(86, (72 / 70) + (ctxLevel==2 ? 10 : 0) + (先验support≥2且score≥60 ? 3 : 0))`，上限 **86**（< 90 不自动勾选）。
+   - 依据文本明确标注 `信息流源头推理` 或 `实战先验直通`，并写明「仅在广告关键类内生效 / 普通业务类同名方法不生效」的因果约束。
 
 ### 3.4 类上下文等级与结构证据（v2.1 强化）
 
@@ -174,8 +189,8 @@
 - **11 种内部策略**（`methodPatterns[].strategy` 白名单，PackManager 校验）：`filterAdItems`、`skipAdInsertion`、`emptyArrayOrFilter`、`returnBoolNo`、`returnZero`、`returnNilObject`、`setBoolArgSafe`、`setNumericArgSafe`、`skipVoid`、`skipOrBoolNo`、`safeByReturn`。
 - 最终映射到 L1 动作白名单 `{0 ReturnValue, 1 Skip, 2 SetArgument, 13 FilterAdItems, 17 SkipAdInsertion}`；任何来源（先验/线索）的动作不在白名单内直接丢弃。
 - **适配与校验**：`setBoolArgSafe` / `setNumericArgSafe` 只对对应标量参数生效，`filterAdItems` / `skipAdInsertion` 需通过准入预计算（`filterEligible` / `insertionEligible`，排除 `UI/NS/WK` 前缀类），不满足时降级为 `safeByReturn` 或放弃。
-- **用途桶去重**：`usageBucket` 按 selector 语义与动作分到 `data / time / load / show / config / end / other`；每类每个桶只留置信度最高的一条（同分按 `effectRankForSelector:action:` 偏好阻止创建/数据层动作，再按 selector 字典序稳定排序）。
-- **每类输出上限**：ADS 侧每类最多输出 4 条（有精确线索）或 2 条（纯泛化），由 `FLEXingInferSuggestForClass` 的 `maxPerClass` 控制，防止候选爆炸。
+- **用途桶去重**：`usageBucket` 按 selector 语义与动作分到 `data / time / load / show / config / end / other`；每类每个桶只留置信度最高的一条（同分按 `effectRankForSelector:action:` 偏好阻止创建/数据层动作，再按 selector 字典序稳定排序）。v2.3 起精确 hint 使用独立桶键（`bucket|hint|selector`）、信息流源头候选使用独立桶位（`bucket|source`），避免 `CQAdBaseAd` 的 `loadSession` 被同用途桶的 `loadAdForCache` 挤掉。
+- **每类输出上限**：ADS 侧每类最多输出 4 条（有精确线索或上溯广告基类）或 2 条（纯泛化），由 `FLEXingInferSuggestForClass` 的 `maxPerClass` 控制，防止候选爆炸。
 
 ### 3.8 置信度公式与口径（务必如实理解）
 
@@ -183,6 +198,8 @@
 | --- | --- | --- | --- |
 | A 精确线索 | `min(99, weight + (ctxLevel == 2 ? 3 : 0))` | 99 | 线索权重 30~100（默认 85、实测 95） |
 | B 泛化推理 | `round(score*0.78 + ctxBonus(14/8) + paramSignal(10/4) + (prior-50)*0.16)` | 97 | `< 62` 丢弃；先验仅当 `support >= 2` 且方向一致才可能覆盖动作 |
+| B1 先验直通（v2.3） | `min(88, 52 + (priorScore*34)/100 + min(4,max(0,support-2))*3)` | 88 | 要求 `ctxLevel == 2` 且无 block 参数；`< 90` 不触发 ADS 默认勾选 |
+| B2 信息流源头（v2.3） | `min(86, 基础分(72/70) + (ctxLevel==2?10:0) + 先验3)` | 86 | 广告关键类因果门禁 + 无 block 参数；`< 90` 不触发 ADS 默认勾选 |
 | 反馈叠加 | `clamp(confidence + delta, 1, 99)` | 99 | 有效 +4 / 旁证 +2 / 疑似无效 -18；分支 B 低于 62 丢弃 |
 | 入口自动勾选 | ADS 组内最高 `>= 90.0` 才默认勾选；智能识别中心预选 `>= 88.0 && !hasRule` 前 6 条 | — | 均为“人工确认前的预选辅助”，不是自动安装 |
 
@@ -196,7 +213,10 @@
 2. 若这一步一个类名都没取到（极端环境或镜像 API 失败），回退 `objc_copyClassList()` 全量枚举，保证功能不回退；
 3. 对原始类名做候选预筛：精确 hint 类（`hintMethodsByClass`）、类类型图（`hintClassTypes`）、精确画像类（`adClasses`）、或类名小写含 `splash/launchad/startad/openad/admanager/adloader/adview/admodel/adcontroller/adconfig/bannerad/interstitial/nativead/adhelper/adcore/adservice/adengine/rewardvideo/guanggao` 之一；
 4. 预筛命中后 `NSClassFromString` 确认已加载且非系统类，加入种子类；排序时**有精确 hint 的类排在前面**，其余按类名稳定排序；
-5. 每类推理输出上限：有精确 hint 的类最多 4 条，其余泛化类最多 2 条；全部候选按置信度降序、`authority` 降序、类名、selector 稳定排序后截断到 `limit`。
+5. **广告基类上溯深挖（v2.3）**：对每个预筛种子类沿 `class_getSuperclass` 上溯 ≤4 层非系统父类（遇 `UIViewController` 子类、`UIView`、`NSObject` 即停），凡父类自身命中广告画像/类类型图或类名含 `ad` 核心 token，就把它也作为**独立种子类**加入扫描（自身 `class_copyMethodList` 深度 1）。这样像 `CQAdBaseAd` 这种名字不含 `admanager` 等旧预筛子串、但声明了 `loadSession` 的基类也会被发现，且**生成规则的 `className` 落在声明基类上**（未覆写子类共享生效；覆写该方法的子类仍需单独处理），证据追加 `广告基类上溯：N 个广告子类（如 X）共享此声明基类`；
+6. 每类推理输出上限：有精确 hint 的类或上溯基类最多 4 条，其余泛化类最多 2 条；全部候选按置信度降序、`authority` 降序、类名、selector 稳定排序后截断到 `limit`。
+
+**智能识别中心（`enhanceMethodCandidates:`）的基类归属修正（v2.3）**：原实现枚举关联类 + 父类方法时，即使方法由父类 `owner` 声明，也统一用叶子类 `clsName` 评估并把 `mc.className` 设为叶子类名。现在保留原叶子类评估的同时，额外对 `owner != clsName` 且 `owner` 本身是广告关键基类（非 UIView/VC 子类、类名含 ad 核心 token 或命中画像）的声明类，用 **`ownerCls / ownerName` 上下文**评估；仅采纳其精确 hint、`priorDirect`、`feedSource` 三类因果明确的候选，产出 **`mc.className = ownerName`（规则真正作用于声明基类）**、`mc.superclassDepth = depth`、`groupTitle = "扩展包基类源头推理"` 的候选，并在 `reasonText` 注明声明基类、关联子类及「覆写了该方法的子类需另测」。关联类保留上限由每类 4 条调至 6 条（下游 `SmartReport` 仍按 `candidate.className` 建规则并做家族+用途去重）。
 
 收益：不再对数万个系统类逐个 `NSClassFromString`，在大型 App 上显著缩短 ADS 首轮扫描时间；同时因过滤了系统镜像，候选集合更聚焦。
 
@@ -212,7 +232,7 @@
 | --- | --- | --- | --- |
 | `format` | string | 是 | 必须为 `FLEXing.Pack/v1`（也兼容读取旧 `schema` 字段） |
 | `id` | string | 是 | 1~80 位字母/数字/点/下划线/短横线，且以字母数字开头；用作存储文件名与规则归属 `pack:<id>` |
-| `version` | string | 建议 | 0~40 字符，空则回退 `1.0.0`；当前整合包 `2.1.0` |
+| `version` | string | 建议 | 0~40 字符，空则回退 `1.0.0`；当前整合包 `2.3.1` |
 | `title` | string | 建议 | 0~80 字符，空则回退为 `id` |
 | `summary` | string | 否 | 最长 500 字符，超出截断 |
 | `category` | string | 建议 | `ad` / `jailbreak` / `mixed` / `knowledge`，非法回退 `mixed` |
@@ -285,7 +305,69 @@
   - `ReturnValue`：Void → 丢弃；Bool → `"YES"`/`"NO"`；Object/Null/Class → 统一 `"nil"`；JSON → 非空字符串或 `"[]"`；其它 → 非空字符串（≤200）或 `"0"`。
 - `methodPatterns`：最多 100 条；`id` 1~60、`label` 1~80；`strategy` 必须在 11 种白名单内；`tokensAny/tokensAll/substringsAny/paramTypeTokens` **全部至少有一项非空**，否则整条模式丢弃；归一化后字段固定为 `id/label/strategy/tokensAny/tokensAll/tokensNot/substringsAny/paramTypeTokens/paramIndex/returnChars/maxParams/needAdContext/excludeUIView/score`。
 - `bundleHints`：最多 600 个 bundle；bundle 键允许 `*` 或合法 bundle id；每 bundle 的 `m` 最多 4,000 条，`[cls, sel]` 长度分别 2~200 / 2~160，`action` 白名单，`valueType` 0~10，`weight` 30~100（非法回退 85），`source` 超 40 截断；`c` 最多 2,000 个类，值 1~6。
-- 合并规则：`bundleHints` 只取当前 `bundleID` 精确键与 `*` 通配键；同 `类+selector+isClassMethod` 多条线索取 `weight` 更高者，`c` 类类型取更大值；`selectorPriors` 跨生效包同 selector 取 `score` 更高者；`methodPatterns` 同 `id` 取 `score` 更高者。
+- 合并规则：`bundleHints` 依次取当前 `bundleID` 原始大小写精确键、`bundleID.lowercaseString` 小写兼容键、`bundleID` 忽略大小写匹配键（兼容旧版被小写化或第三方大小写脏写的键）与 `*` 通配键（v2.3 起；v2.2 及以前只取精确键+`*`，配合构建期小写化会导致混合大小写 bundleID 精确线索全部失配）；同 `类+selector+isClassMethod` 多条线索取 `weight` 更高者，`c` 类类型取更大值；`selectorPriors` 跨生效包同 selector 取 `score` 更高者；`methodPatterns` 同 `id` 取 `score` 更高者。
+
+#### `intelligence.launchFlow`：启动流程级跳过情报（v2.2 新增）
+
+`launchFlow` 不提升顶层 `schemaVersion`（恒为 1）与 `intelligence.version`（恒为 1）。扩展包在其中充当「**寻找、定位关键方法**」的智能模块：既可以用通用模式描述「什么样的类/方法像准入判断、阶段入口、回首页方法、完成回调」，也可以用 `bundleProfiles` 给出某个 App 已确认的精确方法行。
+
+```jsonc
+{
+  "version": 1,
+  "windowSeconds": 12,          // 4~30 秒，非法回退 12（从进程启动起算的生效窗口）
+  "maxStageSkips": 8,           // 1~20，非法回退 8（阶段入口/窄路由跳过的总预算）
+  "patterns": [
+    {
+      "id": "lf-stage-show-splash",          // 1~60，包内唯一
+      "label": "展示/启动开屏流程入口",         // 1~80
+      "role": "stageEntry",                  // 仅允许 adGate / stageEntry / homeTransition / completion
+      "score": 93,                           // 10~100，非法回退 70
+      "tokensAny": ["splash", "kaiping", "launchad", "openscreen"],
+      "tokensAll": [],                       // ≤10 项；非空时每个 token 都必须命中
+      "tokensNot": ["close", "dismiss", "skip"], // ≤20 项，任一 token 精确命中即拒绝
+      "substringsAny": ["show", "present", "display"], // ≤30 项，2~40 字符，对 selector 小写子串匹配
+      "returnChars": ["v"],                  // 白名单字符：v B c i s l q @ C I S L Q（≤12 项去重）
+      "maxParams": 5                         // 用户参数个数（不含 self/_cmd），0~6，非法回退 2
+    }
+  ],
+  "bundleProfiles": {
+    // 只允许合法具体 bundleID（长度 1~200，字符集 [A-Za-z0-9.\-_]，严禁 "*"），最多 300 个
+    "com.example.app": {
+      // 以下数组均为紧凑行 [className, selector, isClassMethod(0/1), weight(30~100)]，每类 ≤80 行
+      // 行长度 ≥3 即可（省略 weight 时默认 85）；weight 越界回退 85；按 isCM|class|sel 去重
+      // 下面类名/方法名仅用于演示紧凑行格式，内置包并不包含此条目、也不伪造未验证路由：
+      "stages":      [["DemoSplashCoordinator", "startLaunchFlowWithCompletion:", 0, 95]],
+      "gates":       [["DemoAdConfig", "canShowLaunchAd", 0, 90]],
+      "homes":       [["DemoAppRouter", "enterMainInterface", 0, 92]],
+      "completions": [["DemoSplashDelegate", "splashAdDidClose:", 0, 80]],
+      "classes":     ["DemoSplashCoordinator"]   // ≤120 个，2~200 字符、无空白，类名仅字母数字 _ .
+    }
+  }
+}
+```
+
+白名单与校验细节（由 `FLEXingPackNormalizeLaunchFlowBlock` 实现）：
+
+- `id` 1~60、`label` 1~80；`tokensAny`（≤30，1~30 字符）/ `tokensAll`（≤10）/ `tokensNot`（≤20）/ `substringsAny`（≤30，2~40 字符）全部去重转小写；**`tokensAny`、`tokensAll`、`substringsAny` 至少一项非空**，否则整条模式丢弃（`tokensNot` 不能单独作为条件）。
+- `returnChars` 只允许 `v/B/c/i/s/l/q/@/C/I/S/L/Q`（保留大小写）；归一化后的模式固定输出 `id/label/role/score/tokensAny/tokensAll/tokensNot/substringsAny/returnChars/maxParams` 十个字段，未知字段被剔除。
+- `bundleProfiles` 的类名只允许字母数字 `_ .`（2~200 字符），selector 额外允许 `:`（2~160 字符），均不含空白。当且仅当某 bundle 的 `stages`/`gates`/`homes`/`completions`/`classes` 至少一项非空时才保留该 bundle 条目；全部 profile 为空时归一化结果**省略 `bundleProfiles` 键**（原始内置包构建输出里写的是 `"bundleProfiles": {}`）。`patterns` 与 `bundleProfiles` 都为空时整个 `launchFlow` 归一化为空字典 `{}`。
+
+**合并规则与运行时模型**（`FLEXingPackLaunchFlowForBundle` 返回）：
+
+- 只合并对当前 App **生效的包**（总开关或 `bundleOverrides` 开启）；`bundleProfiles` 只取当前 `bundleID` 的原始键、`bundleID.lowercaseString` 与忽略大小写匹配键（**不支持 `*`**，按行 `weight` 取最大合并，见 `FLEXingPackBundleLookupKeys`）。结果同时放入 `_knowledgeForBundle:` 顶层 `result[@"launchFlow"]`（不在 `intelligence` 字典内），无内容时返回 `@{}`。
+- **包内角色白名单 vs 原生内部执行角色**：包 `patterns` 的 `role` 白名单恒为 4 种（`adGate / stageEntry / homeTransition / completion`），第三方包不能提交 `sourceLoad`。但原生 `FLEXingLaunchFlowSkipper` 在运行期额外支持内部执行角色 **`sourceLoad`**（`@` 对象返回、用户参数 ≤4）：仅由 LFS 从本 App 精确 `bundleHints` 中 `action=0` 且值为 `nil`、具备强开屏上下文与加载/请求动词的条目映射产生，命中后跳过原实现、返回 `nil` 并复用 `stageEntry` 的首页推进状态机。同理，原生 `adGate` 候选还来自精确 hint 的 `ReturnValue(Boolean NO)` 与强开屏类的 BOOL `Skip`。
+- **自研开屏类画像自动扩容**：`PackManager` 在读取 `bundleHints.c`（`hintClassTypes`）时，对本 App 精确键（排除 `*` 通配与他包）下 `t == 1` 的类并入 `launchClassSet`，使其进入 `launchClasses` 输出与 `StrongLaunchClassName` / `TerminatorClassLooksLaunch` 判定，解决自研开屏类（如 `NMLaunchAdViewManager`）不在静态 `knowledge.launchClasses` 里的问题。
+- `windowSeconds` / `maxStageSkips` 在所有提供合法值的生效包中取**最大值**（初值默认 12 / 8，因此单包调小不会低于默认初值）。
+- `patterns` 跨包按 `id` 合并取 `score` 更高者，按 `score` 降序、再按 `id` 升序排列。
+- `stages`（来自 profile `stages`）/ `gates`（`gates`）/ `homes`（`homes`）/ `completions`（`completions`）把紧凑行展开为 `@{className, selector, isClassMethod, weight, source: "bundleProfile"}`，按 `isCM|class|sel` 合并取 `weight` 更高者，按 `weight` 降序、类名、selector 排序；`classes` 取当前 App profile `classes` 去重保序。
+- `hasBundleProfile` 仅当当前 App 的 profile 至少贡献了一条有效 **`stages` 或 `gates`** 方法行时为 YES（只有 `homes`/`completions`/`classes` 不算，运行期键名为内部 `hasActionableBundleProfile` 的语义映射）。`FLEXingPackHasLaunchFlowProfileForBundle` 返回的就是这个 `hasBundleProfile`。
+- 内置整合包只提供 9 条经过策展的通用 `patterns`，`bundleProfiles` 为空对象——**不伪造未验证的 App 精确首页路由**。
+
+**匹配语义**（与 `tools/test_smartpacks.py` 的 Python 镜像逐条对齐）：
+
+- 对**原始大小写 selector** 做 camelCase 分词（与 `FLEXingInferTokens` / `im.infer_tokens` 相同算法，连续大写缩写后接小写时拆边界，token 存小写集合）；非空条件字段之间是 **AND** 关系。
+- `tokensAny` / `tokensAll` 对 token 集合匹配，仅在这两处做 `ad` ↔ `ads` 正向互通；`tokensNot` 做**精确 token 排除**（写 `ad` 不排除 `ads`）。`substringsAny` 对 `selLower` 做子串匹配；`returnChars` 非空时限定方法返回类型编码首字符（去 `r/n/...` 限定符后）；`userArgc <= maxParams`。
+- 除模式匹配外，运行期还有独立硬过滤（见 §7.1）：`stageEntry` 额外拒绝含 `close/dismiss/skip/timer/countdown/tick/click/tap/delegate/callback/analytics/track/layout/observer` 的 selector 与 `_/init/dealloc` 前缀。
 
 ### 4.4 `jailbreak` 越狱原语
 
@@ -301,7 +383,7 @@
 
 ### 4.5 导入输出与过滤统计
 
-归一化成功返回的包结构固定包含 `format/id/version/title/summary/category/author/builtAt?/methodRules/networkRules/knowledge/intelligence?/jailbreak?/filterStats`；`filterStats = { skippedMethod, skippedNetwork }` 记录被安全过滤剔除的规则数，便于导入界面提示。
+归一化成功返回的包结构固定包含 `format/id/version/title/summary/category/author/builtAt?/methodRules/networkRules/knowledge/intelligence?/jailbreak?/filterStats`；`filterStats = { skippedMethod, skippedNetwork }` 记录被安全过滤剔除的规则数，便于导入界面提示。`intelligence.launchFlow` 在 `FLEXingPackNormalizeIntelligenceBlock` 内单独走白名单归一化后写入 `out[@"launchFlow"]`；仅含 `launchFlow`（不含先验/模式/线索）的 `intelligence` 也能因 `version + launchFlow` 非空而通过归一化非空检查。`_computeTargetBundlesForPack` 会把 `launchFlow.bundleProfiles` 的 bundle 键计入目标 App 列表。
 
 ---
 
@@ -323,7 +405,7 @@
 - **纯规则包（不含 `intelligence`）**：新安装默认关闭（`enabled = NO`），需手动开启总开关或按 App 开启。升级已有包时保留原总开关、`bundleOverrides` 和越狱绑定。
 - **包总开关与按 App 覆盖**：`bundleOverrides[bundleID]` 优先于包总开关；切换包总开关会清空 `bundleOverrides`。点按某 App 行可「恢复跟随包总开关」。
 - **卸载**：只删本包归属规则与账本记录的网络规则 UUID。用户在规则列表手动删除的包内规则键记入账本 `removedMethodKeys`，重装/升级不复活。
-- **跨进程热刷新**：Darwin 通知 `com.github.devnoname120.flexing.packschanged` 触发各进程清空推理模型 / 画像 / 先验缓存；部分已缓存的方法 Hook 在下次打开目标 App 时最完整。
+- **跨进程热刷新**：Darwin 通知 `com.github.devnoname120.flexing.packschanged` 触发各进程清空推理模型 / 画像 / 先验缓存；`FLEXingLaunchFlowSkipper` 同时自监听同一 Darwin 通知（先确保 PackManager 已初始化以优先清缓存）并做幂等调和；单 App 偏好开关变化经 RuleInstaller 热重载调和。窗口结束后改包只记录 `launchflow.late` 或不武装，不为已启动进程强拆热路径以外的钩子。
 
 ### 5.3 生效矩阵
 
@@ -331,11 +413,24 @@
 | --- | --- | --- | --- | --- |
 | 推理增强（ADS / 智能识别中心） | 是 | 是 | 是 | **否**，用户确认后生成 |
 | 画像类元素先验 / 开屏识别 / SDK 指纹 | 是 | 是（对应功能运行时） | 依原功能门禁 | 否 |
+| **启动流程级跳过（`launchFlow`）** | 是 | **否**（可在只开「启动广告处理」的未准入进程路径运行；已准入 App 同样生效） | 是（`LaunchGuard` 安全模式强制关闭） | **否**（只临时装开屏窗口钩子，不落常驻规则） |
 | 包内越狱方法规则（ABC 26 条） | 是 | 是 | 是 | 包导入时按包开关/按 App 覆盖同步写入规则 `enabled`（不生成广告规则） |
 | 通用越狱模板 | 是 + 该 App 已绑定 | 是 | 是 | 绑定后实例化 |
 | C 层路径隐藏 | 是（profile 命中或模板已绑定） | 是 | 是 | 运行期原子表切换生效 |
 
-> 实际是否生效的判定：`FLEXingIsBundleAdmittedForPatches(bundleID)` + 非安全模式 + 包对 App 实际生效（`bundleOverrides` 或总开关）。
+> 其它常规对象的实际生效判定：`FLEXingIsBundleAdmittedForPatches(bundleID)` + 非安全模式 + 包对 App 实际生效（`bundleOverrides` 或总开关）。启动流程级跳过有自己的独立门禁 `FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)`（见下表）。
+
+**「启动广告处理」开关矩阵**（底层配置键仍为 `AdSkipFallbackEnabled`，单 App override 用 `FLEXingGetAdSkipFallbackOverride`；管理端单 App 页行标题由「启动广告备用跳过」改为「启动广告处理」）：
+
+| 优先级（从高到低） | 条件 | `ShouldEnableForBundle` 结果 |
+| --- | --- | --- |
+| 1（最高） | 用户对 `AdSkipFallbackEnabled` 显式 override 为 `NO`（或上次装钩未稳定触发本次一次性冷却 `gLFSCooldown`） | **NO**，全部流程跳过逻辑停用；显式关闭同时停用备用点击与坐标记忆 |
+| 2 | 安全模式（`FLEXingLaunchGuard shouldSkipAllRulesForBundle:` 为 YES） | **NO**，已装钩子经 RuleInstaller 安全模式分支 / 调和卸载 |
+| 3 | 当前 App 无生效 `launchFlow`（`hasLaunchFlow == NO`） | **NO** |
+| 4 | 有精确 `bundleProfiles` 且贡献 `stages` 或 `gates`（`hasBundleProfile == YES`） | **YES**（默认开启，不要求用户手动开 `AdSkipFallbackEnabled`，也不伪造 admission） |
+| 5（最低） | 只有通用 `launchFlow.patterns` | 跟随 `FLEXingIsAdSkipFallbackEnabledForBundle`（外部开屏词典已收录的 App 默认开，或用户在单 App 页手动开启） |
+
+开启后的整体处理层次：**流程级直达（launchFlow，仅在冷启动窗口内）→ 现有 S0/S1/S2 与开屏 watcher / LAT → 备用跳过按钮点击与位置记忆**。`Tweak.xm` `%ctor` 早期分支判断 `FLEXingIsAdSkipFallbackEnabledForBundle || FLEXingLaunchFlowSkipperShouldEnableForBundle`，因此只有精确 profile 默认开启的 App 也能进入只开开屏处理的早期路径；`RuleInstaller` 未准入分支随后的 `_teardownAllModules` **不会**拆 `FLEXingLaunchFlowSkipper`（刻意未放进该清单），安全模式与 `uninstallAll` 则显式调用 `FLEXingLaunchFlowSkipperTeardown()`。
 
 ---
 
@@ -364,9 +459,79 @@
   - C 层 `MSHookFunction` Hook `stat/lstat/access/fopen/opendir/getenv`（原子表切换不释放旧表防并发 UAF；只匹配 `/` 开头路径并豁免 `flexing/libflex` 等自身路径；拒绝 `/var/jb` 等过宽 token；仅在越狱过滤表激活时清空 `DYLD_INSERT_LIBRARIES`）；
   - 通用包不自动 Hook `sysctl` / 镜像枚举 / `fork`，详情页已如实注明。
 
+### 7.1 启动广告流程级跳过运行时（`Patches/FLEXingLaunchFlowSkipper.m`）
+
+模块入口为 4 个 C 函数（声明于 `FLEXingLaunchFlowSkipper.h`，只编进 Tweak 编译集一次，管理 App 不编译）：
+
+```c
+BOOL FLEXingLaunchFlowSkipperShouldEnableForBundle(NSString * _Nullable bundleID);
+void FLEXingLaunchFlowSkipperInstallForBundle(NSString * _Nullable bundleID); // 幂等调和入口
+void FLEXingLaunchFlowSkipperTeardown(void);
+NSDictionary<NSString *, id> *FLEXingLaunchFlowSkipperDiagnostics(void);
+```
+
+**候选方法来源与优先级**（按 priority 降序装钩，总钩子硬上限 **48**，含 2 个 UIKit 窄路由钩子）：
+
+1. **精确 profile 行**（`flow[@"stages"]` / `flow[@"gates"]`）：priority = `300 + weight`，最高优先；方法仍需通过签名与 selector 黑名单校验才装。
+2. **原生 `bundleHints` 多角色精确映射**（`FLEXingLFSAddHintCandidatesToPool`，上限 200 类 / 600 行 / 每类 60 行）：直接读取 `FLEXingPackIntelForBundle` 已按类归组的 `hintMethodsByClass` 字典（`PackManager` 已把 8 元组 `[cls, sel, isCM, action, vt, value, weight, source]` 归一化为含 `selector/isClassMethod/action/valueType/value/weight` 的字典，并按原始/小写/忽略大小写精确键 + `*` 合并），**不再要求命中通用 `stageEntry` 模式**；所有角色均要求运行时方法存在、强开屏上下文（`StrongLaunchClassName` 或 selector 含 `splash/kaiping/launchad/openscreenad/startad/flashscreen`，裸 `launch` 不算强上下文）并过对应角色真实 ABI 与 selector 黑名单：
+   - `action=0 (ReturnValue)` 且 `vt=Boolean`、`value` 为 `"NO"/"0"` → `adGate`，priority = `265 + weight/3`（source `bundleHint.gateBoolNO`）；
+   - `action=0` 且 `vt=Object/Null`、`value` 为 `nil`，且为加载/请求源头动词（非 getter 前缀 `get/is/has/can/should`）→ `sourceLoad`，priority = `255 + weight/2`（source `bundleHint.sourceNil`）；
+   - `action=1 (Skip)`：void 阶段入口（score>0 或含源头动词）→ `stageEntry`，priority = `200 + MIN(score,60) + weight/4`（source `bundleHint.stage`）；若为 BOOL 返回且 `clsStrong`（精确开屏画像/强开屏类名）→ `adGate`，priority = `205 + weight/4`（source `bundleHint.gateSkip`）。
+   - **回调绝不装钩**：`FLEXingLFSIsCallbackLikeSelector`（token 含 `did/will` 或含 `success/succeed/failed/failure/error/callback/handler`）只可能进入 delegate 完成回调查找表 `gLFSHintCompletionNames`（仅限 `clsStrong` 且含 `fail/error/close/end/finish/cancel/timeup` 且满足 `stageEntry` ABI、用户参数 ≤2 的回调），`FindCompletionSelector` 对表内名字 +60 分优先选用；`LoadSuccess`/`DidLoad` 等展示成功回调绝不作为结束信号调用。
+   - 已验证 hint 类同时加入本次扫描的 `classNames` 集合。
+3. **泛化模式扫描**：候选类集合 = `flow[@"classes"]` + `FLEXingPackLaunchClassesForBundle`（含精确 `hintClassTypes==1` 并入的自研开屏类，≤400 个已加载类）+ `objc_getClassList` 中类名（小写）含 `splash/kaiping/launchad/launch/startad/openad/appdelegate/scenedelegate/startup` 的非系统类；排序后最多扫描 **450** 个类（`kLFSMaxClassesScanned`），实例与元类方法各扫描最多 **2** 层非系统父类，先做轻量子串预筛（`stagePre` / `gatePre`；强开屏类 `clsStrong` 下额外放行 `loadad/showad/displayad/requestad/loaddata/loadvideo/showvideo` 与 `isadvalid`）再做签名解析与 camelCase 分词。priority = `score + (含 block 参数 ? 6 : 0) + (含 splash/kaiping/launchad ? 4 : 0)`（stage）或 `score`（gate），且类或 selector 需有开屏上下文（强开屏类名，或 selector 含 `splash/kaiping/launchad/startad/launch`）。所有 `stageEntry` 模式 `tokensNot` 统一包含 `success/fail/did/will` 等回调汇报排除词。
+
+装钩时机为冷启动早期首次调和；动态库晚注册的类通过 **0.4 / 1.2 / 2.5 / 4.0 秒** 四次主线程延迟重试补装（每次确认窗口仍开、generation 未变且门禁仍开启）。
+
+**签名与 ABI 安全规则**：
+
+- 枚举方法只用 `class_copyMethodList` + `class_getSuperclass`（`FLEXingLFSFindMethod`），禁用 `class_getInstanceMethod` / `class_getClassMethod` / `isSubclassOfClass:` / `object_getIvar`；遇到系统类名前缀（`NS/UI/_UI/_NS/CA/WK/OS/Swift`）停止向上遍历。
+- 返回值拒绝 float/double（`f/d`）、struct/union（`{`）、array（`[`）、未知 `?` 与空；`adGate` **只接受 `B/c`** 且用户参数 ≤2；`sourceLoad` **只接受 `@`** 且用户参数 ≤4；`stageEntry` 接受 `v` 或非浮点整型（`cCsSiIlLqQB`）且用户参数 ≤6（另受模式 `maxParams` 约束）；窄路由钩子要求 `v` 返回。参数类型只接受对象/Class/SEL/指针/字符指针（`@ # : * ^`）或整型，block 类型以 `@?` 前缀识别。
+- IMP 块签名为 `(id self_, uintptr_t a1 ... a6)`（`_cmd` 由 libobjc trampoline 省略，与 LAT 一致），用 `FLEXingLFSIMPBox` 保存 `method_getImplementation` 并在 `FLEXingHookRegistryInstall` 返回后更新为 `prev`；放行时按精确用户参数个数 0..6 switch 分发到 `void` 或 `long` 函数指针，不强行调用错误参数个数的 IMP。`sourceLoad` 走整数槽位返回分支：跳过时 `StageShouldSkip` 返回真并返回 `0`（arm64 上 x0=0 即 `nil`），同时推进 completion/delegate/home；未跳过则调原 IMP 并按 `long` 透传返回值。
+- **接收者上下文复核（`selfGate`）与互斥安装**：`adGate` 与 `stageEntry`/`sourceLoad` 在跳过前都先过 `FLEXingLFSReceiverPassesContextGate`——若 `meta[@"selfGate"]` 为真（继承自其它类的非 `ownerClass` 方法），要求接收者 `self_` 的类满足 `FLEXingLFSStrongLaunchObjectClass` 或方法名含 `splash/kaiping/launchad/openscreenad`，防止装在共同基类上的钩子误伤非开屏子类。LFS 装非 `route` 钩前检查 `FLEXingLaunchAdTerminatorHasInstalledMethod(m)`，已装则让位；`FLEXingLaunchFlowSkipperHasHookForMethod(m)`（窗口激活期内查 `gLFSActiveFlag` 与已装 `rec.method`）供 LAT 反向查询。
+- 所有钩子经 `FLEXingHookRegistryInstall(m, ownerClass, sel, isCM, owner, imp)` 安装、`Restore` 卸载。`ownerClass` 取 `class_copyMethodList` 实际找到该方法的类（类方法为其 metaclass），保证继承方法登记键与还原键一致、不重复叠加；owner 字符串为 `"lfs:" + key`，key 为 `M|<类名>|<sel>` 或 `C|<类名>|<sel>`。
+- **与 LAT S0 协同（不再盲叠）**：LFS 先于 `LaunchAdTerminator` 安装且拥有完整「completion block → delegate 完成回调 → homeTransition」推进状态机。LAT 的 S0 kind 3/4（直接跳过入口但不调前序 IMP 的类型）若发现目标 `Method` 已被 LFS 挂钩则**让位不装**（记入 `gLATDeferredFlowKeys` 与诊断 `s0DeferredToFlow`，不进入 pending 重试，也不计入 `gLATS0Installed`），避免 S0 架空 LFS 首页推进或因缺 delegate fail selector 只拦截不推进导致卡启动页；未被 LFS 覆盖的入口仍由 LAT 正常按 S0 处理。
+
+**状态推进时序**（跳过动作与推进全部收敛到主线程；热路径首闸为原子变量 `gLFSActiveFlag`）：
+
+```text
+adGate 命中（B/c 返回）→ 窗口内直接返回 NO，走宿主原生「无广告」分支，不消耗 stageSkips 预算（每方法 ≤200 次）
+sourceLoad 命中 → 与 stageEntry 同样走窗口/预算检查并扣 1 次 stageSkips → 不调原实现、IMP 返回 nil
+stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips < maxStageSkips 并扣 1 次预算 → 不调原实现
+    ├─ 同步收集：@? 参数 [block copy]（最多 2 个）、普通 @ 参数对象（最多 4 个）、weakSelf
+    └─ dispatch_async 主队列进入 Step1（先查 generation、快照非空、elapsed ≤ window + 1.5s）：
+         Step1.1 调用最多 2 个「安全 completion block」：签名校验只接受 void 返回、0 参或 1 参
+                 （整型传 0，对象传 nil）；block 结构指针按 ABI flags 解析并在调用前已 copy 同步拷栈。
+         Step1.2 再查一次 FLEXingLFSHomeAlreadyVisible（已修正：忽略 hidden 或 alpha<0.01 的窗口，
+                 且当顶层 modal 非 root 自身、是开屏/启动广告类时判「仍在广告页」，避免「普通 root + 顶层开屏 modal」误判为已进首页）：
+                 若可见 root 与顶层 modal 均非强开屏类（说明 block 已同步把宿主推进首页）→ 累加 alreadyHomeChecks，跳过 delegate；
+                 否则在参数对象与 weakSelf 的 delegate/adDelegate/splashDelegate（getter 校验 @ 返回 + @try）
+                 候选里找最匹配的 completion selector（void、0~2 个纯对象参数），最多调用 1 个：
+                 0 参直调；1 参 fail/error 传 NSError 否则 nil；2 参传 nil 与按需 NSError。
+                 同一 receiver+selector 0.35s 去重，总回调次数 < max(4, maxStageSkips*2)。
+         Step1.3 延迟 0.12s 进入 HomeStep：再查 generation、override=NO 与首页可见；
+                 仍未到首页时在 [weakSelf, 参数 delegate, AppDelegate, 首个非 FLEX window rootVC] 中找 homeTransition
+                 （先精确 homes 类链匹配 + 0 参 void，再通用模式严格 0 参 void，排除 _/set/view/layout 前缀），
+                 每 receiver+selector 10s 去重、全局 home 调用上限 4，每次推进最多调用 1 个后立即返回。
+```
+
+- **顺序多套广告衔接**：刻意**不使用全局 `advancing` 互斥锁**阻塞第二套广告；只要 `maxStageSkips` 预算未耗尽，后续阶段入口仍可继续跳过，靠预算、回调 0.35s 去重、home 10s 去重和全局 4 次上限收敛，不会无限循环推路由。
+- **首页已可见判定**：遍历非 `FLEX` 前缀的 `UIWindow`，只要某个窗口 `rootViewController` 非空且沿 `presentedViewController` 链（≤8 层）的顶层 VC 与 root 均**不是**强开屏广告类（类链命中 `flowClasses`、`FLEXingPackIsLaunchClass` 或强 token `splash/kaiping/launchad/startupad/startad/openscreenad/openad/flashscreen/welcomead/spad`，排除 `FLEX/UI/_UI/NS/_NS` 前缀），即认为宿主已到首页。
+- **窄门禁 UIKit 路由钩子**（占用总钩子数与 `stageSkips` 预算）：
+  - `UIViewController -presentViewController:animated:completion:`：要求当前在主线程、`viewController` 为强开屏广告类对象才跳过 present；把 `completion`（第 3 个用户参数，`slots[2]`）copy 后与 target 一起交给推进器。
+  - `UIWindow -setRootViewController:`：仅当当前 `curRoot` 非空、非 `target` 本身、非强开屏类、且类名小写**不含 `launch`**（避免卡在 LaunchScreen 占位页导致无法进首页）时拦截覆盖并推进；`curRoot` 为 nil 时不拦，让宿主正常建立初始界面。
+
+**窗口结束、配置调和与一次性冷却保护**：
+
+- `InstallForBundle` 为调和入口：配置签名 `bundleID|windowSeconds|maxStageSkips|flow.description.hash` 不变且窗口开着时直接幂等返回；门禁关闭或参数变化时按需卸载或重建。距进程启动已超过 `windowSeconds` 才尝试武装时记 `launchflow.late` 并不武装。
+- 窗口到达 `windowSeconds` 后，主线程定时器把 `gLFSActiveFlag` 原子置 0（`gLFSWindowOpen = NO`），已装钩子走 `prev` 快速放行，避免在窗口刚结束瞬间并发拆钩引发 IMP 竞争。
+- 独立状态文件 `<容器>/Library/Preferences/com.github.devnoname120.flexing.launchflow.plist`：首次装钩标 `pending = [@"flow"], stable = NO`，8 秒后标记 `stable = YES`。下次启动若发现上次 `pending` 含 `flow` 且未达稳定点，则置 `gLFSCooldown = YES` **仅本次启动冷却一次**，并把本次启动的 pending 清空——**再下一次启动自动恢复正常**（不会永久降级）。
+
+**诊断字段与 trace 事件**：`FLEXingAdDiagnostics` 报告新增 `launchFlowSkipper` 字典（JSON 安全处理），包含 `enabled, bundleID, windowSeconds, hookCount, hooks(最多60个label), hintHooks, hintCompletionNames, stageSkips, maxStageSkips, gateBlocks, routeIntercepts, blockCallbacks, delegateCallbacks, homeCalls, alreadyHomeChecks, callbackSuppressed, cooldown, downgradeNote, log(最近32条)`（`LaunchAdTerminator` 诊断另含 `s0DeferredToFlow` 统计让位给 LFS 的 S0 入口数）。trace 事件包括 `launchflow.stage.skip`、`launchflow.callback.delegate`、`launchflow.home.direct`、`launchflow.ready`、`launchflow.retry.summary`、`launchflow.window.end`、`launchflow.downgrade`、`launchflow.late`、`launchflow.stop`。排查时重点看：`gateBlocks` 是否增长、`stageSkips` 是否耗尽、`alreadyHomeChecks`（宿主已自行进首页）与 `homeCalls`/`delegateCallbacks` 是否衔接、是否处于 `cooldown`。
+
 ---
 
-## 8. 构建产物、清洗与实测数据（v2.1.0）
+## 8. 构建产物、清洗与实测数据（v2.3.1）
 
 ### 8.1 唯一产物
 
@@ -377,13 +542,14 @@
 
 实测导出规则与 Flex3 `patches.plist` 只在构建脚本内存中清洗后用于提炼 `intelligence`（先验、模式、方法线索）与画像，不单独输出规则包文件。
 
-### 8.2 内置整合包内容（v2.1.0，`builtAt = 2026-12-25T00:00:00Z`）
+### 8.2 内置整合包内容（v2.3.1，`builtAt = 2026-12-25T00:00:00Z`）
 
 | 项目 | 数值 |
 | --- | --- |
-| 格式 / 版本 | `FLEXing.Pack/v1` / `2.1.0` |
-| 体积 | gzip **38,406 B** / raw JSON **218,462 B** |
+| 格式 / 版本 | `FLEXing.Pack/v1` / `2.3.1`（标题「FLEXing 智能增强包（广告识别推理 + 启动流程跳过 + 越狱兼容）」，category `mixed`） |
+| 体积 | gzip **38,490 B** / raw JSON **223,161 B**（`bundleHints` 保留真实大小写键，含 15 个含大写字母的 App bundleID） |
 | `intelligence.selectorPriors` | **621** 条 |
+| `intelligence.launchFlow` | **9** 条通用 `patterns`（`adGate` 3、`stageEntry` 4、`homeTransition` 1、`completion` 1，score 降序/id 升序；window 12s、maxStageSkips 8）；`bundleProfiles: {}`（归一化后键省略，`launchFlowProfiles = 0`） |
 | `intelligence.methodPatterns` | **19** 条（实际使用 7 种策略：`skipVoid`、`returnBoolNo`、`returnNilObject`、`returnZero`、`emptyArrayOrFilter`、`setBoolArgSafe`、`skipAdInsertion`） |
 | `intelligence.bundleHints` | **67** 个 App、**1,476** 条方法线索、**412** 条类类型图（`c`） |
 | `knowledge.adClasses` | **475** 个类 / **108** 个 App |
@@ -426,7 +592,7 @@ python3 tools/test_smartpacks.py
 
 **LOO（Leave-One-App-Out，留一 App 交叉验证）口径**：评估某个 App 时，临时排除它的 `bundleHints`、它的 `knowledge.adClasses/launchClasses` 类画像，并用**其它 App** 重新计算 `selectorPriors`，只保留公开通用 SDK 前缀，模拟真正“没见过的 App”。Ground truth 剔除 delegate/回调/布局/纯视图高度等用户导出噪音（clean GT）。
 
-当前实测（全部作为硬断言通过，测试输出：**通过 30,301 项断言，失败 0 项**）：
+当前实测（全部作为硬断言通过，测试输出：**通过 30,545 项断言，失败 0 项**）：
 
 | 指标 | 结果 | 测试阈值 |
 | --- | --- | --- |
@@ -447,6 +613,21 @@ v2.1 新增单测段落覆盖：
 6. 反馈闭环：有效 +4 且写入依据；疑似无效 -18 后低分泛化候选被丢弃；仅旁证 +2 分档正确；
 7. 源码接线断言：引擎包含 `pat[@"tokensNot"]`、结构证据、反馈、镜像过滤；PackManager 解析 `tokensNot`；镜像包含 v2.1 门禁 / 反馈 / `tokensNot` / `referencedClasses` 对齐。
 
+v2.2 新增 `launchFlow` 测试段落覆盖：
+
+1. Schema 白名单：版本、`windowSeconds` 4~30、`maxStageSkips` 1~20、四种 role 白名单、字段集合、`returnChars` 合法字符、`maxParams` 0~6、`score` 10~100、模式非空且 id 唯一、bundleProfiles 非 `*` 合法 bundle 与紧凑行权重范围；整合包 `version == "2.3.1"`、`launchFlow.patterns` 覆盖全部 4 种 role、`bundleProfiles` 为空对象、`build-manifest.json` 的 `launchFlowPatterns`/`launchFlowProfiles`/`intel_launch_flow_patterns` 与包一致。
+2. 归一化与合并镜像（`normalize_launch_flow` / `merge_launch_flow`）：越界参数回退默认、非法 role/空条件/重复 id 丢弃、非法字符/权重回退与去重、禁止 `*` profile、全空块归一化为 `{}`、`homes/classes` 不触发 `hasBundleProfile`、多包 window 取合法最大值且 pattern/method 取高分高权重。
+3. 四角色匹配正反例：camelCase 分词（`canShowSplashAd`、`shouldShowLaunchAd`、`showSplashAd`、`showKaiPingAd`、`startLaunchAd`、`loadAndShowAd`、`enterMain`、`splashAdDidClose:` 等）命中对应角色；`closeSplashAd`、`dismissSplashAd`、`tapSkipAd`、倒计时/点击/埋点、`interstitial/banner/reward` 准入、带参或非 `v` 返回的 home、带 `ad` token 的 home 一律不命中；验证 `ad/ads` 只在 `tokensAny/tokensAll` 互通、`tokensNot` 精确排除。
+4. 开关优先级矩阵：override=NO 与安全模式最高优先、精确 `stages/gates` profile 默认开启（不依赖 `AdSkipFallbackEnabled`）、仅通用模式跟随 `AdSkipFallbackEnabled`。
+5. 源码接线与静态检查：PackManager/`.h` 新 C 接口与统计字段、`LaunchFlowSkipper` 全部经 HookRegistry 与 `class_copyMethodList`（不含 `class_getInstanceMethod(` 等危险 API，去注释后检查）、对 `selName` 原始大小写分词（防回归为 `selLower`）、`Tweak.xm` / `RuleInstaller` / `AdDiagnostics` / `AppSettingsViewController` 接线、`LaunchFlowSkipper.m` 只在 TWEAK 编译集 1 次且不进 `FLEXingManager_FILES`，并把 `LaunchFlowSkipper.h/.m`、`FLEXingAdDiagnostics.m`、`AppSettingsViewController.m` 纳入括号/嵌套消息/泛型/import 静态检查。
+
+v2.3.1 新增启动原生优化镜像与源码接线断言：
+
+- `lfs_classify_hint_row` Python 镜像逐角色验证 bool NO/YES/超参 gate、nil `sourceLoad` 与 getter 拒绝、`UserSessionManager loadSession` 无开屏上下文拒绝 vs 开屏上下文命中、block 参数 `stageEntry`、BOOL Skip 映射 `gateSkip` 的 `clsStrong` 要求、无动词无模式保守拒绝；6 种回调形态决策与非开屏类 fail 回调不入 `completion` 表。
+- 新模式打分：`loadAd` / `showVideoAd` / `loadAdData` = 80、`isAdValid` = 85、`splashAdSuccessPresentScreen:` / `splashAdDidLoad:` = 0；真实内置包 UC `KSSplashAdView loadAdData` 线索抽样映射正确。
+- `launchClasses` 只融合本 App 精确 `c==1`（合成 `synth_pack` 验证不受 `*` 通配、他包与 LOO `exclude_self_hints` 污染）；`merge_launch_flow` 与 `PackManager` 的 `bundleProfiles` 大小写回退一致。
+- 源码接线断言覆盖 `FLEXingPackBundleLookupKeys` 与 `exactHintKey`、`FLEXingLFSAddHintCandidatesToPool` / `sourceLoad` / `FLEXingLFSIsCallbackLikeSelector` / `FLEXingLFSReceiverPassesContextGate` / `FLEXingLFSGateShouldSkip(meta, self_)` / `FLEXingLaunchAdTerminatorHasInstalledMethod(m)`，以及 `LaunchAdTerminator` 的 `declCls` 注册、`method_getDeclaringClass(m)`、LFS 让位查询与 `s0DeferredToFlow`。
+
 其它既有断言：Schema（`tokensNot` 数组、线索小写等）、gzip 确定性、两目录字节一致且唯一产物、整合包规则归属与 0 广告/0 网络、旧拆分包自动卸载接线、`PackViewController.m` 的 `isInferencePack = (intelDict.count > 0)`、源码接线（ADS / SmartReport / SmartCenter / RuleBridge / PackManager / Engine 关键调用存在）、引擎文件不含 `class_getInstanceMethod(` / `class_getClassMethod(` / `isSubclassOfClass:`、`Makefile` 编译集、ObjC 文件括号平衡与 import 路径有效（另加 `assert_no_bad_nested_message` / `assert_no_primitive_generics` 静态检查，拦截 `... : [a b] c]` 这类漏写外层方括号的嵌套消息与 `NSMutableDictionary<NSString *, NSUInteger>` 这类轻量泛型基本类型参数，防止 Windows 下漏掉 clang `expected ':'` / `type argument ... is neither an Objective-C object` 错误）、规则/越狱原有断言（VIP 零残留、Store / NetworkStore 归属隔离、条件 ABI 等）。
 
 ---
@@ -464,6 +645,9 @@ v2.1 新增单测段落覆盖：
 | 导入 `.fxpack` 报格式不支持 / 无可用内容 | 不是 `FLEXing.Pack/v1`；或全部条目被安全过滤 | 查看 `filterStats` 与错误码（3 超 64MB、6 非 JSON、7 格式不符、8 id 非法、9 无内容） |
 | 编译报 `FLEXingInferStructuralContext` / `FLEXingRuleAudit` 未定义 | 编译集或头文件缺失 | 确认 `FLEXingAdIntelligenceEngine.m` 仅在 Tweak 编译集、`FLEXingRuleAudit.h` import 路径有效；Mac 上用 Theos 或 GitHub Actions 复现 |
 | 改了 ObjC 黑名单后 Python 测试失败 | 镜像未同步 | 同步修改 `tools/inference_mirror.py` 的 `BAD_*_V21` / `FEEDBACK_*` 与 `_class_ad_context_level`，再跑 `test_smartpacks.py` |
+| 冷启动仍播完开屏才进首页 | `launchFlowSkipper.enabled` 为 false（override=NO / 安全模式 / 只有通用模式但未开「启动广告处理」/ `cooldown`）；或宿主阶段入口命名未命中模式与既有线索 | 看诊断 `launchFlowSkipper` 的 `enabled/cooldown/downgradeNote/gateBlocks/stageSkips`；若是第三方已验证路由，可在自定义包 `bundleProfiles` 写精确 `stages/gates/homes`；注意只有 `homes/classes` 不会默认开启 |
+| 上次装后这次启动流程跳过没工作，再下次又恢复 | 上次装钩后 8 秒内进程退出/崩溃，触发一次性冷却保护 | 属预期自愈行为（`cooldown=YES`、`launchflow.downgrade` 日志）；本次启动冷却一次后自动清除，无需手动重置 |
+| 阶段入口跳过了但卡在开屏占位页或黑屏 | 宿主完成逻辑依赖的 block/delegate 签名超安全上限，或精确首页路由未命中且 delegate 回调名不典型 | 查 `blockCallbacks` / `delegateCallbacks` / `homeCalls` 是否增长；用 `bundleProfiles.homes` 提供已验证的 0 参 void 回首页方法（窄路由 root 钩子刻意不拦类名含 `launch` 的当前 root 以免放大占位卡死） |
 
 ---
 
@@ -492,6 +676,7 @@ v2.1 新增单测段落覆盖：
 6. **网络规则隔离**：包内 `networkRules` 归属 `local` 且 UUID 记账本，卸载只删本包 UUID；内置整合包恒为 0 条。
 7. **越狱规则隔离**：通用模板 `bundleIdentifier` 强制 `$target`，不设 `autoBundles`，仅手动绑定才实例化；ABC 规则只写 `com.bankabc.iphonerelease`；C 路径过滤过宽 token（`/var/jb` 等）。
 8. **无代码执行**：包只是 JSON；不支持脚本、不内嵌 dylib、不加载远程内容。
+9. **launchFlow 最小权限与可自愈**：只跳过冷启动窗口内的开屏流程，不写常驻规则、不碰 VIP/支付/插屏激励门禁语义；所有钩子经 HookRegistry 登记可精确摘除；completion block 只调 void 返回 0/1 安全参数、delegate 回调只调 0~2 个纯对象参数、homeTransition 严格 0 参 void 并配合去重与次数上限；上次未稳定自动只冷却一次并在下次启动恢复。
 
 ### 12.2 上限清单
 
@@ -511,6 +696,9 @@ v2.1 新增单测段落覆盖：
 | ADS 默认勾选门槛 | 90.0 |
 | 智能识别中心预选 | ≥88.0 且无规则，最多前 6 条 |
 | 每类输出条数 | 有精确线索 ≤4，纯泛化 ≤2 |
+| `launchFlow` 配置上限 | `patterns` ≤120（id ≤60、label ≤80）；`bundleProfiles` ≤300 个具体 bundle（严禁 `*`）；每 bundle `stages/gates/homes/completions` 各 ≤80 行、`classes` ≤120 个 |
+| `launchFlow` 窗口与跳过上界 | `windowSeconds` 4~30（默认 12，多包取合法最大值）；`maxStageSkips` 1~20（默认 8，多包取合法最大值）；`maxParams` 0~6 |
+| `launchFlow` 运行期硬上限 | 总钩子 ≤48（含 2 个 UIKit 路由钩子）；扫描类数 ≤450；方法用户参数 ≤6（adGate ≤2 且 `B/c` 返回；sourceLoad ≤4 且 `@` 返回）；hint 映射候选 ≤200 类 / ≤600 行 / 每类 ≤60 行；单个 gate 窗口内拦截 ≤200 次；单次推进 completion block ≤2、delegate 回调 ≤1（全局 `< max(4, maxStageSkips*2)`、同目标 0.35s 去重）、homeTransition ≤1（全局 ≤4、同目标 10s 去重）；稳定标记延迟 8s |
 
 ---
 
@@ -527,6 +715,9 @@ v2.1 新增单测段落覆盖：
 7. **构建数据源依赖离线资料**：`_reverse`、`Flex_4` 实测导出与 Flex3 patches 更新后需重新运行构建脚本与测试；内置包不包含除 ABC 越狱外的任何规则。
 8. **`ad` / `ads` 互通仅用于正向匹配**：`tokensNot` 做精确 token 排除，不自动互通（与镜像保持一致的刻意选择）。
 9. **编译验证环境**：本仓库在 Windows 离线环境完成 ObjC 静态核查（头文件声明、枚举值、属性、selector 拼接签名、括号与 import、Makefile 编译集），未在本机执行 Theos/clang 真机编译；最终 DEB 编译通过既有 GitHub Actions（roothide / rootless）或 macOS Theos 完成。
+10. **内置包不预置精确首页路由**：`launchFlow.bundleProfiles` 在内置包中为空对象，通用模式只负责「定位」；若某 App 的 delegate 完成回调名不在 `completion` 模式内、或 `homeTransition` 不在内置子串表内，仅靠通用模式可能停在「阶段已跳过但未跳首页」。这类 App 需要通过 `bundleProfiles` 提供经过实测的精确 `stages/gates/homes`（学习包 / 第三方包机制已就绪）。
+11. **`launchFlow` 对 ABI 与类名的保守裁剪**：带 float/struct 参数或返回、超过 6 个用户参数、以纯 Swift 混淆名存在且类名不含开屏线索的方法会被主动放弃；`stageEntry` 只支持 `v` 与整型返回的固定 6 槽位 block IMP，不接管变参（`...`）方法。
+12. **首页可见判定是近似启发式**：以「非 FLEX 窗口 root 非空且顶层 modal 非强开屏类」判断已到首页；个别把主容器做成开屏同名类或带多个叠加 window 的宿主可能提前被判定为已到首页（此时少调 delegate/home，属于偏保守方向）。窗口结束后不立即拆钩而是放行原实现，已装钩子在本次进程内保留空转直至下次冷启动重建或显式 teardown。
 
 **路线图（按收益排序）**：
 
@@ -539,6 +730,43 @@ v2.1 新增单测段落覆盖：
 ---
 
 ## 14. 变更记录
+
+### v2.3.1（2026-12-25，包 `2.3.1`，插件 3.9.0，推理引擎 v2.3）
+
+本阶段继续**直接修改原生项目代码**优化「冷启动 →（跳过开屏广告阶段）→ 进入首页」，而不只是往扩展包里加规则。改动文件：`Patches/FLEXingLaunchFlowSkipper.h/.m`、`Patches/FLEXingLaunchAdTerminator.h/.m`、`Shared/FLEXingPackManager.m`、`tools/build_smartpacks.py`、`tools/test_smartpacks.py`。扩展包 `schemaVersion`、`intelligence.version` 与 `launchFlow.version` 仍为 1；包 `patterns` 的 role 白名单仍为 4 种。
+
+- **原生 `bundleHints` 因果多角色利用（LFS）**：修复旧实现只收 `action==1` 且要求二次命中通用 `stageEntry` 模式、ABI 只认 `'v'` 导致丢掉门控开关与源头加载方法的问题。新增 `FLEXingLFSAddHintCandidatesToPool` 按真实签名与强开屏上下文把精确 hint 映射为 `adGate`（`vt=Boolean` 值 NO，优先级 `265+weight/3`）、内部执行角色 `sourceLoad`（`vt=Object/Null` 值 nil、返回 `@`、含加载/请求动词、非 getter，优先级 `255+weight/2`，跳过并返回 nil 且推进首页）或 `stageEntry` / 受控 `adGate`（`action=1 Skip`，按 ABI 与 `clsStrong` 分流）。所有角色热路径接入 `FLEXingLFSReceiverPassesContextGate`（继承方法 `ownerClass != host` 时 `selfGate=YES` 复核接收者开屏身份）。
+- **回调防误钩与完成回调查找**：新增 `FLEXingLFSIsCallbackLikeSelector` 并在 `IsBadStageSelector` / `IsBadSourceLoadSelector` 中排除 `did/will/success/fail/callback/handler` 等汇报 selector；包内全部 3 条旧 `stageEntry` 模式 `tokensNot` 统一换成 `stage_cb_noise`（20 项）。精确 hint 回调本身绝不装钩；只有强开屏类上含 `fail/error/close/end/finish/cancel/timeup` 的安全回调名进入 `gLFSHintCompletionNames` 供 `FindCompletionSelector` 加权查找（绝不调用 `LoadSuccess/DidLoad`）。
+- **包模式补全（7 → 9 条）**：新增 `lf-stage-generic-ad-verb`（`stageEntry`，score 80，广告 token + `load/show/display/present/request/fetch/start/preload/open` 子串，`v` 返回，`maxParams` 5，覆盖强开屏类上的 `loadAd/showVideoAd/loadAdData`）与 `lf-gate-is-ad-valid`（`adGate`，score 85，`is+ad+valid` 全 token，`B/c` 返回，`maxParams` 1）。`ScanClassMethodsIntoPool` 在 `clsStrong` 类上同步放宽 `stagePre`/`gatePre` 预筛子串，不再让已确认开屏类的通用加载方法被粗筛淘汰。
+- **LFS 与 `LaunchAdTerminator` 防冲突与 HookRegistry 键修复**：
+  - LFS 导出 `FLEXingLaunchFlowSkipperHasHookForMethod(Method)`（窗口激活期内比对已装 `Method`），装非 route 钩前也调用 `FLEXingLaunchAdTerminatorHasInstalledMethod(Method)`。Terminator 的 S0 kind 3/4 遇到已被 LFS 挂钩的方法记 `gLATDeferredFlowKeys`、累加 `gLATS0DeferredToFlow`、写 `launchterm.s0.deferFlow` trace 并返回 YES（让位、不重试、不叠不调用前序 IMP 的 S0 钩子架空 LFS 首页推进）；反向 LFS 对已装 LAT 方法让位。Terminator `Diagnostics` 新增 `s0DeferredToFlow`。
+  - `FLEXingLATInstallEntry` 改用 `declCls = method_getDeclaringClass(m) ?: host` 计算 key（`%@%@ %@` 含 `declName`）并同时传给 `FLEXingHookRegistryInstall` 与 `FLEXingLATRegister`，修复以子类 `host` 查询却以父类 `Method` 改 IMP 时登记 key 与 `method_setImplementation` 对象不一致、多模块装卸互相覆盖的问题。
+- **`PackManager` 画像与合并**：新增 `FLEXingPackBundleLookupKeys` 统一原始键、`lowercaseString` 与忽略大小写键查找（`bundleHints` 含 `*`；`bundleProfiles` 不含 `*` 并按行 weight 取最大），修复 `bundleProfiles` 混合大小写键匹配不到的问题；本 App 精确 `hintClassTypes == 1`（排除 `*` 与他包）并入 `launchClassSet` 与 `launchClasses`，使自研开屏类自动进入 LFS 强开屏画像与 LAT 类判定。
+- **首页可见性防误判**：`FLEXingLFSHomeAlreadyVisible` 与窗口 root 收集跳过 `hidden` 或 `alpha < 0.01` 的窗口；当顶层 modal 与 root 不同且类名像开屏广告（`TerminatorClassLooksLaunch`）时返回 NO，避免「普通 root + 顶层开屏 modal」被误判为已进入首页。
+- **内置包与测试**：内置整合包版本升至 **`2.3.1`**（触发 `AutoSyncBuiltInPacks` 覆盖设备上的 `2.3.0`；插件版本仍 `3.9.0`），`launchFlow.patterns` 变为 **9** 条（`adGate` 3 / `stageEntry` 4 / `homeTransition` 1 / `completion` 1），`bundleProfiles` 仍为 `{}`；先验 621、方法模式 19、线索 1,476、类类型 412、26 条 ABC 越狱规则与 0 广告 / 0 网络规则不变；体积变为 **gzip 38,490 B / raw 223,161 B**，`Packs/` 与 App Resources 下两份 `.fxpack` 字节一致。`test_smartpacks.py` 的 Python 运行期镜像同步扩展后 **30,545 项断言全部通过、0 失败**，LOO 指标不变（方法召回 83.0%、类覆盖 87.5%、动作兼容 100%、本 App 线索召回 100%）。已做 ObjC 静态检查（括号平衡、嵌套消息、轻量泛型、反射 API 黑名单与接线断言），**未在 macOS Theos 做 ObjC 真编译、未做真机验证、未执行 git commit/push**。
+
+### v2.3（2026-12-25，包 `2.3.0`，插件 3.9.0，推理引擎 v2.3）
+
+本阶段**直接修改原生项目代码**（不只是往扩展包塞情报）：`FLEXingAdIntelligenceEngine.m`、`FLEXingPackManager.m`、`build_smartpacks.py`、`inference_mirror.py` 与 `test_smartpacks.py`。扩展包格式与 `intelligence.version` 仍为 1（未新增 schema 字段）。
+
+- **问题复盘（用户实测 `CQAdBaseAd` 的 `loadSession` 添加规则后信息流广告消失，但引擎从未推荐）**：
+  1. 构建期 `hint_bundle_of` 把 `bundleIdentifier` 全部 `.lower()`，产出 `bundleHints` 的 67 个键全是小写；而 `knowledge.adClasses` 与运行期 `NSBundle.bundleIdentifier` 保留原始大小写（如 `com.feng.New.WPForumClient`），`PackManager` 又只用原始 `bundleID` 精确查 `rawHints[bundleID]`，导致这类 App 的**精确方法线索在运行期全部丢失**（且 LOO 的 `exclude_bundle` 按原始大小写比较也会漏排混合大小写键）。
+  2. 推理引擎分支 B 把 `selectorPriors` 绑死在 `methodPatterns` 命中之后（`bestPatScore == 0` 先 return）；`loadSession` token 只有 `{load, session}`，19 条模式全不命中，先验 `[82,0,1,"nil",3]` 根本没机会参与。
+  3. ADS 只按固定子串预筛并只扫类自身方法，不向上挖「声明了源头方法的广告基类」；同 `load` 用途桶去重还会让 `loadSession` 被 `loadAdForCache` 挤掉；智能识别中心用叶子类名评估父类方法导致规则类名错挂到子类。
+- **修复与增强**：
+  - `build_smartpacks.py`：`hint_bundle_of` 只 `strip()` 保留真实大小写，`bs_valid_hint_bundle` 允许大小写字母（仍排除 `com.apple.`/`com.flex.` 前缀，大小写不敏感判断）；`exclude_bundle` 改为忽略大小写比较（LOO 不漏排）；内置整合包版本升至 **`2.3.0`**（触发 `AutoSyncBuiltInPacks` 覆盖设备上的 `2.2.0`）。
+  - `PackManager`：`_knowledgeForBundle:` 对 `bundleHints` 依次匹配原始 `bundleID`、`bundleID.lowercaseString`、忽略大小写匹配键与 `*`，旧小写包无需重装也能被新引擎读到；`knowledge` 三个 map 同步补小写回退。
+  - 推理引擎 + Python 镜像：新增 B1 强画像先验直通（`ctxLevel == 2` 且无 block 参数，上限 88）与 B2 信息流源头推理（广告关键类因果门禁 + `session/feed/data/...` 源头语义 + 排除 VC/UIView + 排除 `@?` block 参数，`@`→nil、`B/c`→NO、`v`→Skip，上限 86）；精确 hint 与源头候选独立用途桶位。
+  - ADS 广告基类上溯扫描（≤4 层非系统父类，规则落在声明基类自身）+ 智能识别中心声明基类候选（`mc.className = ownerName`、`groupTitle = "扩展包基类源头推理"`、标注覆写子类风险）。
+- **内置包与测试**：先验 621、模式 19、线索 1,476、类类型 412、launchFlow 7 条、26 条 ABC 规则与 0 广告规则 / 0 网络规则均不变；gzip 体积变为 **38,337 B** / raw **222,277 B**；LOO 指标（83.0% 方法召回、87.5% 类覆盖、100% 动作兼容、本 App 线索召回 100%）保持达标；测试断言更新为 **30,491** 项全部通过（含 `CQAdBaseAd loadSession` 端到端正例、旧小写包回退、跨 App 泛化、普通业务类/VC/UIView/block 回调反例、大小写不敏感 LOO 排除与源码接线断言）。
+
+### v2.2（2026-12-25，包 `2.2.0`，插件 3.9.0，推理引擎仍 v2.1）
+
+- **新增 `intelligence.launchFlow`**：`schemaVersion` 与 `intelligence.version` 保持 1；支持 `version / windowSeconds / maxStageSkips / patterns / bundleProfiles` 白名单归一化、`_computeTargetBundlesForPack` 目标集合合并、`_knowledgeForBundle:` 多包合并（`result[@"launchFlow"]` 顶层输出）以及 `FLEXingPackLaunchFlowForBundle` / `FLEXingPackHasLaunchFlowProfileForBundle` C 接口与 `_statsForPack` 的 `launchFlowPatterns` / `launchFlowProfiles` 统计。
+- **新增运行时 `FLEXingLaunchFlowSkipper.h/.m`**：`adGate`（返回 NO 不耗跳过预算）+ `stageEntry`（跳原实现并异步推进 completion block → delegate 完成回调 → 严格 0 参 homeTransition）+ 窄门禁 `presentViewController:` / `setRootViewController:` 拦截；支持顺序多套广告预算内连续跳过，全部钩子走 `FLEXingHookRegistry`，带 ABI/类型安全、去重、次数上限、窗口原子开关与「上次未稳定仅本次冷却一次、下次自动恢复」保护。只在 TWEAK 编译集编译一次。
+- **接线**：`Tweak.xm` `%ctor` 早期开屏开关判断、`RuleInstaller` 安装 / 热重载调和 / adskipOnly / 安全模式 teardown / `uninstallAll`（刻意不进未准入 `_teardownAllModules` 清单）、`AdDiagnostics` 新增 `launchFlowSkipper` 报告段；管理端单 App 开关更名为「启动广告处理」并同步精确 profile 默认开启的 UI 显示与说明；包列表/详情页展示 launchFlow 模式数与精确画像 App 数。
+- **内置包 `2.2.0`**：新增 7 条策展通用 `launchFlow` 模式（覆盖 4 种 role，含 `showKaiPingAd` 拆词模式），`bundleProfiles` 保持 `{}` 不伪造精确路由；体积变为 gzip 39,508 B / raw 222,222 B，先验/模式/线索/画像与 26 条 ABC 规则、0 广告规则、0 网络规则保持不变。
+- **测试与审查加固**：`test_smartpacks.py` 新增 launchFlow Schema、Python 归一化/合并/匹配/开关镜像、正反例与源码接线/静态检查断言，总断言 **30,472** 项全部通过。代码复核阶段修正了两处运行时隐患：分词器误传已小写的 `selLower`（会导致 camelCase token 合并而匹配不到 `splash` 等词）改为传 `selName`；钩子 label 格式化 `%@` 误传 `const char *` 改为 `%s`。
 
 ### v2.1（2026-12-25，包 `2.1.0`，引擎 v2.1）
 
@@ -602,9 +830,15 @@ v2.1 新增单测段落覆盖：
 
 - 归属与账本逻辑在 `FLEXingPackManager.m`、`FLEXingRuleStore.m`、`FLEXingNetworkRuleStore.m`、`PackViewController.m`；改完保持「注入进程只读」「卸载只删本包归属规则与账本 UUID」「用户手动删除不复活」三条不变量，并保留对应测试断言。
 
-### 15.6 发布前检查
+### 15.6 改 `launchFlow` 模式或运行时跳过器
+
+1. 通用模式改 `tools/build_smartpacks.py` 的 `curated_launch_flow()`；改完同步 `Shared/FLEXingPackManager.m` 的 `FLEXingPackNormalizeLaunchFlowBlock`（白名单字段、`returnChars`、`maxParams`、role 集合）与合并逻辑。
+2. 运行期改 `Patches/FLEXingLaunchFlowSkipper.m` 时必须同步本文件 §4.3（匹配语义）与 §7.1（状态推进、去重/上限、窄门禁）；新增/修改模式子串时同步检查扫描预筛 `stagePre` / `gatePre`，避免模式能匹配但预筛漏掉。
+3. 同步 `tools/test_smartpacks.py` 的 `normalize_launch_flow` / `merge_launch_flow` / `lf_pattern_match_one` 镜像与正反例（特别注意分词必须传原始大小写 selector）。开关优先级改动同步 §5.3、`FLEXingAppSettingsViewController` 文案与 `Tweak.xm` 早期判断。
+
+### 15.7 发布前检查
 
 - [ ] `python3 tools/build_smartpacks.py` 退出码 0，产物字节数与 §8.2 一致或已更新文档。
-- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,301 项断言）。
+- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,472 项断言）。
 - [ ] `git status` 确认只提交源码、文档、重生成的 `.fxpack` 与 `build-manifest.json`，不含临时文件。
-- [ ] 若改动越狱 C 层或规则 ABI，在 macOS Theos / GitHub Actions 上完成真机编译与冒烟。
+- [ ] 若改动越狱 C 层、规则 ABI 或 `launchFlow` 钩子 IMP/block 调用代码，在 macOS Theos / GitHub Actions 上完成真机编译与冒烟（重点覆盖冷启动跳过、顺序多套广告、显式关闭开关与安全模式路径）。

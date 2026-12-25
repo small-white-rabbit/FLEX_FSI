@@ -19,6 +19,7 @@
 #import "FLEXingHitReporter.h"
 #import "FLEXingGlobalAdScoutController.h"
 #import "FLEXingLaunchAdTerminator.h"
+#import "FLEXingLaunchFlowSkipper.h"
 #import "FLEXingPageAdSlotTakeover.h"
 #import "FLEXingAdConfigRewriter.h"
 #import "Shared/FLEXingConfig.h"
@@ -342,6 +343,11 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // 否则用户只为某 App 打开「备用跳过」而关掉规则时，watcher 永远不会被启动。
     // 内部 dispatch_once，ctor 里两个调用点重复触发也不会重复武装。
     FLEXingStartLaunchSkipWatcher(bundleID);
+    // 启动流程级跳过（LaunchFlowSkipper）：与 watcher 一样位于 admission 门禁之前，
+    // 使「只开启动广告处理、未授权去广告规则」的 App 也能生效；模块内部自行判断
+    // AdSkipFallbackEnabled 显式关闭、launchFlow 画像/开关默认与 LaunchGuard 安全模式。
+    // 注意它故意不放进 _teardownAllModulesOnMain 清单，避免未准入分支随后把它拆掉。
+    FLEXingLaunchFlowSkipperInstallForBundle(bundleID);
 
     // ── 序 1：总准入（1.7.28 显式授权）────────────────────────────────────
     // 这里必须用 FLEXingIsBundleAdmittedForPatches 而不是
@@ -353,7 +359,8 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
         // 2.3.61：只开「开屏处理（备用跳过）」、没开 FLEX / 补丁的 App 也会走到这里——
         // 上面的 watcher 已经武装，旧文案仍写「已跳过：未授权」会把实际在跑的备用跳过
         // 说成被跳过。这里单独判出来：注入成功，只是仅备用跳过、0 条规则。
-        BOOL adskipOnly = FLEXingIsAdSkipFallbackEnabledForBundle(bundleID) &&
+        BOOL adskipOnly = (FLEXingIsAdSkipFallbackEnabledForBundle(bundleID) ||
+                           FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)) &&
                           !FLEXingIsBundleEnabled(bundleID);
         if (adskipOnly) {
             FLEXingTraceLaunch(@"launch.summary", @"注入成功：仅启用开屏备用跳过（0 条规则）");
@@ -398,6 +405,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
         [[FLEXingPullPosterGuard sharedGuard] stop];
         [FLEXingHitReporter stop];
         FLEXingLaunchAdTerminatorTeardown();
+        FLEXingLaunchFlowSkipperTeardown();
         [[FLEXingPageAdSlotTakeover sharedTakeover] stop];
         [self _registerDarwinListener];   // 用户退出安全模式后仍能热重载
         return;
@@ -653,6 +661,9 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
 - (void)_performReloadRules {
     NSString *bundleID = self.currentBundleID;
     if (!bundleID) return;
+    // 开关 / 包生效状态 / 安全模式变化统一先调和流程跳过器（不满足条件时它会自行卸载）。
+    // 冷启动窗口外 Install 会判定 late 并保持关闭，不会运行中追加新钩子。
+    FLEXingLaunchFlowSkipperInstallForBundle(bundleID);
 
     // 运行中撤销授权（关闭规则开关 / 取消应用加载勾选）时立即卸载，
     // 而不是等下次启动。门禁与 installForCurrentBundle 保持一致。
@@ -930,6 +941,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
 }
 
 - (void)uninstallAll {
+    FLEXingLaunchFlowSkipperTeardown();
     [self _teardownAllModules];
     // 只卸运行态，不清用户配置：下次 reloadRules 会按 plist 恢复。
     [FLEXingNetworkAdBlocker setCustomBlockedHosts:@[] enabled:NO];

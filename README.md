@@ -3,7 +3,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#requirements)
-[![Version](https://img.shields.io/badge/version-3.8.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.9.0-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -705,6 +705,24 @@ FLEX_FSI/
 
 - 订阅下载新增 gzip 自动解压；`.mrs`（Clash / Mihomo 的 zstd 压缩二进制规则集，文件头 `28 B5 2F FD`）无法在当前依赖（仅 zlib）下解压，订阅与文件导入都会给出明确提示，引导改用 YAML / Classical 文本版本或把远程 URL 添加为订阅源。
 - 解析失败提示与导入确认弹窗同步列出支持的格式。
+
+**3.9.0：智能扩展包升级「启动广告流程级跳过」（`intelligence.launchFlow`），冷启动直达首页**
+
+- 智能扩展包在 `intelligence.launchFlow` 中新增四类关键方法定位模式（`adGate` 开屏准入判断 / `stageEntry` 阶段入口 / `homeTransition` 回首页路由 / `completion` 结束回调特征），并支持第三方或学习包通过 `bundleProfiles` 提供 App 级精确 `stages` / `gates` / `homes` / `completions` / `classes` 方法地图；包本身只负责寻找、定位关键方法，不伪造未验证的精确路由。
+- 新增运行期模块 `FLEXingLaunchFlowSkipper`（全部经 `FLEXingHookRegistry` 仲裁）：准入判断直接返回 NO 走宿主原生无广告分支；阶段入口跳过不耗额外点击，异步按序执行「安全 completion block（至多 2 个）→ 未进首页则调 delegate 完成/失败回调（至多 1 个）→ 0.12s 后仍未进首页则调严格 0 参 homeTransition（每次推进最多 1 个）」，支持多套开屏顺序衔接的场景；另配窄门禁 `presentViewController:` / `setRootViewController:` 拦截。
+- 开关与优先级：用户显式关闭 `AdSkipFallbackEnabled` > 安全模式 > 精确 `stages/gates` profile（默认开启）> 通用模式跟随单 App「启动广告处理」开关（原「启动广告备用跳过」，底层键名不变）。只跳过流程、不落常驻规则；提供窗口期、跳过上界、回调去重与上次未稳定自动冷却一次（下次启动自动恢复）保护。
+- 内置整合包升级 `2.3.1`（含 9 条通用 `launchFlow` 定位模式，`bundleProfiles` 为空对象；保持 621 先验、19 模式、1,476 线索、26 条农行 ABC 越狱规则、**0 广告规则、0 网络规则**）。离线回归测试覆盖 launchFlow、原生启动协同优化与信息流源头深挖（共 **30,545** 项断言通过）。
+- **启动广告原生链路优化（直接修改 `FLEXingLaunchFlowSkipper`、`FLEXingLaunchAdTerminator`、`FLEXingPackManager`，不只改扩展包）**：
+  - **精确线索多角色源头阻断**：`bundleHints` 不再只收 `action=1` 的 `stageEntry`，原生按真实 ABI 与强开屏上下文映射多角色——`ReturnValue(Boolean NO)` → `adGate`（返回 NO 走宿主无开屏分支）、`ReturnValue(Object/Null = nil)` 且返回 `@` 的加载/请求入口 → 原生内部执行角色 `sourceLoad`（返回 nil 并推进首页）、`Skip` → `stageEntry`（void）或强开屏类 `adGate`（BOOL）。通用模式不再二次淘汰这些已验证线索。
+  - **开屏源头与门控模式补全、回调防误钩**：新增 `lf-stage-generic-ad-verb`（强开屏上下文下 `loadAd` / `showVideoAd` / `loadAdData` 等通用广告动词入口）与 `lf-gate-is-ad-valid`（`isAdValid` 素材有效性门控）；`stageEntry` 模式统一排除 `success/fail/did/will` 汇报 token，回调形态 selector 一律不装钩（强开屏类上的 `fail/error/close/end/finish/cancel/timeup` 回调名仅加入 delegate 完成回调查找表，绝不把 `LoadSuccess`/`DidLoad` 当结束信号调用）。
+  - **LFS 与 `LaunchAdTerminator` 协同去重、防卡启动**：LFS 先装且具备完整首页推进状态机；`LaunchAdTerminator` 的 S0 kind 3/4 命中同一 `Method` 时让位给 LFS（不再叠 S0 不调用前序 IMP 的钩子架空推进、也不因缺 delegate fail selector 只拦截不推进而卡启动页），反向 LFS 装钩前也检查 `FLEXingLaunchAdTerminatorHasInstalledMethod`。Terminator 统一以 `method_getDeclaringClass(m)` 作为 `FLEXingHookRegistry` 的登记类，修复「子类 host 查方法、父类声明类改 IMP」导致 key 不一致、卸载互相覆盖的问题。
+  - **继承防误伤、首页可见性与画像准确性**：继承自共同基类的方法钩子（`ownerClass != host`）在热路径增加 `selfGate` 接收者上下文复核；`HomeAlreadyVisible` 跳过隐藏/低透明度窗口与「普通 root + 顶层开屏 modal」场景；`PackManager` 把本 App 精确 `hintClassTypes == 1`（排除 `*` 通配与他包）并入 `launchClasses`，并将 `bundleProfiles` 查找补齐小写与忽略大小写回退。
+- **信息流广告「关键类 → 基类 → 源头方法」深层探测（直接修改原生引擎与 PackManager，不限于扩展包）**：
+  - 修复实测根因：构建期 `bundleHints` 键被强制转小写，导致 `com.feng.New.WPForumClient` 等混合大小写 bundleID 的精确线索在运行期全部查不到（如用户实测有效的 `CQAdBaseAd` 下 `loadSession`）。构建期改为保留 bundleID 原始大小写，PackManager 读取增加小写与忽略大小写回退以兼容已安装旧包。
+  - 原生推理引擎新增两条强因果分支：① **强画像先验直通**（`ctxLevel == 2` 的广告类中，`support >= 2` 的安全先验无需 `methodPatterns` 先命中即可产出建议）；② **信息流源头方法识别**（广告关键类/基类上的会话或数据加载入口，如 `loadSession`：返回对象给 `nil`、BOOL 给 `NO`、无 block 参数的安全 void 给 `Skip`）。镜像脚本 `inference_mirror.py` 同步对齐。
+  - 因果约束：规则落在哪个类至关重要——只认强广告画像类或类名带 ad 核心 token 的关键基类；普通业务类（如 `UserManager`）同名 `loadSession` 一律不推荐；排除 UIViewController / UIView 子类，排除参数带 block（`@?`）的方法以防跳过回调导致宿主 loading 卡死；未实测泛化候选置信度封顶 88/86（<90 不触发 ADS 默认勾选），本 App 实测线索保持高置信。
+  - ADS 全局探索新增**广告基类上溯**（沿广告子类父类链向上找非系统广告基类并作为独立种子类扫描，让规则挂在真正声明 `loadSession` 的基类上）；智能识别中心补充声明基类源头候选（`className` 修正为声明基类名并标注覆写子类风险）。
+- 版本 3.9.0（control / Info.plist / README 徽章+章节）。说明：本机为 Windows 离线环境，已完成 Python 回归与 ObjC 静态检查，Objective-C 编译与真机验证需经 macOS Theos / GitHub Actions CI 完成。详见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)。
 
 **3.8.0：新增智能扩展包（`.fxpack`）与广告识别推理引擎**
 

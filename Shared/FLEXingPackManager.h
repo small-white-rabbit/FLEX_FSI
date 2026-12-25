@@ -62,6 +62,21 @@ BOOL FLEXingPackIsLaunchClass(NSString * _Nullable bundleID, NSString * _Nullabl
 /// 未安装或未启用任何含 intelligence 的包时返回空字典 @{}。
 NSDictionary<NSString *, id> *FLEXingPackIntelligenceForBundle(NSString * _Nullable bundleID);
 
+/// 当前 App 生效扩展包合并后的启动广告「流程级跳过」模型（intelligence.launchFlow）：
+/// @{
+///   hasLaunchFlow: @YES,
+///   hasBundleProfile: BOOL,        // 是否存在当前 bundle 的精确方法画像（仅含 classes 不算）
+///   windowSeconds: NSNumber,       // 冷启动流程接管窗口（4~30 秒，默认 12）
+///   maxStageSkips: NSNumber,       // 窗口内阶段跳过预算（1~20，默认 8）
+///   patterns: [ @{ id, label, role, score, tokensAny, tokensAll, tokensNot, substringsAny, returnChars, maxParams } ],
+///   stages / gates / homes / completions: [ @{ className, selector, isClassMethod, weight, source } ],
+///   classes: [ NSString ]          // 精确画像补充的强开屏广告类名
+/// }
+/// 未安装或未启用任何带 launchFlow 的包时返回空字典 @{}。
+NSDictionary<NSString *, id> *FLEXingPackLaunchFlowForBundle(NSString * _Nullable bundleID);
+/// 是否存在当前 bundle 的可执行精确 bundleProfiles 方法条目。
+BOOL FLEXingPackHasLaunchFlowProfileForBundle(NSString * _Nullable bundleID);
+
 #ifdef __cplusplus
 }
 #endif

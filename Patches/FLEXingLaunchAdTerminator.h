@@ -23,6 +23,7 @@
 //
 
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -61,6 +62,9 @@ void FLEXingLaunchAdTerminatorNoteEndedObject(id _Nullable object);
 
 /// 类名是否像开屏 / 广告载体（launch 词表 + AD 整词 + SDK 前缀 + 外部情报）。
 BOOL FLEXingLaunchAdTerminatorClassLooksLaunch(NSString * _Nullable className);
+
+/// 指定 Method 是否已被本模块 S0 / 强力档钩子接管（供 LaunchFlowSkipper 协同避让）。
+BOOL FLEXingLaunchAdTerminatorHasInstalledMethod(Method _Nullable method);
 
 /// 诊断：装了哪些钩子、拦截 / 回调 / fire 次数、降级状态。
 NSDictionary<NSString *, id> *FLEXingLaunchAdTerminatorDiagnostics(void);

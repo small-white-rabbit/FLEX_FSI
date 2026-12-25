@@ -1172,14 +1172,14 @@ def build_selector_priors(measured: List[Dict[str, Any]], flex3_rules: List[Dict
         if not isinstance(r, dict) or r.get("layer") != 1:
             continue
         b = hint_bundle_of(r)
-        if not b or (exclude_bundle and b == exclude_bundle):
+        if not b or (exclude_bundle and b.lower() == exclude_bundle.lower()):
             continue
         e = normalize_intel_rule(r, 95, "实测规则验证")
         if e:
             combos[e[1]][(e[3], e[4], e[5] or "")] += 3
     for r in flex3_rules:
         b = hint_bundle_of(r)
-        if not b or (exclude_bundle and b == exclude_bundle):
+        if not b or (exclude_bundle and b.lower() == exclude_bundle.lower()):
             continue
         e = normalize_intel_rule(r, 85, "Flex3 补丁线索")
         if e:
@@ -1202,19 +1202,19 @@ def build_selector_priors(measured: List[Dict[str, Any]], flex3_rules: List[Dict
 
 
 def bs_valid_hint_bundle(b: Any) -> bool:
-    """线索/先验允许的 bundle：合法、含点、非系统、且必须是规范小写（大小写混写视为脏数据）。"""
-    return isinstance(b, str) and b == b.strip() and b == b.lower() and is_valid_bundle(b) and "." in b \
-        and not b.startswith(("com.apple.", "com.flex."))
+    """线索/先验允许的 bundle：合法、含点、非系统，保留真实大小写（iOS bundleID 区分大小写）。"""
+    return isinstance(b, str) and b == b.strip() and is_valid_bundle(b) and "." in b \
+        and not b.lower().startswith(("com.apple.", "com.flex."))
 
 
 def hint_bundle_of(r: Any) -> str:
-    """取一条参考规则的规范 bundle：去空白并小写化（如脏数据 Com.xxx -> com.xxx），不合法返回空串。"""
+    """取一条参考规则的真实 bundleID：只去首尾空白、不转小写（如 com.feng.New.WPForumClient），不合法返回空串。"""
     if not isinstance(r, dict):
         return ""
     b = r.get("bundleIdentifier")
     if not isinstance(b, str):
         return ""
-    b = b.strip().lower()
+    b = b.strip()
     return b if bs_valid_hint_bundle(b) else ""
 
 
@@ -1229,7 +1229,7 @@ def build_bundle_hints(measured: List[Dict[str, Any]], flex3_rules: List[Dict[st
             b = hint_bundle_of(r)
             if not b:
                 continue
-            if exclude_bundle and b == exclude_bundle:
+            if exclude_bundle and b.lower() == exclude_bundle.lower():
                 continue
             e = normalize_intel_rule(r, weight, source)
             if not e:
@@ -1265,6 +1265,146 @@ def build_bundle_hints(measured: List[Dict[str, Any]], flex3_rules: List[Dict[st
     return out
 
 
+def curated_launch_flow() -> Dict[str, Any]:
+    """启动广告「流程级跳过」通用模式（intelligence.launchFlow）。
+
+    扩展包只负责提供「如何定位四类关键方法」的情报，不伪造未验证的 App 精确路由：
+      - adGate：开屏准入/素材有效性判断（返回 B/c，运行期返回 NO，让宿主走原生无广告分支）；
+      - stageEntry：开屏流程阶段入口（多为 void，跳过原实现并推进状态机；精确线索与上下文门禁共同决定）。
+      - homeTransition：回首页路由方法（严格 0 参数 void，宿主未自行推进时调用）；
+      - completion：delegate 完成/关闭/失败回调特征（不 hook 这些回调，用来在 delegate 上找匹配 selector）。
+    bundleProfiles 预留给第三方/学习包提供精确 App 方法地图，格式为紧凑数组
+    [className, selector, isClassMethod(0/1), weight(30~100)]。
+    """
+    flow_noise = [
+        "close", "dismiss", "skip", "timer", "countdown", "tick", "click", "tap",
+        "delegate", "callback", "analytics", "track", "report", "layout", "observer", "notif",
+    ]
+    gate_noise = flow_noise + ["interstitial", "reward", "rewarded", "banner", "native", "feed"]
+    # flow_noise 16 项 + 回调汇报噪声 4 项 = 20 项（不超过 PackManager tokensNot 20 项上限）
+    stage_cb_noise = flow_noise + ["success", "fail", "did", "will"]
+    pats: List[Dict[str, Any]] = [
+        {
+            "id": "lf-gate-splash-bool",
+            "label": "开屏/启动广告准入判断",
+            "role": "adGate",
+            "score": 92,
+            "tokensAny": ["splash", "kaiping", "launchad"],
+            "tokensAll": [],
+            "tokensNot": gate_noise,
+            "substringsAny": [],
+            "returnChars": ["B", "c"],
+            "maxParams": 1,
+        },
+        {
+            "id": "lf-gate-ad-can-should",
+            "label": "广告展示条件判断（限定开屏类上下文）",
+            "role": "adGate",
+            "score": 88,
+            "tokensAny": ["ad", "ads", "advert"],
+            "tokensAll": [],
+            "tokensNot": gate_noise,
+            "substringsAny": ["canshow", "shouldshow", "canlaunch", "shouldlaunch", "allowshow", "candisplay", "shoulddisplay"],
+            "returnChars": ["B", "c"],
+            "maxParams": 2,
+        },
+        {
+            "id": "lf-stage-show-splash",
+            "label": "展示/启动开屏流程入口",
+            "role": "stageEntry",
+            "score": 93,
+            "tokensAny": ["splash", "kaiping", "launchad", "openscreen"],
+            "tokensAll": [],
+            "tokensNot": stage_cb_noise,
+            "substringsAny": ["show", "present", "display", "start", "open", "run", "play", "setup", "begin"],
+            "returnChars": ["v"],
+            "maxParams": 5,
+        },
+        {
+            "id": "lf-stage-start-launchad",
+            "label": "启动广告阶段入口（startAd / showStartAd 等）",
+            "role": "stageEntry",
+            "score": 90,
+            "tokensAny": ["ad", "ads", "advert"],
+            "tokensAll": [],
+            "tokensNot": stage_cb_noise,
+            "substringsAny": ["startad", "showstartad", "showlaunchad", "presentlaunchad", "displaylaunchad",
+                              "launchad", "loadandshow", "loadanddisplay", "startrouterad"],
+            "returnChars": ["v"],
+            "maxParams": 5,
+        },
+        {
+            "id": "lf-stage-kai-ping",
+            "label": "KaiPing 拆词阶段入口（showKaiPingAd 等）",
+            "role": "stageEntry",
+            "score": 91,
+            "tokensAny": [],
+            "tokensAll": ["kai", "ping"],
+            "tokensNot": stage_cb_noise,
+            "substringsAny": ["show", "present", "display", "start", "open", "load", "begin"],
+            "returnChars": ["v"],
+            "maxParams": 5,
+        },
+        {
+            "id": "lf-stage-generic-ad-verb",
+            "label": "开屏类上下文内的通用广告加载/展示入口（loadAd / showAd / loadAdData 等）",
+            "role": "stageEntry",
+            "score": 80,
+            "tokensAny": ["ad", "ads", "advert"],
+            "tokensAll": [],
+            "tokensNot": stage_cb_noise,
+            "substringsAny": ["load", "show", "display", "present", "request", "fetch", "start", "preload", "open"],
+            "returnChars": ["v"],
+            "maxParams": 5,
+        },
+        {
+            "id": "lf-gate-is-ad-valid",
+            "label": "开屏素材有效性判断（isAdValid，仅开屏类上下文生效）",
+            "role": "adGate",
+            "score": 85,
+            "tokensAny": [],
+            "tokensAll": ["is", "ad", "valid"],
+            "tokensNot": [],
+            "substringsAny": [],
+            "returnChars": ["B", "c"],
+            "maxParams": 1,
+        },
+        {
+            "id": "lf-home-enter",
+            "label": "直达首页/主界面路由（0 参数 void）",
+            "role": "homeTransition",
+            "score": 88,
+            "tokensAny": [],
+            "tokensAll": [],
+            "tokensNot": ["ad", "ads", "splash", "interstitial", "reward", "banner"],
+            "substringsAny": ["entermain", "enterhome", "gotohome", "switchtohome", "switchtomain",
+                              "gotomain", "jumptomain", "maininterface", "tomainpage", "showmainpage"],
+            "returnChars": ["v"],
+            "maxParams": 0,
+        },
+        {
+            "id": "lf-completion-ad-end",
+            "label": "开屏广告结束/关闭/失败 delegate 回调",
+            "role": "completion",
+            "score": 80,
+            "tokensAny": ["ad", "ads", "splash", "advert"],
+            "tokensAll": [],
+            "tokensNot": ["will", "should", "render", "click", "countdown", "timer", "loadstart"],
+            "substringsAny": ["finish", "didclose", "didend", "complete", "fail", "error", "dismiss", "timeup", "skip"],
+            "returnChars": ["v"],
+            "maxParams": 2,
+        },
+    ]
+    pats.sort(key=lambda p: (-p["score"], p["id"]))
+    return {
+        "version": 1,
+        "windowSeconds": 12,
+        "maxStageSkips": 8,
+        "patterns": pats,
+        "bundleProfiles": {},
+    }
+
+
 def build_intelligence_block(measured: List[Dict[str, Any]], flex3_rules: List[Dict[str, Any]],
                              exclude_bundle: Optional[str] = None) -> Dict[str, Any]:
     intel: Dict[str, Any] = {
@@ -1272,6 +1412,7 @@ def build_intelligence_block(measured: List[Dict[str, Any]], flex3_rules: List[D
         "selectorPriors": build_selector_priors(measured, flex3_rules, exclude_bundle),
         "methodPatterns": curated_method_patterns(),
         "bundleHints": build_bundle_hints(measured, flex3_rules, exclude_bundle),
+        "launchFlow": curated_launch_flow(),
     }
     return intel
 
@@ -1291,6 +1432,7 @@ def build_pack_ad_intelligence_engine(knowledge_pack: Dict[str, Any], measured: 
     stats["intel_hint_bundles"] = len(hints)
     stats["intel_hint_methods"] = hint_m_total
     stats["intel_hint_class_types"] = hint_c_total
+    stats["intel_launch_flow_patterns"] = len(intel["launchFlow"]["patterns"])
 
     return {
         "format": PACK_FORMAT,
@@ -1343,6 +1485,9 @@ def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str
     pats = len(intel.get("methodPatterns") or [])
     hints = intel.get("bundleHints") or {}
     hint_m_total = sum(len(h.get("m") or []) for h in hints.values())
+    lf = intel.get("launchFlow") or {}
+    lf_pats = len(lf.get("patterns") or [])
+    lf_profiles = len(lf.get("bundleProfiles") or {})
 
     stats["unified_builtin_method_rules"] = len(abc_rules)
     stats["unified_builtin_templates"] = len(jb_g.get("methodTemplates") or [])
@@ -1351,12 +1496,14 @@ def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str
     return {
         "format": PACK_FORMAT,
         "id": "flexing-smart-pack-cn",
-        "version": "2.1.0",
-        "title": "FLEXing 智能增强包（广告识别推理 + 越狱兼容）",
+        "version": "2.3.1",
+        "title": "FLEXing 智能增强包（广告识别推理 + 启动流程跳过 + 越狱兼容）",
         "summary": (
             f"内置唯一整合包（0 条广告拦截规则、0 网络规则）：① 识别推理情报（{priors} 个 selector 先验、{pats} 条方法模式、"
-            f"{len(hints)} 个 App 的 {hint_m_total} 条方法线索）与广告/开屏类画像、SDK 指纹，安装开启后增强 ADS 全局探索与智能识别中心的"
-            "关键元素 / 关键方法推理；② 内置通用越狱兼容模板（手动绑定 App 后生效）与农行 ABC 专项越狱规则（只作用于农行 App）。"
+            f"{len(hints)} 个 App 的 {hint_m_total} 条方法线索，bundleID 保留原始大小写）与广告/开屏类画像、SDK 指纹，配合广告基类源头会话/加载推理增强 ADS 全局探索与智能识别中心；"
+            f"② 启动流程跳过情报 launchFlow（{lf_pats} 条 adGate/stageEntry/homeTransition/completion 模式、{lf_profiles} 个精确 App 画像），"
+            "配合运行期状态机把「冷启动→开屏→首页」推进为「冷启动→首页」，并支持顺序多套开屏；"
+            "③ 内置通用越狱兼容模板（手动绑定 App 后生效）与农行 ABC 专项越狱规则（只作用于农行 App）。"
         ),
         "category": "mixed",
         "author": "FLEXing 内置",
@@ -1372,6 +1519,7 @@ def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str
             "profiles": jb_a.get("profiles") or {},
             "notes": [
                 "广告识别推理由 intelligence 提供：开启后对所有已授权注入的 App 生效，只增强 ADS 与智能识别中心的候选推荐，不写入任何广告拦截规则。",
+                "intelligence.launchFlow 提供启动流程关键方法定位模式：在单 App 开启「启动广告处理」（AdSkipFallbackEnabled）或含精确 bundleProfiles 画像时生效，不写入常驻规则，安全模式/时间窗外自动停用。",
                 f"包内 {len(abc_rules)} 条越狱兼容规则与专属 C 路径画像仅作用于 {abc_bundle}，可在「按 App 生效状态」里单独关闭。",
                 "其它 App 需要通用越狱兼容时，在下方「越狱规则模板绑定」里手动绑定目标 App：绑定后会实例化 fileExistsAtPath: / canOpenURL: 条件规则并开启通用 C 路径隐藏。",
                 "C 层路径隐藏只匹配以 / 开头的路径并放行 flexing/libflex 等自身文件；通用包不自动 Hook sysctl 或 dyld 镜像枚举。",
@@ -1457,6 +1605,8 @@ def main() -> int:
             "methodPatterns": len(intel.get("methodPatterns") or []),
             "hintBundles": len(bh),
             "hintMethods": sum(len(h.get("m") or []) for h in bh.values()),
+            "launchFlowPatterns": len((intel.get("launchFlow") or {}).get("patterns") or []),
+            "launchFlowProfiles": len((intel.get("launchFlow") or {}).get("bundleProfiles") or {}),
             "rawBytes": raw_len,
             "gzipBytes": gz_len,
         }

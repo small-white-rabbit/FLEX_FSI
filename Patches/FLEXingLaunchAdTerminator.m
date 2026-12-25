@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingLaunchAdTerminator.h"
+#import "FLEXingLaunchFlowSkipper.h"
 #import "FLEXingHookRegistry.h"
 #import "Shared/FLEXingConfig.h"
 #import "Shared/FLEXingExternalAdLexicon.h"
@@ -17,6 +18,8 @@ static const NSTimeInterval kFLEXingLATStableDelay = 8.0;
 #pragma mark - 统计
 
 static NSInteger gLATS0Installed = 0;
+static NSInteger gLATS0DeferredToFlow = 0;
+static NSMutableSet<NSString *> *gLATDeferredFlowKeys = nil;
 static NSInteger gLATStrongInstalled = 0;
 static NSInteger gLATS0Intercepts = 0;
 static NSInteger gLATFailCallbacks = 0;
@@ -418,6 +421,14 @@ static IMP FLEXingLATMakeIMP(Method m, NSInteger kind, NSString *label) {
     }
 }
 
+BOOL FLEXingLaunchAdTerminatorHasInstalledMethod(Method method) {
+    if (!method) return NO;
+    for (FLEXingLATHook *h in FLEXingLATHooks()) {
+        if (!h.timerHook && h.method == method) return YES;
+    }
+    return NO;
+}
+
 static BOOL FLEXingLATInstallEntry(NSDictionary *entry, NSString *tier) {
     NSString *className = entry[@"class"];
     NSString *selName = entry[@"selector"];
@@ -425,18 +436,40 @@ static BOOL FLEXingLATInstallEntry(NSDictionary *entry, NSString *tier) {
     if (className.length == 0 || selName.length == 0 || kind <= 0) return NO;
     BOOL meta = [className hasPrefix:@"+"];
     NSString *bare = meta ? [className substringFromIndex:1] : className;
-    NSString *key = [NSString stringWithFormat:@"%@%@ %@", meta ? @"+" : @"-", bare, selName];
-    if ([FLEXingLATInstalledKeys() containsObject:key]) return NO;
     Class host = objc_getClass(bare.UTF8String);
     if (!host) return NO;
     Class lookup = meta ? object_getClass(host) : host;
-    Method m = FLEXingLATFindMethod(lookup, NSSelectorFromString(selName));
+    SEL sel = NSSelectorFromString(selName);
+    Method m = FLEXingLATFindMethod(lookup, sel);
     if (!m) return NO;
+    // HookRegistry 的 key 由 (class, sel, isClassMethod) 组成，而 method_setImplementation 改的是
+    // Method 所属声明类。继承方法若用子类 host 注册会产生两条不同 key 的链操作同一个 IMP，
+    // 卸载时互相覆盖。统一用 method_getDeclaringClass 保证装/卸与 LaunchFlowSkipper 同 key。
+    Class declCls = method_getDeclaringClass(m) ?: host;
+    const char *declCN = class_getName(declCls);
+    NSString *declName = declCN ? @(declCN) : bare;
+    NSString *key = [NSString stringWithFormat:@"%@%@ %@", meta ? @"+" : @"-", declName, selName];
+    if ([FLEXingLATInstalledKeys() containsObject:key]) return NO;
+
+    // S0 加载/展示拦截与 LaunchFlowSkipper 的阶段跳过职责重叠。LFS 已接管该入口时由 LFS
+    // 负责「跳过 + 调 completion block / delegate 失败回调 + 推进首页」完整状态机；
+    // 若 S0 再叠一层且不调用链顶前一个 IMP，LFS 推进会被架空，宿主找不到失败回调时反卡启动页。
+    // 返回 YES 告知调用方无需进 pending 重试；LFS 窗口结束或拆除后由 LFS 让位回调自行透传。
+    if ((kind == 3 || kind == 4) && FLEXingLaunchFlowSkipperHasHookForMethod(m)) {
+        if (!gLATDeferredFlowKeys) gLATDeferredFlowKeys = [NSMutableSet set];
+        if (![gLATDeferredFlowKeys containsObject:key]) {
+            [gLATDeferredFlowKeys addObject:key];
+            gLATS0DeferredToFlow++;
+            FLEXingLATNote(@"launchterm.s0.deferFlow", [NSString stringWithFormat:@"%@ %@ (%@)", tier, key, declName]);
+        }
+        return YES;
+    }
+
     IMP imp = FLEXingLATMakeIMP(m, kind, key);
     if (!imp) return NO;
-    IMP orig = FLEXingHookRegistryInstall(m, host, NSSelectorFromString(selName), meta, key, imp);
+    IMP orig = FLEXingHookRegistryInstall(m, declCls, sel, meta, key, imp);
     if (!orig) return NO;
-    FLEXingLATRegister(m, orig, key, NO, host, NSSelectorFromString(selName), meta);
+    FLEXingLATRegister(m, orig, key, NO, declCls, sel, meta);
     [FLEXingLATInstalledKeys() addObject:key];
     FLEXingLATNote(@"launchterm.install", [NSString stringWithFormat:@"%@ %@ kind=%ld", tier, key, (long)kind]);
     return YES;
@@ -689,6 +722,8 @@ void FLEXingLaunchAdTerminatorTeardown(void) {
     gLATRetryCancelled = YES;
     gLATTimerArmed = NO;
     gLATS0Installed = 0;
+    gLATS0DeferredToFlow = 0;
+    [gLATDeferredFlowKeys removeAllObjects];
     gLATStrongInstalled = 0;
     gLATRuleHandledLaunch = NO;
 }
@@ -1123,6 +1158,7 @@ NSDictionary<NSString *, id> *FLEXingLaunchAdTerminatorDiagnostics(void) {
     for (FLEXingLATHook *h in FLEXingLATHooks()) if (hooks.count < 80) [hooks addObject:h.label ?: @""];
     return @{
         @"s0Installed": @(gLATS0Installed),
+        @"s0DeferredToFlow": @(gLATS0DeferredToFlow),
         @"strongInstalled": @(gLATStrongInstalled),
         @"s0Disabled": @(gLATS0Disabled),
         @"strongDisabled": @(gLATStrongDisabled),

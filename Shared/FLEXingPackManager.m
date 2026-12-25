@@ -328,6 +328,130 @@ static NSString *FLEXingPackNormalizeActionValue(NSInteger action, NSInteger val
     return (v.length > 0 && v.length <= 200) ? v : @"0";
 }
 
+static NSSet<NSString *> *FLEXingPackLaunchFlowRoleSet(void) {
+    static NSSet *roles = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        roles = [NSSet setWithArray:@[@"adGate", @"stageEntry", @"homeTransition", @"completion"]];
+    });
+    return roles;
+}
+
+static BOOL FLEXingPackLaunchFlowValidName(NSString *s, BOOL selector) {
+    if (![s isKindOfClass:NSString.class] || s.length < 2 || s.length > (selector ? 160 : 200)) return NO;
+    NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    if ([s rangeOfCharacterFromSet:ws].location != NSNotFound) return NO;
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        BOOL ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '_' || c == '.' || (selector && c == ':');
+        if (!ok) return NO;
+    }
+    return YES;
+}
+
+static NSArray<NSArray *> *FLEXingPackNormalizeLaunchFlowRows(id raw) {
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<NSArray *> *rows = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id item in (NSArray *)raw) {
+        if (rows.count >= 80) break;
+        if (![item isKindOfClass:NSArray.class]) continue;
+        NSArray *r = (NSArray *)item;
+        if (r.count < 3) continue;
+        NSString *cls = FLEXingPackTrimmedString(r[0]);
+        NSString *sel = FLEXingPackTrimmedString(r[1]);
+        if (!FLEXingPackLaunchFlowValidName(cls, NO) || !FLEXingPackLaunchFlowValidName(sel, YES)) continue;
+        NSInteger isCM = [r[2] respondsToSelector:@selector(integerValue)] ? [r[2] integerValue] : 0;
+        NSInteger weight = (r.count > 3 && [r[3] respondsToSelector:@selector(integerValue)]) ? [r[3] integerValue] : 85;
+        if (weight < 30 || weight > 100) weight = 85;
+        NSString *key = [NSString stringWithFormat:@"%ld|%@|%@", (long)(isCM != 0), cls, sel];
+        if ([seen containsObject:key]) continue;
+        [seen addObject:key];
+        [rows addObject:@[cls, sel, @(isCM != 0), @(weight)]];
+    }
+    return rows;
+}
+
+static NSDictionary *FLEXingPackNormalizeLaunchFlowBlock(id raw) {
+    if (![raw isKindOfClass:NSDictionary.class]) return @{};
+    NSDictionary *rl = (NSDictionary *)raw;
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    out[@"version"] = @1;
+    NSInteger windowSec = [rl[@"windowSeconds"] respondsToSelector:@selector(integerValue)]
+        ? [rl[@"windowSeconds"] integerValue] : 12;
+    if (windowSec < 4 || windowSec > 30) windowSec = 12;
+    NSInteger maxSkips = [rl[@"maxStageSkips"] respondsToSelector:@selector(integerValue)]
+        ? [rl[@"maxStageSkips"] integerValue] : 8;
+    if (maxSkips < 1 || maxSkips > 20) maxSkips = 8;
+    out[@"windowSeconds"] = @(windowSec);
+    out[@"maxStageSkips"] = @(maxSkips);
+
+    NSMutableArray *patterns = [NSMutableArray array];
+    NSMutableSet *seenPatIDs = [NSMutableSet set];
+    NSSet *roleSet = FLEXingPackLaunchFlowRoleSet();
+    NSSet *allowedRet = [NSSet setWithArray:@[@"v", @"B", @"c", @"i", @"s", @"l", @"q", @"@", @"C", @"I", @"S", @"L", @"Q"]];
+    id rawPats = rl[@"patterns"];
+    if ([rawPats isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)rawPats) {
+            if (patterns.count >= 120) break;
+            if (![item isKindOfClass:NSDictionary.class]) continue;
+            NSString *pid = FLEXingPackTrimmedString(item[@"id"]);
+            NSString *label = FLEXingPackTrimmedString(item[@"label"]);
+            NSString *role = FLEXingPackTrimmedString(item[@"role"]);
+            if (pid.length == 0 || pid.length > 60 || label.length == 0 || label.length > 80) continue;
+            if (![roleSet containsObject:role] || [seenPatIDs containsObject:pid]) continue;
+            NSArray *tokensAny = FLEXingPackStringArray(item[@"tokensAny"], 30, 1, 30, YES);
+            NSArray *tokensAll = FLEXingPackStringArray(item[@"tokensAll"], 10, 1, 30, YES);
+            NSArray *tokensNot = FLEXingPackStringArray(item[@"tokensNot"], 20, 1, 30, YES);
+            NSArray *subAny = FLEXingPackStringArray(item[@"substringsAny"], 30, 2, 40, YES);
+            if (tokensAny.count == 0 && tokensAll.count == 0 && subAny.count == 0) continue;
+            NSArray *rawRet = FLEXingPackStringArray(item[@"returnChars"], 12, 1, 2, NO);
+            NSMutableArray *retChars = [NSMutableArray array];
+            for (NSString *rc in rawRet) {
+                if ([allowedRet containsObject:rc] && ![retChars containsObject:rc]) [retChars addObject:rc];
+            }
+            NSInteger score = [item[@"score"] respondsToSelector:@selector(integerValue)] ? [item[@"score"] integerValue] : 70;
+            if (score < 10 || score > 100) score = 70;
+            NSInteger maxParams = [item[@"maxParams"] respondsToSelector:@selector(integerValue)] ? [item[@"maxParams"] integerValue] : 2;
+            if (maxParams < 0 || maxParams > 6) maxParams = 2;
+            [seenPatIDs addObject:pid];
+            [patterns addObject:@{
+                @"id": pid, @"label": label, @"role": role, @"score": @(score),
+                @"tokensAny": tokensAny, @"tokensAll": tokensAll, @"tokensNot": tokensNot,
+                @"substringsAny": subAny, @"returnChars": retChars, @"maxParams": @(maxParams),
+            }];
+        }
+    }
+    if (patterns.count > 0) out[@"patterns"] = patterns;
+
+    NSMutableDictionary *profiles = [NSMutableDictionary dictionary];
+    id rawProfiles = rl[@"bundleProfiles"];
+    if ([rawProfiles isKindOfClass:NSDictionary.class]) {
+        for (id key in (NSDictionary *)rawProfiles) {
+            NSString *bundle = FLEXingPackTrimmedString(key);
+            if (!FLEXingPackValidBundleID(bundle) || [bundle isEqualToString:@"*"]) continue;
+            id prof = ((NSDictionary *)rawProfiles)[key];
+            if (![prof isKindOfClass:NSDictionary.class]) continue;
+            NSMutableDictionary *np = [NSMutableDictionary dictionary];
+            for (NSString *srcKey in @[@"stages", @"gates", @"homes", @"completions"]) {
+                NSArray *rows = FLEXingPackNormalizeLaunchFlowRows(((NSDictionary *)prof)[srcKey]);
+                if (rows.count > 0) np[srcKey] = rows;
+            }
+            NSArray *classes = FLEXingPackStringArray(((NSDictionary *)prof)[@"classes"], 120, 2, 200, NO);
+            NSMutableArray *cleanClasses = [NSMutableArray array];
+            for (NSString *cn in classes) {
+                if (FLEXingPackLaunchFlowValidName(cn, NO)) [cleanClasses addObject:cn];
+            }
+            if (cleanClasses.count > 0) np[@"classes"] = cleanClasses;
+            if (np.count > 0) profiles[bundle] = np;
+            if (profiles.count >= 300) break;
+        }
+    }
+    if (profiles.count > 0) out[@"bundleProfiles"] = profiles;
+    return (patterns.count > 0 || profiles.count > 0) ? out : @{};
+}
+
 static NSDictionary *FLEXingPackNormalizeIntelligenceBlock(id raw) {
     if (![raw isKindOfClass:NSDictionary.class]) return @{};
     NSDictionary *ri = (NSDictionary *)raw;
@@ -463,6 +587,10 @@ static NSDictionary *FLEXingPackNormalizeIntelligenceBlock(id raw) {
         }
     }
     if (hints.count > 0) out[@"bundleHints"] = hints;
+
+    // 4) launchFlow: 启动广告流程级跳过模型（adGate / stageEntry / homeTransition / completion 模式与精确 App 画像）
+    NSDictionary *launchFlow = FLEXingPackNormalizeLaunchFlowBlock(ri[@"launchFlow"]);
+    if (launchFlow.count > 0) out[@"launchFlow"] = launchFlow;
 
     // 返回 out（其中 bundleHints 为紧凑数组，读取合并时还原成字典，节省内存与磁盘体积）。
     return out.count > 1 ? out : @{};
@@ -874,6 +1002,8 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
     NSDictionary *jb = [pack[@"jailbreak"] isKindOfClass:NSDictionary.class] ? pack[@"jailbreak"] : @{};
     NSDictionary *intel = [pack[@"intelligence"] isKindOfClass:NSDictionary.class] ? pack[@"intelligence"] : @{};
     for (NSString *b in intel[@"bundleHints"] ?: @{}) addBundle(b);
+    NSDictionary *lf = [intel[@"launchFlow"] isKindOfClass:NSDictionary.class] ? intel[@"launchFlow"] : @{};
+    for (NSString *b in lf[@"bundleProfiles"] ?: @{}) addBundle(b);
     for (NSString *b in jb[@"profiles"] ?: @{}) addBundle(b);
     for (NSString *b in jb[@"autoBundles"] ?: @[]) addBundle(b);
     for (id b in entry[@"jailbreakBindings"] ?: @{}) addBundle(b);
@@ -935,6 +1065,7 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
     for (NSDictionary *hb in [intel[@"bundleHints"] allValues]) {
         hintMethods += [hb[@"m"] count];
     }
+    NSDictionary *lf = [intel[@"launchFlow"] isKindOfClass:NSDictionary.class] ? intel[@"launchFlow"] : @{};
     return @{
         @"methodRules": @([pack[@"methodRules"] count]),
         @"networkRules": @([pack[@"networkRules"] count]),
@@ -945,6 +1076,8 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
         @"methodPatterns": @([intel[@"methodPatterns"] count]),
         @"hintBundles": @([intel[@"bundleHints"] count]),
         @"hintMethods": @(hintMethods),
+        @"launchFlowPatterns": @([lf[@"patterns"] count]),
+        @"launchFlowProfiles": @([lf[@"bundleProfiles"] count]),
         @"templates": @(templates.count),
         @"jailbreakProfiles": @(jbProfiles),
         @"installedMethodRules": @([[[FLEXingRuleStore sharedStore] subscriptionRulesForSubscriptionID:
@@ -1442,6 +1575,24 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
 
 // ── 画像查询实现（按 bundle 缓存） ──
 
+/// bundleID 在 iOS 中区分大小写，但第三方包/旧构建可能写入全小写或大小写脏键。
+/// 统一生成候选键顺序：原始大小写精确键 → 全小写兼容键 →（可选）"*" 通配键 → 忽略大小写匹配键。
+static NSArray<NSString *> *FLEXingPackBundleLookupKeys(NSDictionary *map, NSString *bundleID, BOOL includeWildcard) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:4];
+    if (![map isKindOfClass:NSDictionary.class] || bundleID.length == 0) return keys;
+    NSMutableArray<NSString *> *head = [NSMutableArray arrayWithObjects:bundleID, bundleID.lowercaseString, nil];
+    if (includeWildcard) [head addObject:@"*"];
+    for (NSString *k in head) {
+        if (![keys containsObject:k]) [keys addObject:k];
+    }
+    for (NSString *k in map) {
+        if ([k isKindOfClass:NSString.class] && [k caseInsensitiveCompare:bundleID] == NSOrderedSame && ![keys containsObject:k]) {
+            [keys addObject:k];
+        }
+    }
+    return keys;
+}
+
 - (NSDictionary *)_knowledgeForBundle:(NSString *)bundleID {
     if (bundleID.length == 0) return @{};
     [self.lock lock];
@@ -1462,6 +1613,20 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
     NSMutableDictionary<NSString *, NSNumber *> *hintClassTypes = [NSMutableDictionary dictionary];
     NSMutableArray<NSString *> *sourceTitles = [NSMutableArray array];
     BOOL hasIntel = NO;
+
+    // 启动流程跳过模型合并容器
+    NSMutableDictionary<NSString *, NSDictionary *> *lfPatternByID = [NSMutableDictionary dictionary];
+    NSDictionary<NSString *, NSString *> *lfRoleToOutKey = @{
+        @"stageEntry": @"stages", @"adGate": @"gates",
+        @"homeTransition": @"homes", @"completion": @"completions"
+    };
+    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *lfMethodMaps = [NSMutableDictionary dictionary];
+    for (NSString *outKey in lfRoleToOutKey.allValues) lfMethodMaps[outKey] = [NSMutableDictionary dictionary];
+    NSMutableOrderedSet<NSString *> *lfClassSet = [NSMutableOrderedSet orderedSet];
+    NSInteger lfWindowSeconds = 12;
+    NSInteger lfMaxStageSkips = 8;
+    BOOL hasLaunchFlow = NO;
+    BOOL hasActionableBundleProfile = NO;
 
     for (NSString *pid in packs) {
         NSDictionary *entry = packs[pid];
@@ -1495,7 +1660,8 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
                 }
             }
             NSDictionary *rawHints = [intel[@"bundleHints"] isKindOfClass:NSDictionary.class] ? intel[@"bundleHints"] : @{};
-            for (NSString *hintKey in @[bundleID, @"*"]) {
+            NSArray<NSString *> *hintKeys = FLEXingPackBundleLookupKeys(rawHints, bundleID, YES);
+            for (NSString *hintKey in hintKeys) {
                 NSDictionary *hb = [rawHints[hintKey] isKindOfClass:NSDictionary.class] ? rawHints[hintKey] : nil;
                 if (!hb) continue;
                 for (NSArray *r in hb[@"m"] ?: @[]) {
@@ -1520,11 +1686,68 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
                     }
                 }
                 NSDictionary *rawC = [hb[@"c"] isKindOfClass:NSDictionary.class] ? hb[@"c"] : @{};
+                // 精确命中本 App（非 "*" 通配）且标注为开屏广告类型（FLEXingAdTypeLaunch = 1）的类，
+                // 并入开屏类画像，供 LaunchFlowSkipper / LaunchAdTerminator 识别自研开屏封装类。
+                BOOL exactHintKey = ![hintKey isEqualToString:@"*"] && [hintKey caseInsensitiveCompare:bundleID] == NSOrderedSame;
                 for (NSString *cls in rawC) {
                     NSNumber *t = rawC[cls];
+                    if (![cls isKindOfClass:NSString.class]) continue;
                     if (!hintClassTypes[cls] || t.integerValue > hintClassTypes[cls].integerValue) {
                         hintClassTypes[cls] = t;
                     }
+                    if (exactHintKey && t.integerValue == 1 && cls.length >= 2) {
+                        [launchClassSet addObject:cls];
+                    }
+                }
+            }
+
+            // ── 合并启动流程跳过模型（intelligence.launchFlow）──
+            NSDictionary *lf = [intel[@"launchFlow"] isKindOfClass:NSDictionary.class] ? intel[@"launchFlow"] : nil;
+            if (lf.count > 0) {
+                hasLaunchFlow = YES;
+                NSInteger ws = [lf[@"windowSeconds"] respondsToSelector:@selector(integerValue)] ? [lf[@"windowSeconds"] integerValue] : 12;
+                NSInteger ms = [lf[@"maxStageSkips"] respondsToSelector:@selector(integerValue)] ? [lf[@"maxStageSkips"] integerValue] : 8;
+                if (ws >= 4 && ws <= 30 && ws > lfWindowSeconds) lfWindowSeconds = ws;
+                if (ms >= 1 && ms <= 20 && ms > lfMaxStageSkips) lfMaxStageSkips = ms;
+
+                for (NSDictionary *pat in lf[@"patterns"] ?: @[]) {
+                    NSString *patID = [pat[@"id"] isKindOfClass:NSString.class] ? pat[@"id"] : nil;
+                    if (patID.length == 0) continue;
+                    NSDictionary *old = lfPatternByID[patID];
+                    if (!old || [pat[@"score"] integerValue] > [old[@"score"] integerValue]) {
+                        lfPatternByID[patID] = pat;
+                    }
+                }
+
+                NSDictionary *rawProfiles = [lf[@"bundleProfiles"] isKindOfClass:NSDictionary.class] ? lf[@"bundleProfiles"] : @{};
+                NSArray<NSString *> *profKeys = FLEXingPackBundleLookupKeys(rawProfiles, bundleID, NO);
+                for (NSString *profKey in profKeys) {
+                NSDictionary *prof = [rawProfiles[profKey] isKindOfClass:NSDictionary.class] ? rawProfiles[profKey] : nil;
+                if (prof) {
+                    for (NSString *cls in prof[@"classes"] ?: @[]) {
+                        if ([cls isKindOfClass:NSString.class] && cls.length >= 2) [lfClassSet addObject:cls];
+                    }
+                    for (NSString *srcKey in @[@"stages", @"gates", @"homes", @"completions"]) {
+                        NSMutableDictionary *map = lfMethodMaps[srcKey];
+                        for (NSArray *row in prof[srcKey] ?: @[]) {
+                            if (![row isKindOfClass:NSArray.class] || row.count < 4) continue;
+                            NSString *cls = row[0], *sel = row[1];
+                            BOOL isCM = [row[2] boolValue];
+                            NSInteger weight = [row[3] integerValue];
+                            NSString *mkey = [NSString stringWithFormat:@"%d|%@|%@", isCM ? 1 : 0, cls, sel];
+                            NSDictionary *old = map[mkey];
+                            if (!old || weight > [old[@"weight"] integerValue]) {
+                                map[mkey] = @{
+                                    @"className": cls, @"selector": sel, @"isClassMethod": @(isCM),
+                                    @"weight": @(weight), @"source": @"bundleProfile"
+                                };
+                            }
+                            if ([srcKey isEqualToString:@"stages"] || [srcKey isEqualToString:@"gates"]) {
+                                hasActionableBundleProfile = YES;
+                            }
+                        }
+                    }
+                }
                 }
             }
         }
@@ -1535,6 +1758,7 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
             id mapObj = k[mapKey];
             if (![mapObj isKindOfClass:NSDictionary.class]) continue;
             NSArray *bundleItems = ((NSDictionary *)mapObj)[bundleID];
+            if (![bundleItems isKindOfClass:NSArray.class]) bundleItems = ((NSDictionary *)mapObj)[bundleID.lowercaseString];
             NSArray *wildItems = ((NSDictionary *)mapObj)[@"*"];
             if ([bundleItems isKindOfClass:NSArray.class]) {
                 if ([mapKey isEqualToString:@"adClasses"]) [adClassSet addObjectsFromArray:bundleItems];
@@ -1599,7 +1823,7 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
             hintByClassArr[cls] = arr;
             totalHints += arr.count;
         }
-        result[@"intelligence"] = @{
+        NSDictionary *intelOut = @{
             @"hasIntelligence": @YES,
             @"priorBySelector": [priorBySelector copy],
             @"patterns": [patList copy],
@@ -1612,6 +1836,39 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
                 @"hintClassCount": @(hintByClass.count),
                 @"hintMethodCount": @(totalHints),
             },
+        };
+        result[@"intelligence"] = intelOut;
+    }
+    if (hasLaunchFlow) {
+        NSMutableArray *lfPatterns = [NSMutableArray arrayWithArray:lfPatternByID.allValues];
+        [lfPatterns sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            NSInteger sa = [a[@"score"] integerValue], sb = [b[@"score"] integerValue];
+            if (sa != sb) return sa > sb ? NSOrderedAscending : NSOrderedDescending;
+            return [a[@"id"] compare:b[@"id"]];
+        }];
+        NSMutableDictionary *lfMethodsOut = [NSMutableDictionary dictionary];
+        for (NSString *outKey in lfMethodMaps) {
+            NSArray *vals = lfMethodMaps[outKey].allValues;
+            [vals sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                NSInteger wa = [a[@"weight"] integerValue], wb = [b[@"weight"] integerValue];
+                if (wa != wb) return wa > wb ? NSOrderedAscending : NSOrderedDescending;
+                NSComparisonResult c = [a[@"className"] compare:b[@"className"]];
+                if (c != NSOrderedSame) return c;
+                return [a[@"selector"] compare:b[@"selector"]];
+            }];
+            lfMethodsOut[outKey] = vals;
+        }
+        result[@"launchFlow"] = @{
+            @"hasLaunchFlow": @YES,
+            @"hasBundleProfile": @(hasActionableBundleProfile),
+            @"windowSeconds": @(lfWindowSeconds),
+            @"maxStageSkips": @(lfMaxStageSkips),
+            @"patterns": lfPatterns,
+            @"stages": lfMethodsOut[@"stages"] ?: @[],
+            @"gates": lfMethodsOut[@"gates"] ?: @[],
+            @"homes": lfMethodsOut[@"homes"] ?: @[],
+            @"completions": lfMethodsOut[@"completions"] ?: @[],
+            @"classes": [lfClassSet.array copy],
         };
     }
     self.knowledgeCache[bundleID] = [result copy];
@@ -1743,6 +2000,21 @@ NSDictionary<NSString *, id> *FLEXingPackIntelligenceForBundle(NSString *bundleI
         NSDictionary *intel = [[FLEXingPackManager sharedManager] _knowledgeForBundle:b][@"intelligence"];
         return [intel isKindOfClass:NSDictionary.class] ? intel : @{};
     } @catch (__unused NSException *e) { return @{}; }
+}
+
+NSDictionary<NSString *, id> *FLEXingPackLaunchFlowForBundle(NSString *bundleID) {
+    NSString *b = bundleID.length > 0 ? bundleID : NSBundle.mainBundle.bundleIdentifier;
+    if (b.length == 0) return @{};
+    @try {
+        NSDictionary *lf = [[FLEXingPackManager sharedManager] _knowledgeForBundle:b][@"launchFlow"];
+        return [lf isKindOfClass:NSDictionary.class] ? lf : @{};
+    } @catch (__unused NSException *e) { return @{}; }
+}
+
+BOOL FLEXingPackHasLaunchFlowProfileForBundle(NSString *bundleID) {
+    @try {
+        return [FLEXingPackLaunchFlowForBundle(bundleID)[@"hasBundleProfile"] boolValue];
+    } @catch (__unused NSException *e) { return NO; }
 }
 
 #pragma mark - 越狱 C 层路径隐藏运行时

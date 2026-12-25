@@ -12,6 +12,7 @@
     "intel_hint_bundles": 67,
     "intel_hint_class_types": 412,
     "intel_hint_methods": 1476,
+    "intel_launch_flow_patterns": 9,
     "intel_method_patterns": 19,
     "intel_selector_priors": 621,
     "knowledge_ad_classes_total": 475,
@@ -36,18 +37,20 @@
       "bundledInApp": true,
       "category": "mixed",
       "file": "flexing-smart-pack-cn.fxpack",
-      "gzipBytes": 38406,
+      "gzipBytes": 38490,
       "hintBundles": 67,
       "hintMethods": 1476,
       "id": "flexing-smart-pack-cn",
       "launchClasses": 237,
+      "launchFlowPatterns": 9,
+      "launchFlowProfiles": 0,
       "methodPatterns": 19,
       "methodRules": 26,
       "networkRules": 0,
-      "rawBytes": 218462,
+      "rawBytes": 223161,
       "sdkGroups": 7,
       "selectorPriors": 621,
-      "version": "2.1.0"
+      "version": "2.3.1"
     }
   ]
 }

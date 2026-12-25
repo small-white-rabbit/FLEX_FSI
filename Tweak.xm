@@ -19,6 +19,7 @@
 #import "Patches/FLEXingRuleStore.h"
 #import "Patches/FLEXingLaunchGuard.h"
 #import "Patches/FLEXingLaunchAdTerminator.h"
+#import "Patches/FLEXingLaunchFlowSkipper.h"
 #import "Patches/FLEXingLazyLoadController.h"
 #import "Patches/FLEXingViewEngine.h"
 #import <rootless.h>
@@ -845,7 +846,8 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     // 与规则。此时下面这道门禁会直接 return，installer 根本不被调用，而 watcher
     // 位于 installForCurrentBundle 最开头——错过启动窗口等于功能完全不运行。
     BOOL currentBundleAllowsAdSkipFallback =
-        FLEXingIsAdSkipFallbackEnabledForBundle(currentBundleIdentifier);
+        FLEXingIsAdSkipFallbackEnabledForBundle(currentBundleIdentifier) ||
+        FLEXingLaunchFlowSkipperShouldEnableForBundle(currentBundleIdentifier);
 
     FLEXingTraceLaunch(@"settings",
         [NSString stringWithFormat:@"prefs=%@ exists=%@ enabled=%@ patches=%@ admitted=%@ admitReason=%@ autoShow=%@ adSkipFallback=%@",

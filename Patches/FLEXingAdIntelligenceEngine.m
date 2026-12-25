@@ -1099,6 +1099,67 @@ static CGFloat FLEXingInferApplyFeedback(CGFloat confidence, NSString * __strong
     return confidence;
 }
 
+#pragma mark - 信息流源头方法深挖与强上下文先验门禁（包 v2.3.0）
+
+static NSArray<NSString *> *FLEXingInferFeedSourceVerbs(void) {
+    static NSArray<NSString *> *s = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = @[@"load", @"fetch", @"request", @"refresh", @"pull", @"start", @"begin", @"prepare"]; });
+    return s;
+}
+
+static NSArray<NSString *> *FLEXingInferFeedSourceObjects(void) {
+    static NSArray<NSString *> *s = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = @[@"session", @"feed", @"feeds", @"data", @"material", @"creative", @"inventory", @"slot"]; });
+    return s;
+}
+
+static BOOL FLEXingInferSetIntersectsArray(NSSet<NSString *> *tokens, NSArray<NSString *> *items) {
+    for (NSString *t in items) if ([tokens containsObject:t]) return YES;
+    return NO;
+}
+
+static BOOL FLEXingInferHasBlockArg(NSArray<NSString *> *args) {
+    for (NSString *at in args) if ([at containsString:@"@?"]) return YES;
+    return NO;
+}
+
+/// 信息流会话/源头加载方法语义（只针对不带 ad token 的方法；自带 ad 的由 methodPatterns 覆盖）。
+/// 与 inference_mirror._is_feed_source_selector 严格一一对应。
+static BOOL FLEXingInferIsFeedSourceSelector(NSSet<NSString *> *selTokens) {
+    static NSSet<NSString *> *excludeToks = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        excludeToks = [NSSet setWithArray:@[
+            @"image", @"images", @"icon", @"url", @"uri", @"html", @"web", @"webview",
+            @"user", @"profile", @"avatar", @"font", @"skin", @"audio", @"video", @"player",
+            @"view", @"cell", @"page", @"tab", @"menu", @"push", @"message", @"chat",
+            @"completion", @"callback", @"handler", @"block", @"success", @"fail", @"failure"
+        ]];
+    });
+    if (FLEXingInferTokensContainAdCore(selTokens)) return NO;
+    for (NSString *t in selTokens) if ([excludeToks containsObject:t]) return NO;
+    if (!FLEXingInferSetIntersectsArray(selTokens, FLEXingInferFeedSourceVerbs())) return NO;
+    NSMutableSet *hitObjs = [NSMutableSet set];
+    for (NSString *o in FLEXingInferFeedSourceObjects()) if ([selTokens containsObject:o]) [hitObjs addObject:o];
+    if (hitObjs.count == 0) return NO;
+    if (![hitObjs containsObject:@"session"] && selTokens.count > 4) return NO;
+    return YES;
+}
+
+static BOOL FLEXingInferIsReservedClassPrefix(NSString *clsName) {
+    return [clsName hasPrefix:@"UI"] || [clsName hasPrefix:@"_UI"] || [clsName hasPrefix:@"NS"] ||
+           [clsName hasPrefix:@"WK"] || [clsName hasPrefix:@"FLEX"];
+}
+
+/// 因果门禁：规则挂在哪个类上必须该类本身是广告关键类，普通业务类（如 UserManager）同名方法不触发。
+static BOOL FLEXingInferFeedSourceClassGate(NSString *clsName, NSInteger ctxLevel, BOOL isUIViewSub, BOOL isVCSub) {
+    if (isUIViewSub || isVCSub || clsName.length == 0 || FLEXingInferIsReservedClassPrefix(clsName)) return NO;
+    if (ctxLevel == 2) return YES;
+    return ctxLevel == 1 && FLEXingInferTokensContainAdCore(FLEXingInferTokens(clsName));
+}
+
 /// 对单个已定位的方法做完整推理，返回构建好的 FLEXingAdControlSuggestion（不合格返回 nil）。
 static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceModel *model,
                                                               Class cls, NSString *clsName, NSSet<NSString *> *clsTokens,
@@ -1123,6 +1184,8 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
 
     NSInteger ctxLevel = FLEXingInferClassAdContextLevel(model, cls, clsName, clsTokens, NULL);
     BOOL isUIViewSub = FLEXingInferClassIsSubclassOf(cls, UIView.class);
+    BOOL isVCSub = FLEXingInferClassIsSubclassOf(cls, UIViewController.class) || [clsName hasSuffix:@"ViewController"];
+    BOOL hasBlockArg = FLEXingInferHasBlockArg(args);
 
     // F0 / Filter 准入预计算（复用纯函数判断，不入规则对象）
     BOOL filterEligible = (ret == '@' && args.count <= 1 && (args.count == 0 || FLEXingInferArgChar(args[0]) == '@')) &&
@@ -1240,53 +1303,85 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
             }
         }
 
-        if (bestPatScore <= 0 || bestPatStrategy.length == 0) return nil;
-
-        // selector 实战先验：叠加加权并参与动作选择（仅当先验支持的动作也与当前签名匹配时）
         NSInteger priorScore = 0, priorSupport = 0;
         NSDictionary *prior = model.safePriorBySelector[selector];
         if (prior) {
             priorScore = [prior[@"score"] integerValue];
             priorSupport = [prior[@"support"] integerValue];
         }
+        NSInteger pAction = prior ? [prior[@"action"] integerValue] : -1;
+        NSInteger pVT = prior ? [prior[@"valueType"] integerValue] : 0;
+        NSString *pVal = (prior && [prior[@"value"] isKindOfClass:NSString.class]) ? prior[@"value"] : nil;
 
-        // 先验动作尝试：若先验给的策略与当前模式不冲突（同用途大类），优先用先验的具体动作值
-        plan = FLEXingInferPlanForStrategy(bestPatStrategy, selector, ret, args, insertionEligible, filterEligible, YES);
-        if (prior && priorSupport >= 2) {
-            NSInteger pAction = [prior[@"action"] integerValue];
-            NSInteger pVT = [prior[@"valueType"] integerValue];
-            NSString *pVal = [prior[@"value"] isKindOfClass:NSString.class] ? prior[@"value"] : nil;
-            // 先验动作仅在同用途方向时覆盖（防止把 Skip 请求改成无关 SetArgument）
-            BOOL sameDirection = (plan.action == pAction) ||
-                (plan.action == FLEXingRuleActionSkip && pAction == FLEXingRuleActionReturnValue && ret == '@') ||
-                (bestPatStrategy && [bestPatStrategy isEqualToString:@"safeByReturn"]);
-            if (sameDirection || (pAction == plan.action)) {
+        BOOL usedDirectBranch = NO;
+        if (bestPatScore <= 0 || bestPatStrategy.length == 0) {
+            // 分支 B1：强广告画像类内的实战先验直通（修复先验必须依赖 methodPatterns 先命中、loadSession 无法触发的问题）
+            if (prior && priorSupport >= 2 && priorScore >= 60 &&
+                (pAction == FLEXingRuleActionReturnValue || pAction == FLEXingRuleActionSkip || pAction == FLEXingRuleActionFilterAdItems) &&
+                ctxLevel == 2 && !isUIViewSub && !isVCSub && !hasBlockArg && !FLEXingInferIsReservedClassPrefix(clsName)) {
                 FLEXingInferPlan cand = FLEXingInferAdaptHintPlan(pAction, pVT, pVal, selector, ret, args, insertionEligible, filterEligible);
                 if (FLEXingInferValidatePlan(cand, model.bundleID, clsName, selector, isCM, enc, ret, args)) {
+                    NSInteger supDelta = MIN(4, MAX(0, priorSupport - 2));
+                    NSInteger cInt = MIN(88, 52 + (priorScore * 34) / 100 + supDelta * 3);
                     plan = cand;
+                    confidence = cInt;
+                    evidence = [NSString stringWithFormat:@"实战先验直通（资料支持度 %ld） · 强广告画像类因果门禁通过，仅在广告关键类内生效，非广告业务类同名方法不推荐", (long)priorSupport];
+                    usedDirectBranch = YES;
                 }
             }
-        }
 
-        if (!FLEXingInferValidatePlan(plan, model.bundleID, clsName, selector, isCM, enc, ret, args)) {
-            plan = FLEXingInferPlanForStrategy(@"safeByReturn", selector, ret, args, insertionEligible, filterEligible, NO);
-            if (!FLEXingInferValidatePlan(plan, model.bundleID, clsName, selector, isCM, enc, ret, args)) return nil;
-        }
+            // 分支 B2：信息流广告关键类/基类的源头会话或数据加载入口（如 CQAdBaseAd 的 loadSession）
+            if (!usedDirectBranch && FLEXingInferFeedSourceClassGate(clsName, ctxLevel, isUIViewSub, isVCSub) &&
+                FLEXingInferIsFeedSourceSelector(selTokens) && !hasBlockArg) {
+                NSString *st = (ret == '@') ? @"returnNilObject" : ((ret == 'B' || ret == 'c') ? @"returnBoolNo" : @"skipVoid");
+                FLEXingInferPlan cand = FLEXingInferPlanForStrategy(st, selector, ret, args, insertionEligible, filterEligible, NO);
+                if (FLEXingInferValidatePlan(cand, model.bundleID, clsName, selector, isCM, enc, ret, args)) {
+                    NSInteger cBase = (ret == '@' || ret == 'B' || ret == 'c') ? 72 : 70;
+                    cBase += (ctxLevel == 2 ? 10 : 0) + ((priorScore >= 60 && priorSupport >= 2) ? 3 : 0);
+                    plan = cand;
+                    confidence = MIN(86, cBase);
+                    evidence = @"信息流源头推理 · 广告关键类/基类因果门禁通过 · 会话或数据加载源头（返回 nil/NO 或中断加载，普通业务类与带 block 回调方法不生效）";
+                    usedDirectBranch = YES;
+                }
+            }
+            if (!usedDirectBranch) return nil;
+        } else {
+            // selector 实战先验：叠加加权并参与动作选择（仅当先验支持的动作也与当前签名匹配时）
+            // 先验动作尝试：若先验给的策略与当前模式不冲突（同用途大类），优先用先验的具体动作值
+            plan = FLEXingInferPlanForStrategy(bestPatStrategy, selector, ret, args, insertionEligible, filterEligible, YES);
+            if (prior && priorSupport >= 2) {
+                // 先验动作仅在同用途方向时覆盖（防止把 Skip 请求改成无关 SetArgument）
+                BOOL sameDirection = (plan.action == pAction) ||
+                    (plan.action == FLEXingRuleActionSkip && pAction == FLEXingRuleActionReturnValue && ret == '@') ||
+                    (bestPatStrategy && [bestPatStrategy isEqualToString:@"safeByReturn"]);
+                if (sameDirection || (pAction == plan.action)) {
+                    FLEXingInferPlan cand = FLEXingInferAdaptHintPlan(pAction, pVT, pVal, selector, ret, args, insertionEligible, filterEligible);
+                    if (FLEXingInferValidatePlan(cand, model.bundleID, clsName, selector, isCM, enc, ret, args)) {
+                        plan = cand;
+                    }
+                }
+            }
 
-        CGFloat c = bestPatScore * 0.78;
-        if (ctxLevel == 2) c += 14;
-        else if (ctxLevel == 1) c += 8;
-        if (bestParamSignal == 2) c += 10;
-        else if (bestParamSignal == 1) c += 4;
-        if (priorScore > 0) {
-            c += (priorScore - 50) * 0.16; // 实战先验修正（约 -6 ~ +7.5）
+            if (!FLEXingInferValidatePlan(plan, model.bundleID, clsName, selector, isCM, enc, ret, args)) {
+                plan = FLEXingInferPlanForStrategy(@"safeByReturn", selector, ret, args, insertionEligible, filterEligible, NO);
+                if (!FLEXingInferValidatePlan(plan, model.bundleID, clsName, selector, isCM, enc, ret, args)) return nil;
+            }
+
+            CGFloat c = bestPatScore * 0.78;
+            if (ctxLevel == 2) c += 14;
+            else if (ctxLevel == 1) c += 8;
+            if (bestParamSignal == 2) c += 10;
+            else if (bestParamSignal == 1) c += 4;
+            if (priorScore > 0) {
+                c += (priorScore - 50) * 0.16; // 实战先验修正（约 -6 ~ +7.5）
+            }
+            if (bestPatEvidence == nil) bestPatEvidence = @"扩展包方法模式命中";
+            NSMutableArray<NSString *> *evParts = [NSMutableArray arrayWithObject:bestPatEvidence];
+            if (ctxLevel == 2) [evParts addObject:@"类命中广告画像"];
+            if (priorSupport >= 2) [evParts addObject:[NSString stringWithFormat:@"同类方法在资料中 %ld 次用于去广告", (long)priorSupport]];
+            evidence = [evParts componentsJoinedByString:@" · "];
+            confidence = MIN(97, MAX(0, round(c)));
         }
-        if (bestPatEvidence == nil) bestPatEvidence = @"扩展包方法模式命中";
-        NSMutableArray<NSString *> *evParts = [NSMutableArray arrayWithObject:bestPatEvidence];
-        if (ctxLevel == 2) [evParts addObject:@"类命中广告画像"];
-        if (priorSupport >= 2) [evParts addObject:[NSString stringWithFormat:@"同类方法在资料中 %ld 次用于去广告", (long)priorSupport]];
-        evidence = [evParts componentsJoinedByString:@" · "];
-        confidence = MIN(97, MAX(0, round(c)));
     }
 
     // v2.1：运行期闭环——把本机规则检查（有效 / 疑似无效）叠加到置信度与证据上
@@ -1364,10 +1459,20 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
                                                                   [info[@"isCM"] boolValue], nil, NULL, NULL);
         if (!s) continue;
         NSString *bucket = FLEXingInferUsageBucket(s.selector, s.action);
-        FLEXingAdControlSuggestion *old = bestByBucket[bucket];
+        // 精确 hint 与同基类源头候选各占独立坑位，避免 loadSession 被同桶 loadAdForCache 挤掉
+        BOOL exactHint = NO;
+        for (NSDictionary *h in model.hintMethodsByClass[clsName]) {
+            if ([h[@"selector"] isEqualToString:s.selector] && [h[@"isClassMethod"] boolValue] == s.isClassMethod) {
+                exactHint = YES;
+                break;
+            }
+        }
+        NSString *bucketKey = exactHint ? [NSString stringWithFormat:@"%@|hint|%@", bucket, s.selector]
+            : ([s.packEvidence hasPrefix:@"信息流源头推理"] ? [bucket stringByAppendingString:@"|source"] : bucket);
+        FLEXingAdControlSuggestion *old = bestByBucket[bucketKey];
         if (!old || s.inferenceConfidence > old.inferenceConfidence ||
             (s.inferenceConfidence == old.inferenceConfidence && [s.selector compare:old.selector] == NSOrderedAscending)) {
-            bestByBucket[bucket] = s;
+            bestByBucket[bucketKey] = s;
         }
     }
 
@@ -1434,6 +1539,7 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
     }
 
     NSMutableArray<Class> *seedClasses = [NSMutableArray array];
+    NSMutableArray<Class> *preselectedForBaseWalk = [NSMutableArray array];
     NSMutableSet<NSString *> *seenNames = [NSMutableSet set];
     NSDictionary *hintClasses = model.hintMethodsByClass;
     NSArray *prefixKnown = FLEXingPackAdClassesForBundle(model.bundleID); // 精确画像数组
@@ -1461,7 +1567,45 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
         if (preselect) {
             [seenNames addObject:clsName];
             [seedClasses addObject:cls];
+            [preselectedForBaseWalk addObject:cls];
         }
+    }
+
+    // 1.5 信息流「关键基类」上溯：广告子类的非系统父类（≤4 层）可能是真正声明会话/加载方法的基类（如 CQAdBaseAd）。
+    //     作为独立种子类扫描自身声明方法，使规则落在基类自身（className = 基类名），未覆写子类共享生效。
+    NSMutableDictionary<NSString *, Class> *baseClassMap = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *baseChildren = [NSMutableDictionary dictionary];
+    for (Class seed in preselectedForBaseWalk) {
+        NSString *childName = NSStringFromClass(seed);
+        Class sup = class_getSuperclass(seed);
+        for (NSInteger d = 0; sup && d < 4; d++) {
+            NSString *supName = NSStringFromClass(sup);
+            if (sup == NSObject.class || supName.length == 0 || sup == UIView.class ||
+                FLEXingInferIsSystemClass(sup, supName) || FLEXingInferClassNameLooksFLEX(supName)) break;
+            if (FLEXingInferClassIsSubclassOf(sup, UIViewController.class)) break;
+            BOOL isAdBase = model.hintClassTypes[supName] != nil || [prefixKnownSet containsObject:supName] ||
+                FLEXingPackIsKnownAdClass(model.bundleID, supName) ||
+                FLEXingInferTokensContainAdCore(FLEXingInferTokens(supName));
+            if (isAdBase) {
+                baseClassMap[supName] = sup;
+                NSMutableSet<NSString *> *kids = baseChildren[supName];
+                if (!kids) { kids = [NSMutableSet set]; baseChildren[supName] = kids; }
+                [kids addObject:childName];
+            }
+            sup = class_getSuperclass(sup);
+        }
+    }
+    NSMutableDictionary<NSString *, NSString *> *baseEvidenceByClass = [NSMutableDictionary dictionary];
+    NSArray<NSString *> *baseSortedNames = [baseClassMap.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *supName in baseSortedNames) {
+        if ([seenNames containsObject:supName]) continue;
+        Class supClass = baseClassMap[supName];
+        NSSet<NSString *> *kids = baseChildren[supName];
+        if (!supClass || kids.count == 0) continue;
+        NSString *sample = [[kids.allObjects sortedArrayUsingSelector:@selector(compare:)] firstObject] ?: @"";
+        [seenNames addObject:supName];
+        [seedClasses addObject:supClass];
+        baseEvidenceByClass[supName] = [NSString stringWithFormat:@"广告基类上溯：%lu 个广告子类（如 %@）共享此声明基类", (unsigned long)kids.count, sample];
     }
 
     // 2. 精确 hint 类排最前，其余按类名稳定排序
@@ -1475,9 +1619,17 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
     NSMutableArray<FLEXingAdControlSuggestion *> *all = [NSMutableArray array];
     for (Class cls in seedClasses) {
         @autoreleasepool {
-            // 有精确 hint 的类允许每类最多 4 条（覆盖加载/展示/数据/开关多个根点），泛化类每类 2 条
-            NSInteger perClass = hintClasses[NSStringFromClass(cls)] != nil ? 4 : 2;
+            NSString *seedName = NSStringFromClass(cls);
+            NSString *baseNote = baseEvidenceByClass[seedName];
+            // 有精确 hint 或上溯基类允许每类最多 4 条（覆盖加载/源头会话/展示/数据多个根点），泛化类每类 2 条
+            NSInteger perClass = (hintClasses[seedName] != nil || baseNote != nil) ? 4 : 2;
             NSArray *sugs = FLEXingInferSuggestForClass(model, cls, perClass, NO);
+            if (baseNote.length > 0) {
+                for (FLEXingAdControlSuggestion *s in sugs) {
+                    s.packEvidence = [NSString stringWithFormat:@"%@ · %@", s.packEvidence ?: @"基类源头", baseNote];
+                    s.explanation = [NSString stringWithFormat:@"%@（%@）", s.explanation ?: s.packEvidence, baseNote];
+                }
+            }
             [all addObjectsFromArray:sugs];
         }
     }
@@ -1798,7 +1950,8 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
                         NSString *k = [NSString stringWithFormat:@"%d|%@", isCM ? 1 : 0, sname];
                         if ([seenSel containsObject:k]) continue;
                         [seenSel addObject:k];
-                        [methodRefs addObject:@{@"m": [NSValue valueWithPointer:ml[i]], @"sel": sname, @"isCM": @(isCM), @"owner": curName}];
+                        [methodRefs addObject:@{@"m": [NSValue valueWithPointer:ml[i]], @"sel": sname, @"isCM": @(isCM),
+                                                @"owner": curName, @"depth": @(depth)}];
                     }
                     free(ml);
                 }
@@ -1858,12 +2011,68 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
                 [perClassBest addObject:mc];
             }
 
-            // 每个关联类最多取前 4 条（按 priorityScore 降序）
+            // 1.5 基类源头补充：methodRefs 中非系统父类声明的方法，若该声明类本身是广告关键基类，
+            //     额外以「声明基类」自身上下文评估（因果类约束），产出 className = 基类名的候选。
+            //     只对精确 hint / 先验直通 / 信息流源头候选开放，避免把子类的普通泛化匹配成倍复制到每个父类。
+            for (NSDictionary *mr in methodRefs) {
+                NSString *ownerName = mr[@"owner"];
+                NSInteger depth = [mr[@"depth"] integerValue];
+                if (depth <= 0 || [ownerName isEqualToString:clsName]) continue;
+                if (!FLEXingInferTokensContainAdCore(FLEXingInferTokens(ownerName)) &&
+                    model.hintClassTypes[ownerName] == nil && !FLEXingPackIsKnownAdClass(model.bundleID, ownerName)) continue;
+                Class ownerCls = NSClassFromString(ownerName);
+                if (!ownerCls || FLEXingInferIsSystemClass(ownerCls, ownerName) || FLEXingInferClassNameLooksFLEX(ownerName)) continue;
+                if (FLEXingInferClassIsSubclassOf(ownerCls, UIViewController.class) || FLEXingInferClassIsSubclassOf(ownerCls, UIView.class)) continue;
+
+                Method m = [(NSValue *)mr[@"m"] pointerValue];
+                NSSet *ownerTokens = FLEXingInferTokens(ownerName);
+                FLEXingAdControlSuggestion *sugB = FLEXingInferEvaluateMethod(model, ownerCls, ownerName, ownerTokens,
+                                                                              m, mr[@"sel"], [mr[@"isCM"] boolValue], nil, NULL, NULL);
+                if (!sugB) continue;
+                BOOL isHintB = [sugB.packEvidence containsString:@"已核验当前类存在该 selector"];
+                BOOL isSourceB = isHintB || [sugB.packEvidence hasPrefix:@"信息流源头推理"] || [sugB.packEvidence hasPrefix:@"实战先验直通"];
+                if (!isSourceB) continue;
+                CGFloat minConfB = model.hintMethodsByClass[ownerName] != nil ? 50.0 : 68.0;
+                if (sugB.inferenceConfidence < minConfB) continue;
+
+                CGFloat bindBonusB = (distance <= 0) ? 14 : MAX(0, 13 - distance * 2.0);
+                if (isAdDataBinding) bindBonusB += 4;
+                CGFloat priorityB = MIN(99, round(sugB.inferenceConfidence * 0.80 + bindBonusB));
+                FLEXingMethodCandidate *mc = [FLEXingMethodCandidate new];
+                mc.className = ownerName;
+                mc.ownerClassName = ownerName;
+                mc.selector = sugB.selector;
+                mc.typeEncoding = sugB.typeEncoding;
+                mc.isClassMethod = sugB.isClassMethod;
+                mc.superclassDepth = depth;
+                mc.score = priorityB;
+                mc.priorityScore = priorityB;
+                mc.suggestedAction = sugB.action;
+                mc.suggestedValueType = sugB.valueType;
+                mc.suggestedValue = sugB.value;
+                mc.suggestedArgumentIndex = sugB.argumentIndex;
+                char retB = 0; FLEXingInferParseEncoding(sugB.typeEncoding, &retB, NULL);
+                mc.returnTypeName = FLEXingInferReturnTypeName(retB);
+                mc.bindingText = bindingText;
+                mc.bindingDistance = distance;
+                mc.effectText = [FLEXingAdControlHeuristics effectTextForSelector:mc.selector action:sugB.action];
+                mc.controlText = [FLEXingAdControlHeuristics controlTextForSelector:mc.selector typeEncoding:sugB.typeEncoding];
+                mc.purposeText = mc.effectText;
+                mc.inferenceConfidence = sugB.inferenceConfidence;
+                mc.packEvidence = sugB.packEvidence;
+                mc.groupTitle = @"扩展包基类源头推理";
+                mc.reasonText = [NSString stringWithFormat:@"🧠 基类源头 · 规则作用在声明类 %@（当前关联类 %@ 的上层 %ld 层，覆写了该方法的子类需另测） · 置信 %d%% · %@",
+                                 ownerName, clsName, (long)depth, (int)lrint(sugB.inferenceConfidence), sugB.explanation ?: @""];
+                mc.riskText = sugB.riskText;
+                [perClassBest addObject:mc];
+            }
+
+            // 每个关联类最多取前 6 条（按 priorityScore 降序，给基类源头候选留出展示位）
             [perClassBest sortUsingComparator:^NSComparisonResult(FLEXingMethodCandidate *a, FLEXingMethodCandidate *b) {
                 if (a.priorityScore != b.priorityScore) return a.priorityScore > b.priorityScore ? NSOrderedAscending : NSOrderedDescending;
                 return [a.selector compare:b.selector];
             }];
-            NSInteger kept = MIN((NSInteger)perClassBest.count, 4);
+            NSInteger kept = MIN((NSInteger)perClassBest.count, 6);
             for (NSInteger i = 0; i < kept; i++) {
                 FLEXingMethodCandidate *mc = perClassBest[(NSUInteger)i];
                 NSString *key = [NSString stringWithFormat:@"%d|%@|%@", mc.isClassMethod ? 1 : 0, mc.className, mc.selector];

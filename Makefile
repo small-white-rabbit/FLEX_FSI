@@ -104,6 +104,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Patches/FLEXingHookRegistry.m \
 	Patches/FLEXingForwardEngine.m \
 	Patches/FLEXingLaunchAdTerminator.m \
+	Patches/FLEXingLaunchFlowSkipper.m \
 	Patches/FLEXingPageAdSlotTakeover.m \
 	Patches/FLEXingAdDiagnostics.m \
 	Patches/FLEXingRuleAudit.m \

@@ -9,7 +9,7 @@ test_smartpacks.py — 智能扩展包（识别推理情报包）离线回归测
   2. 每条方法/模板规则通过 Python 版 ObjC validationError 等价校验；deduplicationKey 无冲突；
   3. 无任何 VIP / 会员破解 / 授权日期类规则或备注残留；无系统 SpringBoard 目标；
   4. 越狱规则条件精度（subject=2 参数 1、cmp=4/5、显式 typeEncoding 不触发转发兜底、无弱 "jb" 子串）；
-  5. intelligence Schema 白名单校验（selectorPriors / methodPatterns / bundleHints），全部精确线索经运行时签名
+  5. intelligence Schema 白名单校验（selectorPriors / methodPatterns / bundleHints / launchFlow），全部精确线索经运行时签名
      适配后可被推理引擎接受；内置整合包 0 条广告拦截规则、0 网络规则，内置越狱规则严格限定农行 bundle；
   6. 留一交叉验证（Leave-One-App-Out）：对留出 App 排除其 bundleHints 与先验/类画像后，检验跨 App 泛化召回率；
      并用含本 App 线索的完整模型对比智能识别中心类内关键方法召回；
@@ -131,6 +131,390 @@ def assert_balanced(path: Path) -> None:
     check(not stack, f"{path.name}: 未闭合括号 {stack[-5:]}")
 
 
+# ── intelligence.launchFlow 纯 Python 镜像（与 PackManager 归一化 / LaunchFlowSkipper 匹配对齐）──
+
+LFS_ROLES = {"adGate", "stageEntry", "homeTransition", "completion"}
+LFS_ALLOWED_RET = {"v", "B", "c", "i", "s", "l", "q", "@", "C", "I", "S", "L", "Q"}
+LFS_NAME_CLS_RE = re.compile(r"^[A-Za-z0-9_.]{2,200}$")
+LFS_NAME_SEL_RE = re.compile(r"^[A-Za-z0-9_.:]{2,160}$")
+LFS_BUNDLE_KEY_RE = re.compile(r"^[A-Za-z0-9.\-_]{1,200}$")
+
+
+def _lf_trim(v) -> str:
+    return v.strip() if isinstance(v, str) else ""
+
+
+def _lf_int(v, default: int) -> int:
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, (int, float)):
+        return int(v)
+    if isinstance(v, str):
+        try:
+            return int(float(v.strip()))
+        except ValueError:
+            return default
+    return default
+
+
+def _lf_string_array(raw, max_count: int, min_len: int, max_len: int, lowercase: bool) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        s = _lf_trim(item)
+        if not s:
+            continue
+        if lowercase:
+            s = s.lower()
+        if len(s) < min_len or len(s) > max_len or s in seen:
+            continue
+        seen.add(s)
+        out.append(s)
+        if len(out) >= max_count:
+            break
+    return out
+
+
+def normalize_lf_rows(raw) -> list[list]:
+    if not isinstance(raw, list):
+        return []
+    rows: list[list] = []
+    seen: set[tuple] = set()
+    for item in raw:
+        if len(rows) >= 80:
+            break
+        if not isinstance(item, list) or len(item) < 3:
+            continue
+        cls, sel = _lf_trim(item[0]), _lf_trim(item[1])
+        if not LFS_NAME_CLS_RE.match(cls) or not LFS_NAME_SEL_RE.match(sel):
+            continue
+        is_cm = _lf_int(item[2], 0) != 0
+        weight = _lf_int(item[3], 85) if len(item) > 3 else 85
+        if weight < 30 or weight > 100:
+            weight = 85
+        key = (is_cm, cls, sel)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append([cls, sel, int(is_cm), weight])
+    return rows
+
+
+def normalize_launch_flow(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {"version": 1}
+    window_sec = _lf_int(raw.get("windowSeconds"), 12)
+    if window_sec < 4 or window_sec > 30:
+        window_sec = 12
+    max_skips = _lf_int(raw.get("maxStageSkips"), 8)
+    if max_skips < 1 or max_skips > 20:
+        max_skips = 8
+    out["windowSeconds"] = window_sec
+    out["maxStageSkips"] = max_skips
+
+    patterns: list[dict] = []
+    seen_ids: set[str] = set()
+    raw_pats = raw.get("patterns")
+    if isinstance(raw_pats, list):
+        for item in raw_pats:
+            if len(patterns) >= 120:
+                break
+            if not isinstance(item, dict):
+                continue
+            pid, label, role = _lf_trim(item.get("id")), _lf_trim(item.get("label")), _lf_trim(item.get("role"))
+            if not (1 <= len(pid) <= 60) or not (1 <= len(label) <= 80):
+                continue
+            if role not in LFS_ROLES or pid in seen_ids:
+                continue
+            tokens_any = _lf_string_array(item.get("tokensAny"), 30, 1, 30, True)
+            tokens_all = _lf_string_array(item.get("tokensAll"), 10, 1, 30, True)
+            tokens_not = _lf_string_array(item.get("tokensNot"), 20, 1, 30, True)
+            sub_any = _lf_string_array(item.get("substringsAny"), 30, 2, 40, True)
+            if not (tokens_any or tokens_all or sub_any):
+                continue
+            ret_chars: list[str] = []
+            for rc in _lf_string_array(item.get("returnChars"), 12, 1, 2, False):
+                if rc in LFS_ALLOWED_RET and rc not in ret_chars:
+                    ret_chars.append(rc)
+            score = _lf_int(item.get("score"), 70)
+            if score < 10 or score > 100:
+                score = 70
+            max_params = _lf_int(item.get("maxParams"), 2)
+            if max_params < 0 or max_params > 6:
+                max_params = 2
+            seen_ids.add(pid)
+            patterns.append({
+                "id": pid, "label": label, "role": role, "score": score,
+                "tokensAny": tokens_any, "tokensAll": tokens_all, "tokensNot": tokens_not,
+                "substringsAny": sub_any, "returnChars": ret_chars, "maxParams": max_params,
+            })
+    if patterns:
+        out["patterns"] = patterns
+
+    profiles: dict = {}
+    raw_profiles = raw.get("bundleProfiles")
+    if isinstance(raw_profiles, dict):
+        for key in raw_profiles:
+            bundle = _lf_trim(key)
+            if not LFS_BUNDLE_KEY_RE.match(bundle) or bundle == "*":
+                continue
+            prof = raw_profiles[key]
+            if not isinstance(prof, dict):
+                continue
+            np: dict = {}
+            for src_key in ("stages", "gates", "homes", "completions"):
+                rows = normalize_lf_rows(prof.get(src_key))
+                if rows:
+                    np[src_key] = rows
+            clean_classes = [
+                cn for cn in _lf_string_array(prof.get("classes"), 120, 2, 200, False)
+                if LFS_NAME_CLS_RE.match(cn)
+            ]
+            if clean_classes:
+                np["classes"] = clean_classes
+            if np:
+                profiles[bundle] = np
+            if len(profiles) >= 300:
+                break
+    if profiles:
+        out["bundleProfiles"] = profiles
+    return out if (patterns or profiles) else {}
+
+
+def merge_launch_flow(lf_blocks: list[dict], bundle: str) -> dict:
+    """对齐 _knowledgeForBundle: 的 launchFlow 合并与 result[@\"launchFlow\"] 输出。"""
+    blocks = [b for b in lf_blocks if b]
+    if not blocks:
+        return {}
+    pat_by_id: dict[str, dict] = {}
+    method_maps: dict[str, dict] = {k: {} for k in ("stages", "gates", "homes", "completions")}
+    classes: list[str] = []
+    window_seconds = 12
+    max_skips = 8
+    has_profile = False
+    has_lf = False
+    for lf in blocks:
+        has_lf = True
+        ws, ms = _lf_int(lf.get("windowSeconds"), 12), _lf_int(lf.get("maxStageSkips"), 8)
+        if 4 <= ws <= 30 and ws > window_seconds:
+            window_seconds = ws
+        if 1 <= ms <= 20 and ms > max_skips:
+            max_skips = ms
+        for pat in lf.get("patterns") or []:
+            pid = pat.get("id")
+            old = pat_by_id.get(pid)
+            if pid and (old is None or _lf_int(pat.get("score"), 0) > _lf_int(old.get("score"), 0)):
+                pat_by_id[pid] = pat
+        raw_profs = lf.get("bundleProfiles") or {}
+        prof_keys: list[str] = []
+        for pk in (bundle, bundle.lower()):
+            if pk in raw_profs and pk not in prof_keys:
+                prof_keys.append(pk)
+        for pk in raw_profs:
+            if isinstance(pk, str) and pk.lower() == bundle.lower() and pk not in prof_keys:
+                prof_keys.append(pk)
+        for pk in prof_keys:
+            prof = raw_profs.get(pk)
+            if not isinstance(prof, dict):
+                continue
+            for cn in prof.get("classes") or []:
+                if isinstance(cn, str) and len(cn) >= 2 and cn not in classes:
+                    classes.append(cn)
+            for src_key in ("stages", "gates", "homes", "completions"):
+                for row in prof.get(src_key) or []:
+                    cls, sel, is_cm, weight = row[0], row[1], bool(row[2]), row[3]
+                    mk = (int(is_cm), cls, sel)
+                    old = method_maps[src_key].get(mk)
+                    if old is None or weight > old["weight"]:
+                        method_maps[src_key][mk] = {
+                            "className": cls, "selector": sel, "isClassMethod": is_cm,
+                            "weight": weight, "source": "bundleProfile",
+                        }
+                    if src_key in ("stages", "gates"):
+                        has_profile = True
+    if not has_lf:
+        return {}
+    pats_sorted = sorted(pat_by_id.values(), key=lambda p: (-_lf_int(p.get("score"), 0), p["id"]))
+    methods_out = {
+        k: sorted(v.values(), key=lambda d: (-d["weight"], d["className"], d["selector"]))
+        for k, v in method_maps.items()
+    }
+    return {
+        "hasLaunchFlow": True,
+        "hasBundleProfile": has_profile,
+        "windowSeconds": window_seconds,
+        "maxStageSkips": max_skips,
+        "patterns": pats_sorted,
+        "stages": methods_out["stages"],
+        "gates": methods_out["gates"],
+        "homes": methods_out["homes"],
+        "completions": methods_out["completions"],
+        "classes": classes,
+    }
+
+
+def lf_pattern_match_one(pat: dict, sel_name: str, ret: str, user_argc: int) -> bool:
+    ret_chars = pat.get("returnChars") or []
+    if ret_chars and ret not in ret_chars:
+        return False
+    if user_argc > _lf_int(pat.get("maxParams"), 2):
+        return False
+    # 必须对原始大小写 selName 分词（camelCase 边界），selLower 只用于子串匹配。
+    tokens = im.infer_tokens(sel_name)
+    for t in pat.get("tokensAll") or []:
+        if t in tokens:
+            continue
+        if t == "ad" and "ads" in tokens:
+            continue
+        if t == "ads" and "ad" in tokens:
+            continue
+        return False
+    for t in pat.get("tokensNot") or []:
+        if t in tokens:
+            return False
+    tokens_any = pat.get("tokensAny") or []
+    if tokens_any:
+        hit = any(t in tokens or (t == "ad" and "ads" in tokens) or (t == "ads" and "ad" in tokens)
+                  for t in tokens_any)
+        if not hit:
+            return False
+    sub_any = pat.get("substringsAny") or []
+    if sub_any and not any(s in sel_name.lower() for s in sub_any):
+        return False
+    return True
+
+
+def lf_match_score(patterns: list[dict], role: str, sel_name: str, ret: str, user_argc: int) -> int:
+    best = 0
+    for pat in patterns:
+        if pat.get("role") != role:
+            continue
+        if lf_pattern_match_one(pat, sel_name, ret, user_argc):
+            best = max(best, _lf_int(pat.get("score"), 0))
+    return best
+
+
+def lf_should_enable(flow: dict, override_val, safe_mode: bool, ad_skip_enabled: bool) -> bool:
+    if override_val is False:
+        return False
+    if safe_mode:
+        return False
+    if not flow.get("hasLaunchFlow"):
+        return False
+    if flow.get("hasBundleProfile"):
+        return True
+    return bool(ad_skip_enabled)
+
+
+# ── LaunchFlowSkipper 原生源头分类与回调过滤 Python 镜像（与 FLEXingLaunchFlowSkipper.m 对齐）──
+
+LFS_SOURCE_VERB_SUBS = ("load", "show", "present", "display", "start", "open", "fetch", "request", "preload")
+LFS_STRONG_SOURCE_TOKS = ("splash", "kaiping", "launchad", "openscreenad", "startad", "flashscreen")
+
+
+def lfs_is_callback_like_selector(sel: str) -> bool:
+    low = sel.lower()
+    tokens = im.infer_tokens(sel)
+    if "did" in tokens or "will" in tokens:
+        return True
+    for t in ("success", "succeed", "failed", "failure", "error", "callback", "handler"):
+        if t in tokens or t in low:
+            return True
+    return False
+
+
+def lfs_is_bad_stage_selector(sel: str) -> bool:
+    low = sel.lower()
+    if low.startswith(("_", "init", "dealloc")) or lfs_is_callback_like_selector(sel):
+        return True
+    return any(t in low for t in ("close", "dismiss", "skip", "timer", "countdown", "tick", "click", "tap",
+                                  "delegate", "callback", "analytics", "track", "layout", "observer"))
+
+
+def lfs_is_bad_source_load_selector(sel: str) -> bool:
+    low = sel.lower()
+    return lfs_is_bad_stage_selector(sel) or low.startswith(("get", "is", "has", "can", "should"))
+
+
+def lfs_is_bad_gate_selector(sel: str) -> bool:
+    low = sel.lower()
+    if low.startswith(("_", "init", "set")):
+        return True
+    return any(t in low for t in ("close", "dismiss", "timer", "countdown", "click", "tap", "delegate", "layout"))
+
+
+def lfs_safe_abi_role(role: str, ret: str, args: list[str]) -> bool:
+    if ret in ("f", "d", "{", "(", "[", "?", ""):
+        return False
+    if role == "adGate":
+        if ret not in ("B", "c") or len(args) > 2:
+            return False
+    elif role == "sourceLoad":
+        if ret != "@" or len(args) > 4:
+            return False
+    elif role == "stageEntry":
+        if ret != "v" or len(args) > 6:
+            return False
+    else:
+        return False
+    for at in args:
+        c = im.arg_char(at)
+        if not (c == "@" or c in "#:*^" or c in "cCsSiIlLqQB"):
+            return False
+    return True
+
+
+def lfs_strong_source_context(cls_name: str, sl: str, cls_strong: bool) -> bool:
+    return bool(cls_strong or any(t in sl for t in LFS_STRONG_SOURCE_TOKS))
+
+
+def lfs_classify_hint_row(hm: dict, *, ret: str, args: list[str], cls_strong: bool,
+                         strong_ctx: bool, patterns: list[dict]) -> dict | None:
+    """对齐 FLEXingLFSAddHintCandidatesToPool 单条 hint 决策：hook(装钩角色) / completionHint(只入回调查找表) / None。"""
+    sel = hm.get("selector") or ""
+    sl = sel.lower()
+    action = int(hm.get("action", -1))
+    vt = int(hm.get("valueType", -1))
+    val = hm.get("value")
+    weight = int(hm.get("weight", 85))
+    if not (30 <= weight <= 100):
+        weight = 85
+
+    if lfs_is_callback_like_selector(sel):
+        if cls_strong and lfs_safe_abi_role("stageEntry", ret, args) and len(args) <= 2:
+            if any(tok in sl for tok in ("fail", "error", "close", "end", "finish", "cancel", "timeup")):
+                return {"kind": "completionHint", "selector": sel}
+        return None
+
+    if not strong_ctx:
+        return None
+
+    if action == 0 and vt == 2 and isinstance(val, str) and val in ("NO", "0"):
+        if not lfs_is_bad_gate_selector(sel) and lfs_safe_abi_role("adGate", ret, args):
+            return {"kind": "hook", "role": "adGate", "source": "bundleHint.gateBoolNO", "priority": 265 + weight // 3}
+        return None
+
+    if action == 0 and vt in (1, 6) and (val is None or val == "nil"):
+        if not lfs_is_bad_source_load_selector(sel) and lfs_safe_abi_role("sourceLoad", ret, args):
+            return {"kind": "hook", "role": "sourceLoad", "source": "bundleHint.sourceNil", "priority": 255 + weight // 2}
+        return None
+
+    if action == 1:
+        cond_stage = (not lfs_is_bad_stage_selector(sel)) and lfs_safe_abi_role("stageEntry", ret, args)
+        if cond_stage:
+            sc = lf_match_score(patterns, "stageEntry", sel, ret, len(args))
+            if sc > 0 or any(v in sl for v in LFS_SOURCE_VERB_SUBS):
+                return {"kind": "hook", "role": "stageEntry", "source": "bundleHint.stage",
+                        "priority": 200 + min(sc, 60) + weight // 4}
+            return None
+        if cls_strong and not lfs_is_bad_gate_selector(sel) and lfs_safe_abi_role("adGate", ret, args):
+            return {"kind": "hook", "role": "adGate", "source": "bundleHint.gateSkip", "priority": 205 + weight // 4}
+    return None
+
+
 # ── 与 ObjC 运行时模型结构对齐的辅助 ──
 
 PRIOR_GENERAL_SDK_PREFIXES = ["CSJ", "GDT", "KSAd", "MTG"]
@@ -144,8 +528,17 @@ def runtime_model(pack: dict, bundle: str, *, exclude_self_hints: bool = False,
     raw_hints = intel.get("bundleHints") or {}
     hint_by_class: dict[str, dict] = {}
     hint_types: dict[str, int] = {}
+    launch_hint_classes: set[str] = set()
     if not exclude_self_hints:
-        for hk in (bundle, "*"):
+        # 与 PackManager _knowledgeForBundle: 对齐：真实大小写精确键优先，再小写兼容键、忽略大小写匹配键与 "*"
+        hint_keys: list[str] = []
+        for hk in (bundle, bundle.lower(), "*"):
+            if hk not in hint_keys:
+                hint_keys.append(hk)
+        for rk in raw_hints:
+            if isinstance(rk, str) and rk.lower() == bundle.lower() and rk not in hint_keys:
+                hint_keys.append(rk)
+        for hk in hint_keys:
             hb = raw_hints.get(hk)
             if not isinstance(hb, dict):
                 continue
@@ -163,6 +556,9 @@ def runtime_model(pack: dict, bundle: str, *, exclude_self_hints: bool = False,
                     d[mk] = md
             for cls, t in (hb.get("c") or {}).items():
                 hint_types[cls] = t
+                # 对齐 PackManager：仅非 "*" 且忽略大小写命中本 bundle 的 hintClassTypes==1（FLEXingAdTypeLaunch）并入开屏类画像
+                if hk != "*" and hk.lower() == bundle.lower() and t == 1 and isinstance(cls, str) and len(cls) >= 2:
+                    launch_hint_classes.add(cls)
 
     raw_priors = loo_priors if loo_priors is not None else intel.get("selectorPriors") or {}
     priors = {}
@@ -173,8 +569,11 @@ def runtime_model(pack: dict, bundle: str, *, exclude_self_hints: bool = False,
         if not im.hard_blocked(sel):
             priors[sel] = row
 
-    known_ad = set() if exclude_self_hints else set((km.get("adClasses") or {}).get(bundle) or [])
-    launch = set() if exclude_self_hints else set((km.get("launchClasses") or {}).get(bundle) or [])
+    ad_map = km.get("adClasses") or {}
+    launch_map = km.get("launchClasses") or {}
+    prefix_map = km.get("adPrefixes") or {}
+    known_ad = set() if exclude_self_hints else set(ad_map.get(bundle) or ad_map.get(bundle.lower()) or [])
+    launch = (set() if exclude_self_hints else set(launch_map.get(bundle) or launch_map.get(bundle.lower()) or [])) | launch_hint_classes
     sdk_exact = set()
     sdk_pre = list(PRIOR_GENERAL_SDK_PREFIXES)
     if not exclude_self_hints:
@@ -189,7 +588,7 @@ def runtime_model(pack: dict, bundle: str, *, exclude_self_hints: bool = False,
         "hintClassTypes": hint_types,
         "knownAdClasses": known_ad,
         "launchClasses": launch,
-        "adPrefixes": [] if exclude_self_hints else ((km.get("adPrefixes") or {}).get(bundle) or []),
+        "adPrefixes": [] if exclude_self_hints else (prefix_map.get(bundle) or prefix_map.get(bundle.lower()) or []),
         "sdkExact": sdk_exact,
         "sdkPrefixes": sdk_pre,
     }
@@ -355,12 +754,56 @@ def main() -> int:
                 for t in p["tokensAny"] + p["tokensAll"] + p["tokensNot"] + p["substringsAny"] + p["paramTypeTokens"]:
                     check(t == t.lower() and len(t) >= 1, f"{pid}: 模式 token 未小写 {t}")
 
+            lf_raw = intel.get("launchFlow")
+            check(isinstance(lf_raw, dict) and lf_raw.get("version") == 1, f"{pid}: 缺少 intelligence.launchFlow v1")
+            lf_norm = normalize_launch_flow(lf_raw)
+            check(bool(lf_norm.get("patterns")), f"{pid}: launchFlow 归一化后无有效 patterns（被白名单丢弃）")
+            check(isinstance(lf_raw.get("windowSeconds"), int) and 4 <= lf_raw["windowSeconds"] <= 30,
+                  f"{pid}: launchFlow.windowSeconds 越界 {lf_raw.get('windowSeconds')}")
+            check(isinstance(lf_raw.get("maxStageSkips"), int) and 1 <= lf_raw["maxStageSkips"] <= 20,
+                  f"{pid}: launchFlow.maxStageSkips 越界 {lf_raw.get('maxStageSkips')}")
+            lf_pats_raw = lf_raw.get("patterns") or []
+            check(isinstance(lf_pats_raw, list) and 1 <= len(lf_pats_raw) <= 120 and len(lf_norm.get("patterns") or []) == len(lf_pats_raw),
+                  f"{pid}: launchFlow.patterns 数量或归一化保留数异常 {len(lf_pats_raw)}")
+            lf_ids: set[str] = set()
+            lf_pat_fields = {"id", "label", "role", "score", "tokensAny", "tokensAll", "tokensNot",
+                             "substringsAny", "returnChars", "maxParams"}
+            for lp in lf_pats_raw:
+                check(set(lp.keys()) <= lf_pat_fields, f"{pid}: launchFlow 模式含未知字段 {set(lp.keys()) - lf_pat_fields}")
+                check(isinstance(lp.get("id"), str) and 1 <= len(lp["id"]) <= 60 and lp["id"] not in lf_ids,
+                      f"{pid}: launchFlow 模式 id 非法或重复 {lp.get('id')}")
+                lf_ids.add(lp["id"])
+                check(isinstance(lp.get("label"), str) and 1 <= len(lp["label"]) <= 80, f"{pid}: launchFlow label 非法")
+                check(lp.get("role") in LFS_ROLES, f"{pid}: launchFlow role 非白名单 {lp.get('role')}")
+                check(isinstance(lp.get("score"), int) and 10 <= lp["score"] <= 100, f"{pid}: launchFlow score 越界")
+                check(isinstance(lp.get("maxParams"), int) and 0 <= lp["maxParams"] <= 6, f"{pid}: launchFlow maxParams 越界")
+                check(any(lp.get(k) for k in ("tokensAny", "tokensAll", "substringsAny")),
+                      f"{pid}: launchFlow 模式空匹配条件 {lp.get('id')}")
+                for tk in lp.get("tokensAny") or []:
+                    check(tk == tk.lower(), f"{pid}: launchFlow tokensAny 未小写 {tk}")
+                for tk in lp.get("tokensAll") or []:
+                    check(tk == tk.lower(), f"{pid}: launchFlow tokensAll 未小写 {tk}")
+                for rc in lp.get("returnChars") or []:
+                    check(rc in LFS_ALLOWED_RET, f"{pid}: launchFlow returnChars 非法 {rc}")
+            lf_profs = lf_raw.get("bundleProfiles") or {}
+            check(isinstance(lf_profs, dict) and len(lf_profs) <= 300, f"{pid}: launchFlow.bundleProfiles 类型/数量异常")
+            for b, prof in lf_profs.items():
+                check(b != "*" and LFS_BUNDLE_KEY_RE.match(b) is not None and bs.is_valid_bundle(b),
+                      f"{pid}: launchFlow profile 非法 bundle {b}")
+                for rk in ("stages", "gates", "homes", "completions"):
+                    rows = prof.get(rk) or []
+                    check(len(rows) <= 80 and len(normalize_lf_rows(rows)) == len(rows),
+                          f"{pid}: launchFlow {b}.{rk} 行数超限或含非法行")
+                    for row in rows:
+                        check(isinstance(row, list) and 3 <= len(row) <= 4 and row[2] in (0, 1) and
+                              isinstance(row[3], int) and 30 <= row[3] <= 100, f"{pid}: launchFlow 紧凑行格式错 {row}")
+
             check(isinstance(hints, dict) and 1 <= len(hints) <= 600, f"{pid}: bundleHints 数量异常")
             for b in sorted(hints.keys()):
                 hb = hints[b]
-                check(b == "*" or (bs.is_valid_bundle(b) and "." in b and not b.startswith("com.apple.")),
+                check(b == "*" or (bs.is_valid_bundle(b) and "." in b and not b.lower().startswith("com.apple.")),
                       f"{pid}: bundleHints 非法 bundle {b}")
-                check(b == "*" or b == b.lower(), f"{pid}: bundleHints 的 bundle 必须规范小写：{b}")
+                check(b == b.strip(), f"{pid}: bundleHints 的 bundle 键不得带首尾空白：{b}")
                 rows = hb.get("m") or []
                 check(len(rows) <= 4000, f"{pid}: {b} hint m 超上限")
                 local_keys = set()
@@ -406,6 +849,18 @@ def main() -> int:
     check(bool(engine.get("intelligence")) and bool(engine.get("knowledge")),
           "flexing-smart-pack-cn 必须同时带 intelligence 与 knowledge 画像")
     check(engine.get("category") == "mixed", "整合包 category 应为 mixed")
+    check(engine.get("version") == "2.3.1", f"整合包版本应为 2.3.0，实际 {engine.get('version')}")
+    engine_lf = (engine.get("intelligence") or {}).get("launchFlow") or {}
+    check(engine_lf.get("bundleProfiles") == {}, "内置整合包 launchFlow.bundleProfiles 必须为空对象，不得伪造未验证精确路由")
+    engine_lf_roles = {p.get("role") for p in (engine_lf.get("patterns") or [])}
+    check(engine_lf_roles == LFS_ROLES, f"内置 launchFlow 模式必须覆盖全部 4 种 role，实际 {engine_lf_roles}")
+    manifest_obj = json.loads((packs_dir / "build-manifest.json").read_text(encoding="utf-8"))
+    m_packs = manifest_obj.get("packs") or []
+    check(len(m_packs) == 1 and m_packs[0].get("version") == "2.3.1" and
+          m_packs[0].get("launchFlowPatterns") == len(engine_lf.get("patterns") or []) and
+          m_packs[0].get("launchFlowProfiles") == 0 and
+          (manifest_obj.get("buildStats") or {}).get("intel_launch_flow_patterns") == len(engine_lf.get("patterns") or []),
+          "build-manifest.json 的 version / launchFlowPatterns / launchFlowProfiles 与整合包不一致")
     check(manifest_bundled_ids(packs_dir) == ["flexing-smart-pack-cn"],
           "build-manifest.json 中 bundledInApp=true 的包必须恰好只有 flexing-smart-pack-cn")
     # 每条 bundleHint 在「其来源参考规则的真实 typeEncoding」下经 evaluate_method 后必须产出建议
@@ -596,7 +1051,7 @@ def main() -> int:
         check(im.hard_blocked(noisy), f"v2.1 硬黑名单未拦截噪声方法：{noisy}")
     for legit in ("loadAd:", "showSplashAd", "loadBannerAdWithSize:", "insertAdItems:atIndex:"):
         check(not im.hard_blocked(legit), f"v2.1 硬黑名单误伤正常广告方法：{legit}")
-    # 内置包线索体检：不允许再出现噪声语义，且不得含大小写混写 bundle
+    # 内置包线索体检：不允许再出现噪声语义；bundleID 必须保留真实大小写（iOS bundleID 区分大小写）
     suspicious_tokens = ("notification", "autorotate", "interfaceorientation", "statusbar",
                          "memorywarning", "webview", "terminate", "orientation")
     noisy_hits = []
@@ -606,9 +1061,88 @@ def main() -> int:
             if any(s in low for s in suspicious_tokens):
                 noisy_hits.append(f"{b}:{r[0]}.{r[1]}")
     check(not noisy_hits, f"v2.1 内置包仍残留生命周期/通知/旋转/WebView 噪声线索：{noisy_hits[:5]}")
-    check(all(b == "*" or b == b.lower() for b in hints_map), "v2.1 内置包 bundleHints 仍含大小写混写 bundle")
-    check(bs.hint_bundle_of({"bundleIdentifier": "Com.Example.App"}) == "com.example.app" and
-          not bs.bs_valid_hint_bundle("Com.Example.App"), "v2.1 hint_bundle_of 未规范化大小写 bundle")
+    check(any(b != "*" and b != b.lower() for b in hints_map), "v2.3 bundleHints 应保留真实含大写字母的 bundleID 键")
+    check(bs.hint_bundle_of({"bundleIdentifier": "Com.Example.App"}) == "Com.Example.App" and
+          bs.bs_valid_hint_bundle("Com.Example.App") and
+          bs.hint_bundle_of({"bundleIdentifier": "  com.feng.New.WPForumClient  "}) == "com.feng.New.WPForumClient" and
+          not bs.bs_valid_hint_bundle(" com.example.app"),
+          "v2.3 hint_bundle_of 必须只去首尾空白并保留 bundleID 原始大小写")
+
+    # ── v2.3 信息流关键类/基类 → 源头方法深层探测（因果门禁）与 bundleID 大小写回归 ──
+    feng_bundle = "com.feng.New.WPForumClient"
+    feng_model = runtime_model(engine, feng_bundle)
+    check("CQAdBaseAd" in feng_model["hintMethodsByClass"] and "CQAdBaseAd" in feng_model["knownAdClasses"],
+          "原始大小写 bundleID 下应精确命中 CQAdBaseAd 的 bundleHints 与广告类画像")
+
+    cq_sug = im.evaluate_method(feng_model, "CQAdBaseAd", "loadSession", "@16@0:8")
+    check(cq_sug is not None and cq_sug["action"] == im.ACT_RETURN and cq_sug["valueType"] == im.VT_OBJECT and
+          cq_sug["value"] == "nil" and cq_sug["sourceKind"] == "hint" and cq_sug["inferenceConfidence"] >= 90 and
+          im.validate_plan(im.adapt_hint_plan(cq_sug["action"], cq_sug["valueType"], cq_sug["value"],
+                                              "loadSession", "@", [], False, False), "CQAdBaseAd", "@16@0:8"),
+          f"CQAdBaseAd loadSession 必须在自身类上推荐 ReturnValue nil（高置信精确实测线索），实际 {cq_sug}")
+    cq_cache = im.evaluate_method(feng_model, "CQAdBaseAd", "loadAdForCache", "v16@0:8")
+    check(cq_cache is not None and cq_cache["action"] == im.ACT_SKIP, "CQAdBaseAd loadAdForCache 应推荐 Skip")
+
+    # 旧版小写 bundleHints 键回退：模拟已安装在设备上的旧包，运行时原始大小写 bundle 仍能读到 hints
+    import copy as _copy
+    legacy_pack = _copy.deepcopy(engine)
+    legacy_hints = (legacy_pack.get("intelligence") or {}).get("bundleHints") or {}
+    legacy_hints["com.feng.new.wpforumclient"] = legacy_hints.pop(feng_bundle)
+    legacy_model = runtime_model(legacy_pack, feng_bundle)
+    legacy_sug = im.evaluate_method(legacy_model, "CQAdBaseAd", "loadSession", "@16@0:8")
+    check(legacy_sug is not None and legacy_sug["value"] == "nil" and legacy_sug["sourceKind"] == "hint",
+          "PackManager 小写/忽略大小写回退应兼容旧版被小写化的 bundleHints 键")
+
+    # 跨 App 泛化：未在画像/精确 hint 中提供该方法，但类属于强广告画像子类或广告命名基类时，先验直通/源头推理生效且 <90 不自动勾选
+    for gen_model, cls, enc, meta in (
+        (feng_model, "ZZObfuscatedFeedSub", "@16@0:8", {"superClasses": ["CQAdBaseAd"]}),
+        (feng_model, "CQAdBaseAd", "@16@0:8", {}),
+    ):
+        # 排除 CQAdBaseAd 自身的精确 hint，模拟其他 App 仅具有画像/继承关系或类名广告特征
+        gm = dict(gen_model, hintMethodsByClass={})
+        gs = im.evaluate_method(gm, cls, "loadSession", enc, cls_meta=meta)
+        check(gs is not None and gs["action"] == im.ACT_RETURN and gs["value"] == "nil" and
+              gs["sourceKind"] in ("priorDirect", "feedSource") and gs["inferenceConfidence"] < 90,
+              f"{cls} loadSession 泛化源头候选应返回 nil、来源清晰且置信度 <90（不触发 ADS 自动勾选），实际 {gs}")
+
+    # 非先验宾语（如 loadFeedData / requestSession）走 feedSource 专用分支
+    src_only = im.evaluate_method(dict(feng_model, priorBySelector={}, hintMethodsByClass={}),
+                                  "CQAdBaseAd", "requestSession", "@16@0:8")
+    check(src_only is not None and src_only["sourceKind"] == "feedSource" and src_only["value"] == "nil" and
+          src_only["inferenceConfidence"] < 90, f"无先验干扰时 requestSession 应命中 feedSource 源头分支，实际 {src_only}")
+
+    # 因果负例：普通业务类、业务 Feed 类、VC 类、UIView 子类、带 block 回调的方法，即使同名也不触发
+    causal_neg = []
+    for bad_cls, kw in (
+        ("UserManager", {}), ("UserSessionManager", {}), ("HomeFeedManager", {}),
+        ("HomeViewController", {}), ("HomeViewController", {"is_vc": True}),
+        ("BusinessFeedViewController", {}), ("SomeAdBannerView", {"is_uiview": True}),
+    ):
+        for m_sel, m_enc in (("loadSession", "@16@0:8"), ("requestSession", "@16@0:8"), ("loadFeedData", "v16@0:8")):
+            r = im.evaluate_method(dict(feng_model, hintMethodsByClass={}), bad_cls, m_sel, m_enc, **kw)
+            if r is not None:
+                causal_neg.append((bad_cls, m_sel, r["sourceKind"]))
+    # 带 block 参数：泛化源头与先验直通都必须拒绝（防 Skip 后 completion 不回调导致宿主 loading 卡死）
+    block_model = _copy.deepcopy(feng_model)
+    block_model["hintMethodsByClass"] = {}
+    block_model.setdefault("priorBySelector", {})["loadSession:"] = {"score": 88, "action": 1, "valueType": 0, "support": 5}
+    for b_cls, b_sel, b_enc in (
+        ("CQAdBaseAd", "loadSessionWithCompletion:", "v32@0:8@?16"),
+        ("CQAdBaseAd", "requestSession:", "v24@0:8@?16"),
+        ("ZZStrongAdClass", "loadSession:", "v24@0:8@?16"),
+    ):
+        extra_m = dict(block_model)
+        if b_cls == "ZZStrongAdClass":
+            extra_m["hintClassTypes"] = dict(block_model["hintClassTypes"], **{"ZZStrongAdClass": 3})
+        r = im.evaluate_method(extra_m, b_cls, b_sel, b_enc)
+        if r is not None:
+            causal_neg.append((b_cls, b_sel, r["sourceKind"]))
+    check(not causal_neg, f"信息流源头因果门禁误伤非广告类/VC/UIView 或带 block 方法：{causal_neg}")
+
+    # 留一排除对大小写混写 bundleID 同样生效（排除时用小写也应排除原始大小写条目）
+    ex_hints = bs.build_bundle_hints(measured_all, flex3_rules, exclude_bundle=feng_bundle.lower())
+    ex_cq_rows = [r for r in (ex_hints.get(feng_bundle) or {}).get("m") or [] if r[0] == "CQAdBaseAd" and r[1] == "loadSession"]
+    check(feng_bundle not in ex_hints and not ex_cq_rows, "exclude_bundle 大小写混写时 LOO 排除必须忽略大小写、无线索泄漏")
 
     # 2) 模式 tokensNot 排除
     t_model = runtime_model(engine, "com.ucweb.iphone.lowversion")
@@ -658,6 +1192,206 @@ def main() -> int:
     fb_map = im.feedback_from_verdicts({"effective": 0, "probable": 1, "suspect": 0})
     check(fb_map and fb_map["delta"] == im.FEEDBACK_PROBABLE_DELTA, "v2.1 仅旁证有效反馈分档错误")
 
+    # ── launchFlow（启动流程级跳过）单测：Schema 归一化、合并、模式匹配、开关优先级 ──
+    lf_pats = engine_lf.get("patterns") or []
+    for sel, ret, argc in (
+        ("canShowSplashAd", "B", 0), ("shouldShowLaunchAd", "B", 1), ("canShowKaiping", "c", 0),
+    ):
+        check(lf_match_score(lf_pats, "adGate", sel, ret, argc) > 0, f"adGate 应命中 {sel} ({ret}, {argc})")
+    check(lf_match_score(lf_pats, "adGate", "canShowSplashAd", "B", 0) == 92, "canShowSplashAd 最高应命中 92 分 gate 模式")
+    for sel in ("canShowInterstitialAd", "shouldShowBannerAd", "canShowRewardAd"):
+        check(lf_match_score(lf_pats, "adGate", sel, "B", 0) == 0, f"adGate 不应误伤非开屏广告类型 {sel}")
+    check(lf_match_score(lf_pats, "adGate", "canShowSplashAd", "v", 0) == 0, "adGate 不应接受 void 返回方法")
+
+    for sel, ret, argc in (
+        ("showSplashAd", "v", 0), ("presentSplashViewController:", "v", 1),
+        ("showKaiPingAd", "v", 0), ("startLaunchAd", "v", 0), ("loadAndShowAd", "v", 1),
+    ):
+        check(lf_match_score(lf_pats, "stageEntry", sel, ret, argc) > 0, f"stageEntry 应命中 {sel}")
+    for sel in ("closeSplashAd", "dismissSplashAd", "tapSkipAd", "splashCountdownTick", "clickSplashAd",
+                "trackSplashAdImpression", "layoutSplashAdView", "viewDidLoad"):
+        check(lf_match_score(lf_pats, "stageEntry", sel, "v", 0) == 0, f"stageEntry 不得命中关闭/跳过/噪声方法 {sel}")
+    check(lf_match_score(lf_pats, "stageEntry", "showSplashAd", "B", 0) == 0, "stageEntry 模式 returnChars=v 应拒绝 BOOL 返回")
+    check(lf_match_score(lf_pats, "stageEntry", "showSplashAd", "v", 6) == 0, "stageEntry 模式 maxParams 应限制参数过多方法")
+
+    for sel in ("enterMain", "gotoHome", "switchToMain", "jumpToMain"):
+        check(lf_match_score(lf_pats, "homeTransition", sel, "v", 0) > 0, f"homeTransition 应命中 {sel}")
+    for sel, ret, argc in (("enterMainWithTab:", "v", 1), ("gotoHomePage", "B", 0), ("enterMainAd", "v", 0)):
+        check(lf_match_score(lf_pats, "homeTransition", sel, ret, argc) == 0, f"homeTransition 不应命中 {sel} ({ret}, {argc})")
+
+    for sel, argc in (("splashAdDidClose:", 1), ("splashAdDidFailWithError:", 1), ("adDidFinish", 0), ("splashDidTimeUp", 0)):
+        check(lf_match_score(lf_pats, "completion", sel, "v", argc) > 0, f"completion 应命中 {sel}")
+    for sel in ("splashAdWillShow", "splashAdDidClick", "splashAdCountdown"):
+        check(lf_match_score(lf_pats, "completion", sel, "v", 0) == 0, f"completion 不应命中 {sel}")
+
+    ad_pat = {"id": "t", "label": "t", "role": "stageEntry", "score": 80, "tokensAny": ["ad"],
+              "tokensAll": [], "tokensNot": [], "substringsAny": [], "returnChars": ["v"], "maxParams": 2}
+    check(lf_pattern_match_one(ad_pat, "loadAds", "v", 0), "launchFlow tokensAny 的 ad/ads 应正向互通")
+    not_pat = dict(ad_pat, tokensNot=["ad"])
+    check(lf_pattern_match_one(not_pat, "loadAds", "v", 0), "launchFlow tokensNot 应保持精确 token 排除（ad 不排除 ads）")
+
+    norm_lf = normalize_launch_flow({
+        "version": 9, "windowSeconds": 99, "maxStageSkips": 0,
+        "patterns": [
+            {"id": "p1", "label": "L1", "role": "stageEntry", "score": 500, "tokensAny": ["Splash"],
+             "maxParams": 99, "returnChars": ["v", "f", "B", "v"]},
+            {"id": "p1", "label": "重复id", "role": "stageEntry", "tokensAny": ["splash"]},
+            {"id": "badrole", "label": "L", "role": "home", "tokensAny": ["ad"]},
+            {"id": "empty", "label": "L", "role": "adGate", "tokensAny": [], "tokensAll": [], "substringsAny": []},
+        ],
+        "bundleProfiles": {
+            "*": {"stages": [["Any", "go", 0, 90]]},
+            "bad bundle": {"stages": [["Any", "go", 0, 90]]},
+            "com.demo.app": {
+                "stages": [["SplashVC", "showAd", 0, 5], ["SplashVC", "showAd", 0, 95], ["SplashVC", "showAd", 0, 70],
+                           ["Bad Class", "go", 0, 80], ["SplashVC", "onlyThree", 1]],
+                "homes": [["HomeRouter", "enterMain", 0, 90]],
+                "classes": ["SplashVC", "Bad Class Name"],
+            },
+        },
+    })
+    check(norm_lf["version"] == 1 and norm_lf["windowSeconds"] == 12 and norm_lf["maxStageSkips"] == 8,
+          "launchFlow 越界 windowSeconds/maxStageSkips 应回退默认 12/8")
+    check(len(norm_lf.get("patterns") or []) == 1, f"非法 role/空条件/重复 id 模式应被丢弃：{norm_lf.get('patterns')}")
+    np0 = norm_lf["patterns"][0]
+    check(np0["score"] == 70 and np0["maxParams"] == 2 and np0["tokensAny"] == ["splash"] and np0["returnChars"] == ["v", "B"],
+          f"模式 score/maxParams 回退或 returnChars 白名单失败：{np0}")
+    check("*" not in (norm_lf.get("bundleProfiles") or {}) and "bad bundle" not in (norm_lf.get("bundleProfiles") or {}),
+          "launchFlow bundleProfiles 不得允许 '*' 或非法 bundle 键")
+    prof_demo = norm_lf["bundleProfiles"]["com.demo.app"]
+    check(prof_demo["stages"] == [["SplashVC", "showAd", 0, 85], ["SplashVC", "onlyThree", 1, 85]],
+          f"紧凑方法行权重回退/去重/三元组默认权重异常：{prof_demo.get('stages')}")
+    check(prof_demo["classes"] == ["SplashVC"], f"profile classes 非法类名未剔除：{prof_demo.get('classes')}")
+    check(normalize_launch_flow({"windowSeconds": 12}) == {}, "只有默认字段、无 patterns/profiles 的 launchFlow 应归一化为空字典")
+
+    flow_only_home = merge_launch_flow([normalize_launch_flow({
+        "bundleProfiles": {"com.demo.app": {"homes": [["HomeRouter", "enterMain", 0, 90]], "classes": ["ExtraSplashVC"]}}
+    })], "com.demo.app")
+    check(flow_only_home.get("hasLaunchFlow") is True and flow_only_home.get("hasBundleProfile") is False,
+          "只有 homes/classes 的 bundleProfile 不应视为 actionable 默认开启画像")
+    merged_flow = merge_launch_flow([
+        normalize_launch_flow({
+            "windowSeconds": 16, "maxStageSkips": 5,
+            "patterns": [{"id": "p", "label": "a", "role": "stageEntry", "score": 70, "tokensAny": ["splash"]}],
+        }),
+        normalize_launch_flow({
+            "windowSeconds": 10, "maxStageSkips": 14,
+            "patterns": [{"id": "p", "label": "b", "role": "stageEntry", "score": 88, "tokensAny": ["kaiping"]}],
+            "bundleProfiles": {"com.demo.app": {"gates": [["GateMgr", "canShowAd", 1, 90]]}},
+        }),
+    ], "com.demo.app")
+    check(merged_flow["windowSeconds"] == 16 and merged_flow["maxStageSkips"] == 14 and
+          merged_flow["patterns"][0]["score"] == 88 and merged_flow["hasBundleProfile"] is True and
+          merged_flow["gates"][0]["selector"] == "canShowAd",
+          f"多包 launchFlow 合并（window 取大、pattern 按 id 取高分、profile 合并）异常：{merged_flow}")
+    check(merge_launch_flow([], "com.demo.app") == {}, "无 launchFlow 时合并结果应为空字典")
+
+    f_prof = {"hasLaunchFlow": True, "hasBundleProfile": True}
+    f_gen = {"hasLaunchFlow": True, "hasBundleProfile": False}
+    check(lf_should_enable(f_prof, None, False, False), "精确 stages/gates profile 应在未开启 AdSkipFallbackEnabled 时默认开启")
+    check(not lf_should_enable(f_prof, False, False, True), "用户显式 override=NO 优先级最高，必须关闭精确 profile")
+    check(not lf_should_enable(f_prof, None, True, True), "安全模式必须关闭精确 profile")
+    check(lf_should_enable(f_gen, None, False, True) and not lf_should_enable(f_gen, None, False, False),
+          "仅通用 launchFlow 模式应跟随 AdSkipFallbackEnabled")
+    check(not lf_should_enable(f_gen, False, False, True) and not lf_should_enable({}, None, False, True),
+          "通用模式同样受 override=NO 与 hasLaunchFlow 门禁约束")
+
+    # ── 原生启动源头定位增强：新 launchFlow 模式、多角色 hint 因果分类、回调剔除、画像融合 ──
+    check(lf_match_score(lf_pats, "stageEntry", "loadAd", "v", 0) == 80, "新增通用开屏类 ad 动词模式应命中 loadAd")
+    check(lf_match_score(lf_pats, "stageEntry", "showVideoAd", "v", 0) == 80, "新增通用模式应命中 showVideoAd（类门禁交给上下文）")
+    check(lf_match_score(lf_pats, "stageEntry", "loadAdData", "v", 0) == 80, "新增通用模式应命中 loadAdData")
+    check(lf_match_score(lf_pats, "adGate", "isAdValid", "B", 0) == 85 and
+          lf_match_score(lf_pats, "adGate", "isAdValid", "v", 0) == 0, "isAdValid 模式应只命中 B/c 返回")
+    check(lf_match_score(lf_pats, "stageEntry", "splashAdSuccessPresentScreen:", "v", 1) == 0 and
+          lf_match_score(lf_pats, "stageEntry", "splashAdDidLoad:", "v", 1) == 0,
+          "launchFlow stageEntry 模式 tokensNot 应拦截 success/did 回调命名")
+
+    hm_gate_no = {"selector": "shouldDisplaySplash:", "action": 0, "valueType": 2, "value": "NO", "weight": 90}
+    r_gate_no = lfs_classify_hint_row(hm_gate_no, ret="B", args=["@"], cls_strong=False,
+                                      strong_ctx=True, patterns=lf_pats)
+    check(r_gate_no and r_gate_no["role"] == "adGate" and r_gate_no["source"] == "bundleHint.gateBoolNO",
+          f"action=0 bool NO 精确线索应映射为 adGate，而非被丢弃：{r_gate_no}")
+    r_gate_yes = lfs_classify_hint_row(dict(hm_gate_no, value="YES"), ret="B", args=["@"],
+                                       cls_strong=True, strong_ctx=True, patterns=lf_pats)
+    check(r_gate_yes is None, "返回 YES 的 bool ReturnValue 线索不得误装为返回 NO 的 adGate")
+    r_gate_3arg = lfs_classify_hint_row(hm_gate_no, ret="B", args=["@", "i", "B"], cls_strong=True,
+                                        strong_ctx=True, patterns=lf_pats)
+    check(r_gate_3arg is None, "adGate 用户参数超过 2 个必须因 ABI 门禁拒绝")
+
+    hm_src_nil = {"selector": "fetchSplashSession", "action": 0, "valueType": 1, "value": "nil", "weight": 95}
+    r_src_nil = lfs_classify_hint_row(hm_src_nil, ret="@", args=[], cls_strong=False,
+                                      strong_ctx=True, patterns=lf_pats)
+    check(r_src_nil and r_src_nil["role"] == "sourceLoad" and r_src_nil["source"] == "bundleHint.sourceNil",
+          f"action=0 返回 nil 的开屏源头方法应映射为 sourceLoad：{r_src_nil}")
+    check(lfs_classify_hint_row(dict(hm_src_nil, selector="getSplashSession"), ret="@", args=[],
+                                cls_strong=True, strong_ctx=True, patterns=lf_pats) is None,
+          "getter 形态方法不得映射为 sourceLoad")
+    check(lfs_classify_hint_row(dict(hm_src_nil, selector="loadSession", action=1, valueType=0, value=None),
+                                ret="v", args=[], cls_strong=False, strong_ctx=False, patterns=lf_pats) is None,
+          "因果关系：非开屏类（如 UserSessionManager）上的 loadSession 无开屏上下文不得被当作启动源头拦截")
+    check(lfs_classify_hint_row(dict(hm_src_nil, selector="loadSession", action=1, valueType=0, value=None),
+                                ret="v", args=[], cls_strong=True, strong_ctx=True, patterns=lf_pats) is not None,
+          "同一 selector 在确认的开屏类上下文内且 ABI 匹配时应可命中 stageEntry")
+
+    r_skip_custom = lfs_classify_hint_row({"selector": "loadCustomSplashRequest", "action": 1, "valueType": 0, "weight": 85},
+                                          ret="v", args=["@?"], cls_strong=True, strong_ctx=True, patterns=lf_pats)
+    check(r_skip_custom and r_skip_custom["role"] == "stageEntry" and r_skip_custom["source"] == "bundleHint.stage",
+          f"带 block 的 void 源头 Skip 线索应进入 stageEntry 以便安全调 block 推进：{r_skip_custom}")
+    r_skip_bool = lfs_classify_hint_row({"selector": "isSplashAdReady", "action": 1, "valueType": 0, "weight": 85},
+                                        ret="B", args=[], cls_strong=True, strong_ctx=True, patterns=lf_pats)
+    check(r_skip_bool and r_skip_bool["role"] == "adGate" and r_skip_bool["source"] == "bundleHint.gateSkip",
+          "强开屏类上的 bool Skip 线索应映射为 adGate 返回 NO")
+    check(lfs_classify_hint_row({"selector": "isSplashAdReady", "action": 1, "valueType": 0, "weight": 85},
+                                ret="B", args=[], cls_strong=False, strong_ctx=True, patterns=lf_pats) is None,
+          "非强开屏类上的 Skip bool 不得走无推进语义的 adGate 兜底")
+    check(lfs_classify_hint_row({"selector": "doCustomBootStep", "action": 1, "valueType": 0, "weight": 85},
+                                ret="v", args=[], cls_strong=True, strong_ctx=True, patterns=lf_pats) is None,
+          "无入口动词且不命中模式的方法不应仅凭类画像装 stageEntry")
+
+    for cb_sel, expected_kind in (
+        ("splashAdDidLoad:", None),                 # 加载成功回调：既不装钩也不当结束回调调用
+        ("splashAdLoadSuccess:", None),             # 成功回调绝不能入结束回调查找表
+        ("splashAdWillPresentFullScreenModal:", None),
+        ("splashAdFailToPresent:withError:", "completionHint"),
+        ("splashAdLoadFail:error:", "completionHint"),
+        ("splashAdDidClose:", "completionHint"),
+    ):
+        cb_res = lfs_classify_hint_row({"selector": cb_sel, "action": 1, "valueType": 0, "weight": 95},
+                                       ret="v", args=["@"] if cb_sel.count(":") == 1 else (["@", "@"] if cb_sel.count(":") == 2 else []),
+                                       cls_strong=True, strong_ctx=True, patterns=lf_pats)
+        got = cb_res["kind"] if cb_res else None
+        check(got == expected_kind, f"开屏回调 {cb_sel} 分类应为 {expected_kind}，实际 {cb_res}")
+    check(lfs_classify_hint_row({"selector": "splashAdLoadFail:error:", "action": 1, "valueType": 0, "weight": 95},
+                                ret="v", args=["@", "@"], cls_strong=False, strong_ctx=True, patterns=lf_pats) is None,
+          "非强开屏类上的 fail 回调不应混入开屏结束回调查找表")
+
+    uc_bundle = "com.ucweb.iphone.lowversion"
+    uc_model = runtime_model(engine, uc_bundle)
+    ks_load = next((h for h in uc_model["hintMethodsByClass"].get("KSSplashAdView", []) if h["selector"] == "loadAdData"), None)
+    check(ks_load is not None and
+          lfs_classify_hint_row(ks_load, ret="v", args=[], cls_strong=True, strong_ctx=True, patterns=lf_pats) is not None,
+          "内置包 UC 实测线索 KSSplashAdView loadAdData 应能通过原生 hint 分类进入候选")
+
+    synth_pack = {
+        "intelligence": {"bundleHints": {
+            "com.example.Mixed": {"c": {"ZZExactLaunchHelper": 1, "ZZFeedHintClass": 2}, "m": []},
+            "*": {"c": {"ZZGlobalLaunchClass": 1}},
+            "com.other.app": {"c": {"ZZOtherAppLaunch": 1}},
+        }},
+        "knowledge": {"launchClasses": {"com.example.mixed": ["ZZBaseLaunch"]}},
+    }
+    sm_launch = runtime_model(synth_pack, "Com.Example.Mixed")["launchClasses"]
+    check(sm_launch == {"ZZBaseLaunch", "ZZExactLaunchHelper"},
+          f"开屏画像只应融合本 App 精确 hintClassTypes==1 类，不得混入 * 通配/他包/信息流类型：{sm_launch}")
+    check("ZZExactLaunchHelper" not in runtime_model(synth_pack, "Com.Example.Mixed", exclude_self_hints=True)["launchClasses"],
+          "exclude_self_hints 时精确 hintClassTypes 开屏画像也必须一并排除")
+
+    mixed_prof_flow = merge_launch_flow([normalize_launch_flow({
+        "bundleProfiles": {"com.mix.case": {"gates": [["SplashGate", "shouldShowSplash", 0, 88]], "classes": ["SplashGate"]}}
+    })], "com.Mix.Case")
+    check(mixed_prof_flow.get("hasBundleProfile") is True and mixed_prof_flow.get("gates", [{}])[0].get("selector") == "shouldShowSplash",
+          "launchFlow.bundleProfiles 合并应支持 bundleID 大小写回退查找")
+
     # ── 源码级隔离、防自伤与推理引擎接线断言 ──
     store_m = (ROOT / "Patches/FLEXingRuleStore.m").read_text(encoding="utf-8")
     rp_start = store_m.index("- (NSDictionary<NSString *, NSNumber *> *)replacePackRules:")
@@ -681,6 +1415,69 @@ def main() -> int:
     check("removedUUIDs:ownedUUIDs" in pm_m, "PackManager 全量同步未清理缩减掉的旧网络规则 UUID")
     check("FLEXingPackNormalizeIntelligenceBlock" in pm_m and "FLEXingPackIntelligenceForBundle" in pm_m,
           "PackManager 未实现 intelligence 解析与查询接口")
+    check("FLEXingPackNormalizeLaunchFlowBlock" in pm_m and "FLEXingPackLaunchFlowForBundle" in pm_m and
+          "FLEXingPackHasLaunchFlowProfileForBundle" in pm_m and
+          '@"launchFlowPatterns": @([lf[@"patterns"] count])' in pm_m,
+          "PackManager 未实现 launchFlow 白名单归一化、查询 C 接口与统计字段")
+    pm_h = (ROOT / "Shared/FLEXingPackManager.h").read_text(encoding="utf-8")
+    check("FLEXingPackLaunchFlowForBundle" in pm_h and "FLEXingPackHasLaunchFlowProfileForBundle" in pm_h,
+          "PackManager.h 未声明 launchFlow C 接口")
+
+    lfs_m = (ROOT / "Patches/FLEXingLaunchFlowSkipper.m").read_text(encoding="utf-8")
+    lfs_h = (ROOT / "Patches/FLEXingLaunchFlowSkipper.h").read_text(encoding="utf-8")
+    for fn in ("FLEXingLaunchFlowSkipperShouldEnableForBundle", "FLEXingLaunchFlowSkipperInstallForBundle",
+               "FLEXingLaunchFlowSkipperTeardown", "FLEXingLaunchFlowSkipperDiagnostics"):
+        check(fn in lfs_h and fn in lfs_m, f"LaunchFlowSkipper 接口缺失：{fn}")
+    check("FLEXingHookRegistryInstall(" in lfs_m and "FLEXingHookRegistryRestore(" in lfs_m and
+          "class_copyMethodList" in lfs_m and "imp_implementationWithBlock" in lfs_m,
+          "LaunchFlowSkipper 必须经 HookRegistry 装钩/拆钩并使用安全方法枚举")
+    lfs_code = strip_comments_and_strings(lfs_m)
+    for forbidden_api in ("class_getInstanceMethod(", "class_getClassMethod(", "isSubclassOfClass:", "object_getIvar"):
+        check(forbidden_api not in lfs_code, f"LaunchFlowSkipper 禁止危险反射 API：{forbidden_api}")
+    check("tokens = FLEXingLFSTokens(selName);" in lfs_m and "FLEXingLFSTokens(selLower)" not in lfs_m,
+          "LaunchFlowSkipper 分词必须传原始大小写 selName（否则 camelCase token 全部丢失）")
+    check("if ([t isEqualToString:@\"ad\"] && [tokens containsObject:@\"ads\"])" in lfs_m and
+          "for (NSString *t in pat[@\"tokensNot\"] ?: @[]) {\n        if ([tokens containsObject:t]) return NO;" in lfs_m,
+          "LaunchFlowSkipper 的 ad/ads 正向互通与 tokensNot 精确排除语义需与 Python 镜像一致")
+
+    # 原生启动链路优化源码接线断言
+    check("FLEXingPackBundleLookupKeys(rawHints, bundleID, YES)" in pm_m and
+          "FLEXingPackBundleLookupKeys(rawProfiles, bundleID, NO)" in pm_m and
+          "exactHintKey && t.integerValue == 1" in pm_m,
+          "PackManager 应对 bundleHints/bundleProfiles 做大小写回退，并把本 App 精确 hintClassTypes==1 并入开屏画像")
+    check("FLEXingLFSAddHintCandidatesToPool(" in lfs_m and
+          "FLEXingLFSIsCallbackLikeSelector(" in lfs_m and
+          '@"sourceLoad"' in lfs_m and
+          "FLEXingLFSReceiverPassesContextGate(" in lfs_m and
+          "FLEXingLFSGateShouldSkip(meta, self_)" in lfs_m and
+          "FLEXingLaunchAdTerminatorHasInstalledMethod(m)" in lfs_m and
+          "BOOL FLEXingLaunchFlowSkipperHasHookForMethod(Method method)" in lfs_m,
+          "LaunchFlowSkipper 原生 hint 多角色映射、回调剔除、继承 selfGate 门禁与 Terminator 协同未接线")
+    for fn in ("FLEXingLaunchFlowSkipperHasHookForMethod",):
+        check(fn in lfs_h, f"LaunchFlowSkipper.h 缺少导出接口 {fn}")
+    lat_m = (ROOT / "Patches/FLEXingLaunchAdTerminator.m").read_text(encoding="utf-8")
+    lat_h = (ROOT / "Patches/FLEXingLaunchAdTerminator.h").read_text(encoding="utf-8")
+    check("FLEXingLaunchAdTerminatorHasInstalledMethod" in lat_h and
+          "FLEXingLaunchFlowSkipperHasHookForMethod(m)" in lat_m and
+          "method_getDeclaringClass(m)" in lat_m and
+          "FLEXingHookRegistryInstall(m, declCls," in lat_m and
+          '@"s0DeferredToFlow": @(gLATS0DeferredToFlow)' in lat_m,
+          "LaunchAdTerminator 未与 LFS 协同让位、未统一按 Method 声明类注册 HookRegistry 或缺少诊断字段")
+
+    tweak_xm = (ROOT / "Tweak.xm").read_text(encoding="utf-8")
+    check("FLEXingLaunchFlowSkipperShouldEnableForBundle(currentBundleIdentifier)" in tweak_xm,
+          "Tweak.xm 早期开屏分支未接入 LaunchFlowSkipper 门禁")
+    installer_m = (ROOT / "Patches/FLEXingRuleInstaller.m").read_text(encoding="utf-8")
+    check("FLEXingLaunchFlowSkipperInstallForBundle(bundleID)" in installer_m and
+          "FLEXingLaunchFlowSkipperTeardown();" in installer_m and
+          "FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)" in installer_m,
+          "RuleInstaller 未接入 LaunchFlowSkipper 安装、调和、adskipOnly 与安全模式/卸载 teardown")
+    diag_m = (ROOT / "Patches/FLEXingAdDiagnostics.m").read_text(encoding="utf-8")
+    check('@"launchFlowSkipper"' in diag_m and "FLEXingLaunchFlowSkipperDiagnostics()" in diag_m,
+          "AdDiagnostics 未输出 launchFlowSkipper 诊断")
+    app_set_m = (ROOT / "FLEXingManager/FLEXingAppSettingsViewController.m").read_text(encoding="utf-8")
+    check("FLEXingPackHasLaunchFlowProfileForBundle" in app_set_m and "启动广告处理" in app_set_m,
+          "AppSettingsViewController 未同步 launchFlow 默认开启状态与「启动广告处理」文案")
 
     installer_m = (ROOT / "Patches/FLEXingRuleInstaller.m").read_text(encoding="utf-8")
     check("[FLEXingPackRuntime startForBundle:bundleID];" in installer_m and "[FLEXingPackRuntime stop];" in installer_m,
@@ -724,6 +1521,12 @@ def main() -> int:
           'pat[@"tokensNot"]' in eng_m,
           "推理引擎缺少 v2.1 结构证据 / 镜像过滤 / 反馈闭环 / tokensNot 接线")
     check('@"tokensNot": tokensNot' in pm_m, "PackManager 未解析 methodPatterns.tokensNot")
+    check('@"tokensNot": tokensNot' in pm_m, "PackManager 未解析 methodPatterns.tokensNot")
+    check("bundleID.lowercaseString" in pm_m and "caseInsensitiveCompare:bundleID" in pm_m and "hintKeys" in pm_m,
+          "PackManager _knowledgeForBundle: 缺少 bundleHints 小写/忽略大小写回退兼容")
+    for token in ("FLEXingInferFeedSourceClassGate", "FLEXingInferIsFeedSourceSelector", "实战先验直通",
+                  "信息流源头推理", "baseClassMap", "广告基类上溯", "扩展包基类源头推理", "mc.className = ownerName"):
+        check(token in eng_m, f"推理引擎缺少 v2.3 信息流源头/基类因果推理实现：{token}")
     mirror_src = (HERE / "inference_mirror.py").read_text(encoding="utf-8")
     check("BAD_PREFIXES_V21" in mirror_src and "feedback_from_verdicts" in mirror_src and
           "tokensNot" in mirror_src and "referencedClasses" in mirror_src,
@@ -791,12 +1594,17 @@ def main() -> int:
             buf = ""
     target_vars = {"$(TWEAK_NAME)_FILES", "FLEXingManager_FILES"}
     sources_in_lists: list[str] = []
+    sources_by_var: dict[str, list[str]] = {k: [] for k in target_vars}
     for line in logical_lines:
         m_start = re.match(r"^([^\s=+]+)\s*(?:\+=|=)\s*(.*)$", line)
         if m_start and m_start.group(1) in target_vars:
             for tok in m_start.group(2).split():
                 if tok.endswith((".m", ".mm", ".xm")) and not tok.startswith("$"):
                     sources_in_lists.append(tok)
+                    sources_by_var[m_start.group(1)].append(tok)
+    check(sources_by_var["$(TWEAK_NAME)_FILES"].count("Patches/FLEXingLaunchFlowSkipper.m") == 1 and
+          "Patches/FLEXingLaunchFlowSkipper.m" not in sources_by_var["FLEXingManager_FILES"],
+          "LaunchFlowSkipper.m 必须只在 TWEAK 编译集出现 1 次，不进管理端编译集")
     missing_sources = sorted({t for t in sources_in_lists if not (ROOT / t).exists()})
     check(len(sources_in_lists) > 50, f"Makefile 源文件列表解析异常（只匹配到 {len(sources_in_lists)} 个源文件）")
     check(not missing_sources, f"Makefile 引用了不存在的源文件：{missing_sources}")
@@ -821,6 +1629,10 @@ def main() -> int:
         "Patches/FLEXingSmartReport.m",
         "Patches/FLEXingSmartCenterController.m",
         "Patches/FLEXingRuleBridge.m",
+        "Patches/FLEXingLaunchFlowSkipper.h",
+        "Patches/FLEXingLaunchFlowSkipper.m",
+        "Patches/FLEXingAdDiagnostics.m",
+        "FLEXingManager/FLEXingAppSettingsViewController.m",
     ]
     for rel in objc_files:
         p = ROOT / rel

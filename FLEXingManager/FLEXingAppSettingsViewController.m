@@ -9,6 +9,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import "../Shared/FLEXingConfig.h"
+#import "../Shared/FLEXingPackManager.h"
 #import "../Shared/FLEXingAppConfig.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingRuleDisplayCell.h"
@@ -325,7 +326,8 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
     self.cachedLoadTrigger = FLEXingGetExplorerLoadTrigger(bundleID);
 
     self.cachedAdSkipOverride = FLEXingGetAdSkipFallbackOverride(bundleID);
-    self.cachedAdSkipEffectiveOn = FLEXingIsAdSkipFallbackEnabledForBundle(bundleID);
+    BOOL exactFlowProfile = !self.cachedAdSkipOverride && FLEXingPackHasLaunchFlowProfileForBundle(bundleID);
+    self.cachedAdSkipEffectiveOn = FLEXingIsAdSkipFallbackEnabledForBundle(bundleID) || exactFlowProfile;
 
     self.cachedHealOverride = FLEXingGetPlaceholderHealOverride(bundleID);
     self.cachedHealEffectiveOn = FLEXingIsPlaceholderHealEnabledForBundle(bundleID);
@@ -348,8 +350,8 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
     if (!enabled) {
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf showAlertWithTitle:@"已关闭备用跳过"
-                                 message:@"已同时清除本 App 已学习的位置，下次打开时从识别开始重新学习。"];
+            [weakSelf showAlertWithTitle:@"已关闭启动广告处理"
+                                 message:@"流程直达、S0 预防、备用点击与位置记忆都会关闭；已学习的位置已清除。"];
         });
     }
 }
@@ -1078,11 +1080,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             cell.accessoryView = [self dropdownButtonWithTitle:FLEXingExplorerLoadTriggerShortName(self.cachedLoadTrigger)
                                                        actions:[self loadTriggerActions]];
         } else if (indexPath.row == 2) {
-            cell.textLabel.text = @"启动广告备用跳过";
+            cell.textLabel.text = @"启动广告处理";
             cell.detailTextLabel.text = self.cachedAdSkipOverride
-                ? [NSString stringWithFormat:@"本 App：%@ · 自动学习",
+                ? [NSString stringWithFormat:@"本 App：%@ · 流程直达+学习",
                    self.cachedAdSkipOverride.boolValue ? @"开启" : @"关闭"]
-                : [NSString stringWithFormat:@"默认：%@ · 自动学习",
+                : [NSString stringWithFormat:@"默认：%@ · 流程直达+学习",
                    self.cachedAdSkipEffectiveOn ? @"开启" : @"关闭"];
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             if (!self.adSkipFallbackSwitch) {
@@ -1275,8 +1277,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 2) {
-        [self showAlertWithTitle:@"启动广告备用跳过"
-                         message:@"本 App 开关，没有全局总开关。\n\n开启后，冷启动 10 秒内跳过文字一出现就即时拦截，另有每 0.3 秒一次的兜底扫描；同时默认自动学习跳过按钮位置：\n· 位置几乎不变：记忆与识别交替（连续 3 次记忆后走 1 次识别核对）；\n· 位置隔几次变一次：按历史找 2~4 的周期并预测下一个位置；\n· 找不到规律：只用识别，不按记忆盲点。\n\n关闭开关会自动清除本 App 已学习的位置。不落盘为常驻规则。"];
+        [self showAlertWithTitle:@"启动广告处理"
+                         message:@"本 App 开关，没有全局总开关。\n\n开启后按优先级处理启动广告：\n1. 流程直达（LaunchFlowSkipper）：扩展包 launchFlow 模式 + App 方法线索定位准入判断（adGate）、阶段入口（stageEntry）、首页路由（homeTransition）与结束回调（completion）。命中后跳过开屏阶段，依次尝试 completion block、delegate 回调，仍未进首页再调 homeTransition；支持多套开屏顺序衔接（默认 12 秒窗口 / 8 次预算）。另对开屏 present 和覆盖首页 rootViewController 做窄门禁拦截。\n2. S0/S1/S2 预防与收场：拦截已知 SDK 开屏加载/展示、推进倒计时与结束方法。\n3. 备用点击与位置记忆：10 秒基准（最长 20 秒）识别跳过按钮并合成点击，默认自动学习坐标。\n\n带精确 launchFlow bundleProfiles 画像的 App 默认开启流程直达；显式关闭本开关（AdSkipFallbackEnabled=NO）会全部停用并清除已学习坐标。安全模式下全部停用，不写入常驻规则。"];
         return;
     }
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 3) {
