@@ -630,7 +630,7 @@ python3 tools/test_smartpacks.py
 
 **LOO（Leave-One-App-Out，留一 App 交叉验证）口径**：评估某个 App 时，临时排除它的 `bundleHints`、它的 `knowledge.adClasses/launchClasses` 类画像，并用**其它 App** 重新计算 `selectorPriors`，只保留公开通用 SDK 前缀，模拟真正“没见过的 App”。Ground truth 剔除 delegate/回调/布局/纯视图高度等用户导出噪音（clean GT）。
 
-当前实测（全部作为硬断言通过，测试输出：**通过 30,689 项断言，失败 0 项**）：
+当前实测（全部作为硬断言通过，测试输出：**通过 30,692 项断言，失败 0 项**）：
 
 | 指标 | 结果 | 测试阈值 |
 | --- | --- | --- |
@@ -770,6 +770,20 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ---
 
 ## 14. 变更记录
+
+### v2.3.1 补丁 3：黑屏安全闸 + 规则模式收尾提速（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
+
+用户第 3 轮实测反馈：① 开启备用跳过 + 一些规则，触发某类开屏广告时**黑屏**（仅此类开屏，其它正常进首页；黑屏时导出 AI 分析包提示「无法采集当前屏幕」，即 `nodeCount == 0` 没有任何可用窗口）；② 关闭备用跳过、只启用规则时，进首页比开备用跳过慢约 2s（FLEX 面板出现约 4s vs 约 2s）；③ 只开备用跳过时部分广告闪现后被快速点掉属正常预期。
+
+- **黑屏安全闸（`Patches/FLEXingLaunchAdTerminator.m`）**：
+  - 新增 `FLEXingLATAnyHomeContentVisibleExcluding(UIWindow *)`：排除 FLEX 浮窗 / 系统浮层 / 顶层强开屏 VC，判断「除指定窗口之外」是否已有已加载且可见的首页窗口。
+  - `FLEXingLATForceTeardownObstructionWindow`：`destroySplashWindow` 与 `obsWin.hidden = YES` 都改为仅在 `AnyHomeContentVisibleExcluding(obsWin)` 为真时执行（首页未就绪只记 `launchterm.ruleexit.keep home-not-ready`，**不隐藏、不销毁**）；隐藏后 0.6s 复核仍无首页则恢复显示并记 `launchterm.ruleexit.restore`。排除 `obsWin` 自身还能防止「主窗口里藏着被规则 hidden 的开屏子视图」时把主窗口自己当首页隐藏掉。
+  - `FLEXingLATInvokeEndMethods`：`destroy*` 类方法在首页未露出时跳过，避免 S1 提前销毁开屏窗口内容导致黑屏。
+- **规则模式收尾提速（规则隐藏开屏视图后外层壳仍等计时）**：
+  - `FLEXingLATFindObstructionWindow`：除可见满屏开屏视图外，新增识别「被规则隐藏（`ViewHiddenByRule`）的满屏开屏视图 + 下面已有首页窗口」的外层开屏壳遮挡；旧版只看可见视图，规则把广告本体 hidden 后会判成「无遮挡」，规则收尾监视器空转，只能干等 App 原生计时（约 4s）。
+  - 规则收尾监视器：定时器 0.4s → **0.2s** 节拍、`FinishSplash` 间隔 0.55s → **0.28s**、遮挡连续 **3 拍（约 0.6s，旧版 4 拍 1.6s）** 即升级 `ForceTeardown`；首页未就绪时 0.9s 后重试（旧版 2.5s）。`ruleexit.done` 收敛等待 1.2s → 0.8s。
+- **顺手修复**：`FLEXingLATTrySingletonGettersOnClass` / `FLEXingLATSplashManagerCandidateClasses` 中 `class_getImageName` 返回的 malloc 内存未 `free`（泄漏）。
+- **测试**：`tools/test_smartpacks.py` 更新系统类镜像断言并追加 3 组源码接线断言（黑屏安全闸、规则隐藏遮挡识别、监视器提速），离线 **30,692 项断言通过、0 失败**。**未做 macOS ObjC 真编译与真机验证，未执行 git commit/push**。
 
 ### v2.3.1 补丁 2：备用跳过 S1 收紧 + 规则库自检 trace（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
 
@@ -925,7 +939,7 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ### 15.7 发布前检查
 
 - [ ] `python3 tools/build_smartpacks.py` 退出码 0，产物字节数与 §8.2 一致或已更新文档。
-- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,689 项断言）。
+- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,692 项断言）。
 - [ ] 改动返回类型门禁时同步五处：`FLEXingTypeEncoding.m` 两个 `unsupportedReasonForTypeEncoding` 入口、`FLEXingRuleModel.m validationError`、`FLEXingAdIntelligenceEngine.m` 的 `FLEXingInferReturnIsBlock`（签名门禁 + 评估入口）、`FLEXingUnitEngine.m` 的 `method_copyReturnType` 兜底 / `_makeIMPForRule:` / `_makeFilterAdItemsIMPForRule:`、`tools/inference_mirror.py` 的 `is_block_return`；**返回 block（`@?`）的方法永远不可拦截**（返回 nil/空数组会让调用方调 block 崩溃）。
 - [ ] 改 LAT S1/S2/S2T 或 Scout 钩子后，确认调用前有 `@try` 或重入保护、面包屑 trace（`launchterm.s1.call` / `s2t.call` / `s2.call` / `ruleexit.call`）仍在，且 `TrySingletonGettersOnClass` / `LATSplashManagerCandidateClasses` 仍跳过 `/System/Library/` 镜像类。
 - [ ] `git status` 确认只提交源码、文档、重生成的 `.fxpack` 与 `build-manifest.json`，不含临时文件。

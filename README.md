@@ -744,6 +744,12 @@ FLEX_FSI/
 - 「启用规则后注入诊断显示无规则」定位工具：`FLEXingRuleStore` 新增 `launchRuleDiagnosticsLineForBundle:` / `localRuleCountForBundle:`，启动 trace 落 `rules.store`（本 App 规则总数 / 启用 / 停用 + 共享文件候选与容器镜像的存在性、大小、mtime、可写性）；零启用规则摘要区分「已有 N 条但全部停用」与「0 条规则」；管理端批量启停落盘失败由静默改为弹「保存失败」提示（旧版界面显示已启用、重启读回旧文件变 0 条）。
 - 离线回归 **30,689** 项断言通过、0 失败；未在 macOS 真编译，真机验证需经 Theos / CI。
 
+**3.9.0 补丁 3：开屏黑屏安全闸 + 规则模式收尾提速**
+
+- **黑屏安全闸**：开启备用跳过 + 规则触发某类开屏时，首页还没加载好就被 `ForceTeardown` 隐藏开屏窗口（或 S1 提前 `destroySplashWindow`）→ 整屏黑掉且 AI 分析包报「无法采集当前屏幕」（`nodeCount == 0`）。现在新增 `FLEXingLATAnyHomeContentVisibleExcluding(UIWindow *)`：`destroySplashWindow` 与 `obsWin.hidden = YES` 仅在「除该开屏窗口外另有已加载且可见的首页窗口」时执行，否则记 `launchterm.ruleexit.keep home-not-ready` 保持显示、0.9s 后重试；隐藏后 0.6s 复核仍无首页则恢复窗口（`launchterm.ruleexit.restore`）；排除自身同时避免把「主窗口里藏着规则隐藏的开屏子视图」的主窗口自己隐藏。
+- **规则模式慢 ~2s**：规则把开屏广告本体 hidden 后外层开屏壳（普通类名 UIWindow / logo VC）仍在等原生计时，旧版 `FindObstructionWindow` 只看可见视图会判成「无遮挡」，规则收尾监视器空转。现在把「被规则隐藏的满屏开屏视图 + 下面已有首页窗口」也识别为遮挡；监视器节拍 0.4s → 0.2s、`FinishSplash` 间隔 0.55s → 0.28s、遮挡 3 拍（~0.6s，旧版 1.6s）即升级强制收尾，首页未就绪时 0.9s 重试。
+- 顺手修复 `class_getImageName` 返回内存未 `free` 的泄漏；离线回归 **30,692** 项断言通过、0 失败；未在 macOS 真编译，真机验证需经 Theos / CI。
+
 **3.8.0：新增智能扩展包（`.fxpack`）与广告识别推理引擎**
 
 - 管理端「导入导出」新增「智能扩展包」入口（`flexing://packs`）：支持包总开关、按 App 覆盖、越狱模板绑定、导出与卸载；包格式 `FLEXing.Pack/v1`（gzip / 明文 JSON，解压上限 64MB），误选 `.fxpack` 会自动转入扩展包安装预览，不污染本地规则。

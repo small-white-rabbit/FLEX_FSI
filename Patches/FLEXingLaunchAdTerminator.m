@@ -995,6 +995,42 @@ static BOOL FLEXingLATViewClassIsLaunchShell(NSString *clsName) {
     return [lower containsString:@"splash"] || [lower containsString:@"kaiping"];
 }
 
+/// 是否已有「露出来就能看到内容」的首页窗口（排除 FLEX 浮窗、系统浮层与顶层强开屏 VC）。
+/// 两处安全闸：① ForceTeardown 隐藏外层开屏窗口前必须确认下面有首页，否则会黑屏（七猫
+/// 某类开屏实测：关掉开屏壳时首页还没加载，直接露黑屏且 AI 采集不到任何窗口）；
+/// ② 规则隐藏开屏视图但外层壳不满足遮挡判定时，用它判断是否还需要继续收尾。
+static BOOL FLEXingLATAnyHomeContentVisibleExcluding(UIWindow *excluded) {
+    if (!NSThread.isMainThread) return NO;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (excluded && w == excluded) continue;
+        if (![w isKindOfClass:UIWindow.class] || FLEXingLATWindowIsOverlayOrFLEX(w)) continue;
+        if (w.hidden || w.alpha < 0.01) continue;
+        UIViewController *root = w.rootViewController;
+        if (!root) continue;
+        UIView *v = root.isViewLoaded ? root.view : nil;
+        if (!v || v.window != w) continue;
+        if (v.bounds.size.width < 1.0 || v.bounds.size.height < 1.0) continue;
+        UIViewController *top = root;
+        NSInteger g = 0;
+        while (top.presentedViewController && !top.presentedViewController.isBeingDismissed && g++ < 8) {
+            top = top.presentedViewController;
+        }
+        if (top) {
+            NSString *tc = NSStringFromClass(top.class) ?: @"";
+            if (FLEXingLATNameLooksLaunch(tc) || FLEXingLaunchAdTerminatorClassLooksLaunch(tc)) continue;
+        }
+        return YES;
+    }
+    return NO;
+}
+
+/// 全窗口版本：只要除 excluded 之外存在一个已加载且可见的首页窗口就返回 YES。
+/// ForceTeardown 隐藏开屏窗口前必须用它排除「待隐藏窗口自己」——否则主窗口里藏了开屏子视图时
+/// 会把主窗口自己当成首页内容直接隐藏，整屏黑掉（AI 采集 nodeCount==0）。
+static BOOL FLEXingLATAnyHomeContentVisible(void) {
+    return FLEXingLATAnyHomeContentVisibleExcluding(nil);
+}
+
 /// 收集当前 App 中「承载开屏会话的窗口」及窗口树里的开屏视图（含被规则 hidden 的开屏广告视图）。
 /// 为什么必须看 hidden 子视图：规则把 MTBSplashAdView 之类藏掉后，外层仍是普通 UIWindow +
 /// logo 容器 VC（类名不带 splash），只看可见性会以为开屏已经没了，实际窗口还在后台等计时。
@@ -1068,7 +1104,11 @@ static void FLEXingLATTrySingletonGettersOnClass(Class cls, NSMutableArray *outM
     // 系统框架类绝不主动调用其单例 getter（可能触发 +initialize / 单例创建等宿主副作用）。
     {
         const char *img = class_getImageName(cls);
-        if (img && strstr(img, "/System/Library/")) return;
+        if (img) {
+            BOOL sysImg = strstr(img, "/System/Library/") != NULL;
+            free((void *)img);   // class_getImageName 返回 malloc 内存，不释放会泄漏
+            if (sysImg) return;
+        }
     }
 
     Class meta = object_getClass(cls);
@@ -1135,7 +1175,11 @@ static NSArray<Class> *FLEXingLATSplashManagerCandidateClasses(void) {
                 const char *cn = class_getName(cls);
                 if (!cn || FLEXingLATIsSystemClassName(cn)) continue;
                 const char *img = class_getImageName(cls);
-                if (img && strstr(img, "/System/Library/")) continue;
+                if (img) {
+                    BOOL sysImg = strstr(img, "/System/Library/") != NULL;
+                    free((void *)img);
+                    if (sysImg) continue;
+                }
                 NSString *low = [[NSString alloc] initWithUTF8String:cn].lowercaseString;
                 if (!low) continue;
                 BOOL hasM = [low containsString:@"manager"] || [low containsString:@"manger"];
@@ -1307,26 +1351,44 @@ static UIWindow *FLEXingLATFindObstructionWindow(void) {
                         (topVC && (FLEXingLATNameLooksLaunch(topVCCls) || FLEXingLaunchAdTerminatorClassLooksLaunch(topVCCls)));
 
         BOOL visibleLaunchViewHit = NO;
+        BOOL hiddenLaunchViewHit = NO;
+        BOOL otherHomeChecked = NO;
+        BOOL otherHomeVisible = NO;
         if (!shellHit) {
             NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:w];
             NSInteger budget = 260;
             while (stack.count > 0 && budget-- > 0) {
                 UIView *v = stack.lastObject;
                 [stack removeLastObject];
-                if (v != w && v.hidden == NO) {
+                if (v != w) {
                     NSString *vcls = NSStringFromClass(v.class) ?: @"";
-                    if (FLEXingLATViewClassIsLaunchShell(vcls) && FLEXingLATViewChainVisibleInWindow(v, w)) {
+                    if (FLEXingLATViewClassIsLaunchShell(vcls)) {
                         CGRect r = [v convertRect:v.bounds toView:w];
-                        if (r.size.width >= w.bounds.size.width * 0.7 && r.size.height >= w.bounds.size.height * 0.7) {
+                        BOOL fullScreen = r.size.width >= w.bounds.size.width * 0.7 &&
+                                          r.size.height >= w.bounds.size.height * 0.7;
+                        if (fullScreen && v.hidden == NO && FLEXingLATViewChainVisibleInWindow(v, w)) {
                             visibleLaunchViewHit = YES;
                             break;
+                        }
+                        // 规则把开屏广告本体 hidden 后，外层开屏壳（类名不带 splash 的普通
+                        // UIWindow / logo VC）仍盖在首页上等倒计时。只看可见视图会判成「无遮挡」，
+                        // 规则收尾监视器整轮空转，只能干等 App 原生计时（实测规则模式比备用跳过
+                        // 慢 ~2s 进首页）。这里把「被规则隐藏的满屏开屏视图 + 下面已有首页窗口」
+                        // 也算作遮挡；排除 w 自身保证主窗口里藏着开屏子视图时不会被误当成遮挡隐藏。
+                        if (fullScreen && !FLEXingLATViewChainVisibleInWindow(v, w) &&
+                            FLEXingLaunchAdTerminatorViewHiddenByRule(v)) {
+                            if (!otherHomeChecked) {
+                                otherHomeChecked = YES;
+                                otherHomeVisible = FLEXingLATAnyHomeContentVisibleExcluding(w);
+                            }
+                            if (otherHomeVisible) hiddenLaunchViewHit = YES;
                         }
                     }
                 }
                 for (UIView *sub in v.subviews) [stack addObject:sub];
             }
         }
-        if (!shellHit && !visibleLaunchViewHit) continue;
+        if (!shellHit && !visibleLaunchViewHit && !hiddenLaunchViewHit) continue;
 
         // 必须确实盖在其它窗口上面（层级提升 / 是 keyWindow / 同容器 sibling 顺序在其它可见窗口之上），
         // 避免 SDK 把 splashWindow 层级降到主窗口之后仍常驻时误判遮挡。
@@ -1502,6 +1564,9 @@ static NSInteger FLEXingLATInvokeEndMethods(NSOrderedSet *owners, NSMapTable *de
                 SEL sel = method_getName(m);
                 NSString *selKey = NSStringFromSelector(sel);
                 NSString *selLow = selKey.lowercaseString;
+                // 销毁窗口类方法（destroySplashWindow 等）：首页还没露出来就销毁开屏窗口会直接黑屏，
+                // 只在下面已有首页内容时才允许调用。
+                if ([selLow containsString:@"destroy"] && !FLEXingLATAnyHomeContentVisible()) continue;
                 BOOL hasObjArg = [kinds containsObject:@0];
                 // 非 delegate / 非 AppDelegate 的普通对象（Manager / 视图 / VC）只允许无对象参数的
                 // 结束方法（如 resetWindow:animated:）。带对象参数的方法语义都是「把 SDK 自己的对象
@@ -1747,14 +1812,32 @@ static void FLEXingLATForceTeardownObstructionWindow(UIWindow *obsWin) {
                 @try { ((void (*)(id, SEL, id))objc_msgSend)(dlg, closeSel, nil); } @catch (__unused NSException *e) {}
             }
         }
-        FLEXingLATCallVoid0Safe(owner, @"destroySplashWindow");
+        if (FLEXingLATAnyHomeContentVisibleExcluding(obsWin)) FLEXingLATCallVoid0Safe(owner, @"destroySplashWindow");
     }
     FLEXingLATCallVoid0Safe(appDelegate, @"handleLaunchSplashDidFinish");
-    // 最后兜底：外层开屏遮挡窗口本体隐藏，露出已经加载好的主窗口首页；不销毁对象、不改 alpha，下次冷启动可正常重建。
-    obsWin.hidden = YES;
-    gLATRuleExitEscalations++;
+    // 最后兜底：外层开屏遮挡窗口本体隐藏，露出已经加载好的主窗口首页；不销毁对象、不改 alpha，
+    // 下次冷启动可正常重建。必须确认「除开屏窗口之外确实已有首页内容」才隐藏——否则某些开屏
+    // SDK 的首页还没加载（或首页窗口本身被隐藏/仍是开屏 VC），隐藏后只剩黑屏（AI 采集也报
+    // 「无法采集当前屏幕」）；也不能把「主窗口里藏着开屏子视图」的主窗口自己当成首页隐藏。
+    // 隐藏后再复核一次，若仍无任何有内容的窗口就把开屏窗口恢复显示，绝不让用户卡在黑屏。
+    BOOL homeReady = FLEXingLATAnyHomeContentVisibleExcluding(obsWin);
+    if (homeReady) {
+        obsWin.hidden = YES;
+        gLATRuleExitEscalations++;
+        __weak UIWindow *weakWin = obsWin;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIWindow *w = weakWin;
+            if (w && w.hidden && !FLEXingLATAnyHomeContentVisible()) {
+                w.hidden = NO;
+                FLEXingLATNote(@"launchterm.ruleexit.restore", NSStringFromClass(w.class) ?: @"window");
+            }
+        });
+        FLEXingLATNote(@"launchterm.ruleexit.force", NSStringFromClass(obsWin.class) ?: @"window");
+    } else {
+        FLEXingLATNote(@"launchterm.ruleexit.keep", @"home-not-ready");
+    }
     gLATInForceTeardown = NO;
-    FLEXingLATNote(@"launchterm.ruleexit.force", NSStringFromClass(obsWin.class) ?: @"window");
 }
 
 static void FLEXingLATRuleExitTimerTick(NSTimer *timer) {
@@ -1766,7 +1849,7 @@ static void FLEXingLATRuleExitTimerTick(NSTimer *timer) {
     }
     UIWindow *obsWin = FLEXingLATFindObstructionWindow();
     if (!obsWin) {
-        if (gLATRuleExitEverSawObstruction && (nowUptime - gLATRuleExitLastObstructionAt) >= 1.2) {
+        if (gLATRuleExitEverSawObstruction && (nowUptime - gLATRuleExitLastObstructionAt) >= 0.8) {
             FLEXingLATNote(@"launchterm.ruleexit.done", [NSString stringWithFormat:@"runs=%ld force=%ld",
                              (long)gLATRuleExitRuns, (long)gLATRuleExitEscalations]);
             FLEXingLATStopRuleExitMonitor();
@@ -1778,7 +1861,8 @@ static void FLEXingLATRuleExitTimerTick(NSTimer *timer) {
     gLATRuleExitEverSawObstruction = YES;
     gLATRuleExitLastObstructionAt = nowUptime;
     gLATRuleExitBlockedTicks++;
-    if (nowUptime - gLATRuleExitLastRunAt >= 0.55) {
+    // 0.2s 节拍下 FinishSplash 每 0.28s 尝试一次（旧版 0.4s 节拍 + 0.55s 间隔，首轮要等 0.4s）。
+    if (nowUptime - gLATRuleExitLastRunAt >= 0.28) {
         gLATRuleExitLastRunAt = nowUptime;
         NSString *layer = nil;
         if (FLEXingLaunchAdTerminatorFinishSplash(nil, &layer)) {
@@ -1786,7 +1870,9 @@ static void FLEXingLATRuleExitTimerTick(NSTimer *timer) {
             FLEXingLATNote(@"launchterm.ruleexit.run", layer ?: @"?");
         }
     }
-    if (gLATRuleExitBlockedTicks >= 4 && (nowUptime - gLATRuleExitLastEscalateAt) >= 2.5) {
+    // 遮挡连续 3 个节拍（约 0.6s，旧版 4 个 0.4s 节拍 = 1.6s）仍未被原生收尾推掉就升级强制收尾；
+    // 首页尚未就绪时 ForceTeardown 只记 keep 不隐藏，0.9s 后重试，等首页加载好再隐藏。
+    if (gLATRuleExitBlockedTicks >= 3 && (nowUptime - gLATRuleExitLastEscalateAt) >= 0.9) {
         gLATRuleExitLastEscalateAt = nowUptime;
         gLATRuleExitBlockedTicks = 0;
         FLEXingLATForceTeardownObstructionWindow(obsWin);
@@ -1809,7 +1895,8 @@ void FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(NSString *className) {
         gLATRuleExitLastObstructionAt = -10.0;
         gLATRuleExitBlockedTicks = 0;
         gLATRuleExitEverSawObstruction = NO;
-        NSTimer *t = [NSTimer timerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *timer) {
+        // 0.2s 节拍：与备用跳过的 0.15s 首轮 / 0.3s 扫描同一量级，开屏壳一出现就能被检测并收尾。
+        NSTimer *t = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer) {
             FLEXingLATRuleExitTimerTick(timer);
         }];
         gLATRuleExitTimer = t;

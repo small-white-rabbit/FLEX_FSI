@@ -1682,7 +1682,8 @@ def main() -> int:
           'FLEXingLATNote(@"launchterm.s2t.call"' in lat_m_src and
           'FLEXingLATNote(@"launchterm.s2.call"' in lat_m_src and
           'FLEXingLATNote(@"launchterm.ruleexit.call"' in lat_m_src and
-          'if (img && strstr(img, "/System/Library/")) return;' in lat_m_src,
+          'BOOL sysImg = strstr(img, "/System/Library/") != NULL;' in lat_m_src and
+          'free((void *)img);' in lat_m_src,
           "LAT 备用跳过收尾路径未加防重入/2 参回调收紧/调用前面包屑/系统类单例跳过")
     # 阶段六补丁：S1 不得把开屏视图当 SDK 内部对象塞进回调（七猫 splash_taskDidClose:isSkip: 崩溃）
     check("if (hasObjArg && !isDelegate && !isAppDelegate) continue;" in lat_m_src and
@@ -1691,6 +1692,30 @@ def main() -> int:
           '@"task", @"event", @"cache", @"expired", @"preload", @"download",' in lat_m_src and
           '只按优先级排进 owners，不登记为 delegate' in lat_m_src,
           "LAT S1 未收紧对象参数/内部回调形态调用（非 delegate 的 Manager 不应被塞开屏视图当参数）")
+    # 阶段六补丁 3：黑屏加固 + 规则模式收尾提速
+    # ① ForceTeardown 只在「除开屏窗口外另有已加载首页窗口」时隐藏/销毁开屏窗口，否则记 keep 保留；
+    #    隐藏后 0.6s 复核仍无首页则恢复显示（ruleexit.restore），绝不卡黑屏（AI 采集 nodeCount==0）。
+    # ② 规则把开屏广告本体 hidden 后外层壳仍盖在首页上：FindObstructionWindow 把「被规则隐藏的满屏
+    #    开屏视图 + 下面已有首页窗口」也算遮挡，否则规则收尾监视器空转、只能等 App 原生计时（慢 ~2s）。
+    # ③ 规则收尾监视器 0.2s 节拍、FinishSplash 0.28s 间隔、遮挡 3 拍（~0.6s）即升级强制收尾。
+    check("static BOOL FLEXingLATAnyHomeContentVisibleExcluding(UIWindow *excluded) {" in lat_m_src and
+          "static BOOL FLEXingLATAnyHomeContentVisible(void) {\n    return FLEXingLATAnyHomeContentVisibleExcluding(nil);\n}" in lat_m_src and
+          'if ([selLow containsString:@"destroy"] && !FLEXingLATAnyHomeContentVisible()) continue;' in lat_m_src and
+          "if (FLEXingLATAnyHomeContentVisibleExcluding(obsWin)) FLEXingLATCallVoid0Safe(owner, @\"destroySplashWindow\");" in lat_m_src and
+          "BOOL homeReady = FLEXingLATAnyHomeContentVisibleExcluding(obsWin);" in lat_m_src and
+          'FLEXingLATNote(@"launchterm.ruleexit.restore"' in lat_m_src and
+          'FLEXingLATNote(@"launchterm.ruleexit.keep", @"home-not-ready");' in lat_m_src and
+          "if (w && w.hidden && !FLEXingLATAnyHomeContentVisible()) {" in lat_m_src,
+          "ForceTeardown 未加「另有首页窗口才隐藏/销毁 + 0.6s 复核恢复」黑屏安全闸")
+    check("BOOL hiddenLaunchViewHit = NO;" in lat_m_src and
+          "if (fullScreen && !FLEXingLATViewChainVisibleInWindow(v, w) &&\n                            FLEXingLaunchAdTerminatorViewHiddenByRule(v)) {" in lat_m_src and
+          "otherHomeVisible = FLEXingLATAnyHomeContentVisibleExcluding(w);" in lat_m_src and
+          "if (!shellHit && !visibleLaunchViewHit && !hiddenLaunchViewHit) continue;" in lat_m_src,
+          "规则隐藏开屏视图后外层壳未被识别为遮挡（规则模式收尾监视器空转）")
+    check("NSTimer *t = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer) {" in lat_m_src and
+          "if (nowUptime - gLATRuleExitLastRunAt >= 0.28) {" in lat_m_src and
+          "if (gLATRuleExitBlockedTicks >= 3 && (nowUptime - gLATRuleExitLastEscalateAt) >= 0.9) {" in lat_m_src,
+          "规则收尾监视器未提速（0.2s 节拍 / 0.28s FinishSplash / 3 拍升级）")
     check('FLEXingScoutHookedLabelSetText(id self, SEL cmd, id text) {\n    if (gOrigLabelSetText) ((void (*)(id, SEL, id))gOrigLabelSetText)(self, cmd, text);\n    if (!gFLEXingLaunchSkipArmed) return;\n    @try {' in scout_m_src and
           "FLEXingScoutDeferHookedView(UIView *view) {\n    if (!view || !FLEXingScoutHooksActive()) return;\n    // 钩子在 UILabel/UIButton/UIView 高频热路径上被调用" in scout_m_src and
           'FLEXingScoutHookedDidMoveToWindow(id self, SEL cmd) {\n    if (gOrigDidMoveToWindow) ((void (*)(id, SEL))gOrigDidMoveToWindow)(self, cmd);\n    if (!gFLEXingLaunchSkipArmed) return;\n    @try {' in scout_m_src,
