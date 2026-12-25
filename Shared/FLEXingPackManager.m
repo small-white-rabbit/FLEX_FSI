@@ -1848,7 +1848,7 @@ static NSArray<NSString *> *FLEXingPackBundleLookupKeys(NSDictionary *map, NSStr
         }];
         NSMutableDictionary *lfMethodsOut = [NSMutableDictionary dictionary];
         for (NSString *outKey in lfMethodMaps) {
-            NSArray *vals = lfMethodMaps[outKey].allValues;
+            NSMutableArray *vals = [NSMutableArray arrayWithArray:lfMethodMaps[outKey].allValues];
             [vals sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
                 NSInteger wa = [a[@"weight"] integerValue], wb = [b[@"weight"] integerValue];
                 if (wa != wb) return wa > wb ? NSOrderedAscending : NSOrderedDescending;

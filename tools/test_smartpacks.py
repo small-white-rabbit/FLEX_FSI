@@ -115,6 +115,23 @@ def assert_no_primitive_generics(path: Path) -> None:
     check(bad is None, f"{path.name}: ObjC 轻量泛型参数不得为基本类型（应装箱为 NSNumber * 等）")
 
 
+def assert_no_immutable_sort(path: Path) -> None:
+    """捕获 `NSArray *vals = ...; [vals sortUsingComparator:...]`。
+
+    `sortUsingComparator:` / `sortUsingSelector:` 只声明在 NSMutableArray 上，对 NSArray 调用会让
+    clang 报 `no visible @interface for 'NSArray' declares the selector ...`；应先 mutableCopy
+    / `[NSMutableArray arrayWithArray:]` 或改用 `sortedArrayUsingComparator:`。
+    """
+    txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
+    immutable_names = set(re.findall(r"\bNSArray\s*\*\s*(\w+)\s*=", txt))
+    for name in immutable_names:
+        bad = re.search(
+            r"\[\s*" + re.escape(name) + r"\s+(?:sortUsingComparator|sortUsingSelector)\s*:",
+            txt,
+        )
+        check(bad is None, f"{path.name}: 不可变 NSArray *{name} 调用了可变排序方法")
+
+
 def assert_balanced(path: Path) -> None:
     txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
     pairs = {"}": "{", ")": "(", "]": "["}
@@ -1639,6 +1656,7 @@ def main() -> int:
         assert_balanced(p)
         assert_no_bad_nested_message(p)
         assert_no_primitive_generics(p)
+        assert_no_immutable_sort(p)
         for imp in re.findall(r'#import\s+"([^"]+)"', p.read_text(encoding="utf-8")):
             local_target = (p.parent / imp).resolve()
             root_target = (ROOT / imp).resolve()
