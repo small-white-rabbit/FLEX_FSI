@@ -390,6 +390,7 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     _installed[iKey]      = record;
     _byUUID[rule.ruleUUID] = record;
 
+    FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(rule.className);
     rule.installStatus = @"installedForward";
     NSLog(@"[FlexPatch] ✓ 已安装 L1 规则（转发引擎）：%@%@ → %@（action=%ld%@）",
           rule.isClassMethod ? @"+" : @"-", rule.selector, rule.className, (long)forwardAction,
@@ -443,9 +444,24 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
         return FLEXingUnitInstallResultDisabled;
     }
 
-    // 规则级开屏收尾监视器：L1 规则装在开屏/广告类上（如 Skip 加载完成回调或 show）可能留下
-    // 「画面没了、外层开屏窗口与 GCD 计时还在」的残局。唤醒 LAT 内置有界收尾监视器（不依赖备用跳过开关）。
-    FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(rule.className);
+    // 系统框架类上的 [全局广告探索] 自动规则一律中和：ADS 全局探索会把 CoreMotion 的
+    // CMHeadphoneMotionManager 这类系统类误判成广告类（15:18 七猫包 6 条），在系统框架上装
+    // Skip / 改返回值没有任何去广告收益，反而破坏宿主系统能力。用户手动规则与订阅规则不动。
+    if (rule.source == FLEXingRuleSourceLocal &&
+        [rule.note hasPrefix:@"[全局广告探索]"]) {
+        Class autoCls = objc_getClass(rule.className.UTF8String);
+        const char *autoImg = autoCls ? class_getImageName(autoCls) : NULL;
+        BOOL systemClass = (autoImg && strstr(autoImg, "/System/Library/")) ||
+                           [rule.className hasPrefix:@"UI"] || [rule.className hasPrefix:@"_UI"] ||
+                           [rule.className hasPrefix:@"NS"] || [rule.className hasPrefix:@"WK"];
+        if (systemClass) {
+            rule.installStatus = @"已安全停用：自动规则命中了系统框架类（非广告业务类，已拦截安装）";
+            return FLEXingUnitInstallResultDisabled;
+        }
+    }
+
+    // 规则级开屏收尾监视器（见 installRule: 成功安装处）：只在规则真正装上后唤醒，
+    // 被拒绝安装的规则（返回 block / 系统类 / 毒规则 / 签名不支持）绝不触发任何收尾动作。
 
     // P3a 准入（与 FLEXingRule.validationError 同源，安装路径也自己判一次）：
     //   · 多条件在旧版本里被保存丢失 → 绝不允许退化成「无条件生效」；
@@ -596,6 +612,21 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
         }
     }
 
+    // 返回 block 的方法（@?）：任何动作都拒绝安装（含通配 ? 规则在运行时展开成 @? 的情况）。
+    // ReturnValue 返回 nil / 空集合后，调用方执行 block() 会直接跳到空指针或把 NSArray 当函数
+    // 指针调用 → EXC_BAD_ACCESS 闪退。15:18 七猫分析包里 successCompletionBlock /
+    // callbackAdShowBlock / willGetAdBlock 等 8 条自动规则即属此类；这里作为安装期安全网兜底。
+    {
+        char *rtRaw = method_copyReturnType(method);
+        BOOL returnsBlock = rtRaw && rtRaw[0] == '@' && rtRaw[1] == '?';
+        free(rtRaw);
+        if (returnsBlock) {
+            rule.installStatus = @"不支持：返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃，已拦截安装）";
+            [_lock unlock];
+            return FLEXingUnitInstallResultUnsupportedSignature;
+        }
+    }
+
     // ── 消息转发分支（viaForward = 签名 / 动作 / 条件 typed 引擎接不了，但转发引擎能接）──
     if (viaForward) {
         FLEXingUnitInstallResult result = [self _installForwardLockedForRule:rule lookupClass:lookupClass
@@ -672,6 +703,9 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     _installed[iKey]      = record;
     _byUUID[rule.ruleUUID] = record;
 
+    // 规则级开屏收尾监视器：规则真的装到开屏/广告类上（如 Skip 加载完成回调或 show）才唤醒
+    // LAT 内置有界收尾监视器（不依赖备用跳过开关），处理「画面没了、外层开屏窗口与计时还在」的残局。
+    FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(rule.className);
     rule.installStatus = @"installed";
     [_lock unlock];
 
@@ -740,7 +774,9 @@ static NSString *FLEXingForwardHint(NSString *forwardReason) {
     }
 
     // ── id 返回 ───────────────────────────────────────────────────────────────
-    else if (retType[0] == '@') {
+    // 返回 block（@?）的方法不在此生成常量 IMP：返回 nil / [] 会让调用方调用 block 崩溃，
+    // installRule: 已提前拒绝；这里再兜底一次，避免任何旁路把 @? 当普通 id 处理。
+    else if (retType[0] == '@' && retType[1] != '?') {
         if (action == FLEXingRuleActionSkip || action == FLEXingRuleActionReturnValue) {
             id retVal = nil;
             if (valType == FLEXingRuleValueTypeString && valStr.length > 0) {
@@ -1792,8 +1828,11 @@ static id FLEXingFilterAdItems(NSArray *items, NSArray<FLEXingAdFilterKeySpec *>
                              holder:(FLEXingUnitIMPHolder *)holder {
     char *returnType = method_copyReturnType(method);
     char rt = returnType ? returnType[0] : '\0';
+    BOOL blockReturn = returnType && returnType[0] == '@' && returnType[1] == '?';
     free(returnType);
-    if (rt != '@') return nil;
+    // 返回 block 的 getter 不是「数组 getter」：过滤逻辑对 block 原样返回，装上也毫无意义，
+    // 且一旦原实现缺失会返回 nil 让调用方调用 block 崩溃；直接拒绝。
+    if (rt != '@' || blockReturn) return nil;
 
     NSUInteger userArgCount = method_getNumberOfArguments(method) - 2;
     if (userArgCount > 1) return nil;

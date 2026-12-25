@@ -585,11 +585,11 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
 | 项目 | 数值 |
 | --- | --- |
 | 格式 / 版本 | `FLEXing.Pack/v1` / `2.3.1`（标题「FLEXing 智能增强包（广告识别推理 + 启动流程跳过 + 越狱兼容）」，category `mixed`） |
-| 体积 | gzip **38,490 B** / raw JSON **223,161 B**（`bundleHints` 保留真实大小写键，含 15 个含大写字母的 App bundleID） |
-| `intelligence.selectorPriors` | **621** 条 |
+| 体积 | gzip **38,316 B** / raw JSON **221,833 B**（`bundleHints` 保留真实大小写键，含 15 个含大写字母的 App bundleID） |
+| `intelligence.selectorPriors` | **613** 条 |
 | `intelligence.launchFlow` | **9** 条通用 `patterns`（`adGate` 3、`stageEntry` 4、`homeTransition` 1、`completion` 1，score 降序/id 升序；window 12s、maxStageSkips 8）；`bundleProfiles: {}`（归一化后键省略，`launchFlowProfiles = 0`） |
 | `intelligence.methodPatterns` | **19** 条（实际使用 7 种策略：`skipVoid`、`returnBoolNo`、`returnNilObject`、`returnZero`、`emptyArrayOrFilter`、`setBoolArgSafe`、`skipAdInsertion`） |
-| `intelligence.bundleHints` | **67** 个 App、**1,476** 条方法线索、**412** 条类类型图（`c`） |
+| `intelligence.bundleHints` | **67** 个 App、**1,464** 条方法线索、**408** 条类类型图（`c`） |
 | `knowledge.adClasses` | **475** 个类 / **108** 个 App |
 | `knowledge.launchClasses` | **237** 个类 / **82** 个 App |
 | `knowledge.adSDKs` | **7** 组：`reverse.abu`(6 前缀/12 类)、`reverse.baidu`(1/18)、`reverse.csj`(1/40)、`reverse.gdt`(1/77)、`reverse.ksad`(2/7)、`reverse.mediation`(0/37，仅精确类)、`reverse.mtg`(1/9) |
@@ -630,7 +630,7 @@ python3 tools/test_smartpacks.py
 
 **LOO（Leave-One-App-Out，留一 App 交叉验证）口径**：评估某个 App 时，临时排除它的 `bundleHints`、它的 `knowledge.adClasses/launchClasses` 类画像，并用**其它 App** 重新计算 `selectorPriors`，只保留公开通用 SDK 前缀，模拟真正“没见过的 App”。Ground truth 剔除 delegate/回调/布局/纯视图高度等用户导出噪音（clean GT）。
 
-当前实测（全部作为硬断言通过，测试输出：**通过 30,813 项断言，失败 0 项**）：
+当前实测（全部作为硬断言通过，测试输出：**通过 30,686 项断言，失败 0 项**）：
 
 | 指标 | 结果 | 测试阈值 |
 | --- | --- | --- |
@@ -639,7 +639,7 @@ python3 tools/test_smartpacks.py
 | 推理候选与线索参考动作兼容率 | **44 / 44 = 100.0%** | ≥ 80% |
 | 开启本 App `bundleHints` 后 clean GT 召回 | **88 / 88 = 100.0%** | ≥ 98% |
 | 负样本误报（约 41 个非广告/VIP/支付/埋点/静音/关闭广告/生命周期 selector × 3 个宿主类） | **0 误报** | = 0 |
-| 全量 1,476 条 `bundleHints` 在真实来源 typeEncoding 下被引擎采纳 | **1,476 / 1,476 = 100%** | 100% 且 > 1,000 |
+| 全量 1,464 条 `bundleHints` 在真实来源 typeEncoding 下被引擎采纳 | **1,464 / 1,464 = 100%** | 100% 且 > 1,000 |
 
 v2.1 新增单测段落覆盖：
 
@@ -771,6 +771,26 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 
 ## 14. 变更记录
 
+### v2.3.1 补丁：返回 block（`@?`）五层门禁 + 备用启动跳过闪退加固（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
+
+依据用户反馈的 15:18 七猫免费小说（`com.yueyou.cyreader`）分析包与插件注入日志，定位并修复两类闪退：**① ADS「全局广告探索」把 `ReturnValue`/`FilterAdItems` 规则装在「返回 block 的 getter（`@?16@0:8`）」上导致冷启动即崩**；**② 阶段四/五新增的 LAT S1/S2/S2T 调用链与 Scout UIKit 热路径钩子在「开启备用启动跳过」后可能触发 App 闪退**。改动文件：`Patches/FLEXingTypeEncoding.m`、`Patches/FLEXingRuleModel.m`、`Patches/FLEXingAdIntelligenceEngine.m`、`Patches/FLEXingUnitEngine.m`、`Patches/FLEXingLaunchAdTerminator.m`、`Patches/FLEXingGlobalAdScoutController.m`、`tools/inference_mirror.py`、`tools/test_smartpacks.py`，并重建 `.fxpack` 与 `build-manifest.json`。包版本与 `schemaVersion` 未变。
+
+- **返回 block 方法五层统一拒绝（规则库 → 校验 → 推理 → 安装 → 镜像）**：
+  - `FLEXingTypeEncoding`：`unsupportedReasonForTypeEncoding:`（typed 入口）与 `forwardUnsupportedReasonForTypeEncoding:...`（forward 入口）在跳过 `rnNoORV` 限定符后识别 `@?`，返回「不支持返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 时崩溃）」。原因：调用方 `block = obj.xxxBlock; block(...)` 时规则返回 `nil` 或把 `NSArray` 当 block 调用会直接 `EXC_BAD_ACCESS`，`@try` 拦不住。
+  - `FLEXingRuleModel validationError`：L1 段在 `abiValidated` 之前拒绝 `@?` 返回类型（文案「…请选其他方法」），已落盘规则在加载/编辑时即被标为不支持。
+  - `FLEXingAdIntelligenceEngine`：新增 `FLEXingInferReturnIsBlock(NSString *)`，在 `FLEXingInferPassesSignatureGate` 与 `FLEXingInferEvaluateMethod` 解析编码后各拦一次（精确 `bundleHints` 命中同样拒绝），ADS 不再产出此类建议。
+  - `FLEXingUnitEngine installRule:`：安装期用 `method_copyReturnType` 兜底拒绝 `@?`（`installStatus` 记「不支持：返回 block 的方法…已拦截安装」，返回 `FLEXingUnitInstallResultUnsupportedSignature`）；`_makeIMPForRule:` 的 `id` 分支收紧为 `retType[0]=='@' && retType[1]!='?'`；`_makeFilterAdItemsIMPForRule:` 增加 `blockReturn` 判定，不再把 block getter 当数组过滤。
+  - `tools/inference_mirror.py`：新增 `is_block_return(enc)`，在 `unsupported_encoding` / `passes_signature_gate` / `evaluate_method` 三处同步拒绝；重建后 `bundleHints` 中 12 条返回 block 的线索被清洗（线索 1,476 → 1,464、先验 621 → 613、类类型 412 → 408，gzip 38,490 → 38,316 B、raw 223,161 → 221,833 B）。
+- **系统框架类自动规则中和**：`UnitEngine installRule:` 对 `source=Local` 且 `note` 带 `[全局广告探索]` 前缀的规则，若类镜像位于 `/System/Library/` 或类名前缀为 `UI`/`_UI`/`NS`/`WK`，直接中和为「已安全停用：自动规则命中了系统框架类（非广告业务类，已拦截安装）」。实测 15:18 包中 ADS 把 `CMHeadphoneMotionManager`（CoreMotion）误判为广告类并生成 6 条 Skip（`isDeviceMotionActive` / `isDeviceMotionAvailable` / `notifyDeviceConnectedEventToClientPrivate` / `notifyDeviceDisconnectedEventToClientPrivate` / `onDeviceMotionEventPrivate:` / `onDeviceMotionPrivate:`）。
+- **`NotifyLaunchRuleTouched` 挪到「安装成功」处**：原先在 `installRule:` 开头（所有门禁之前）调用，被拒规则也会启动 14s 规则收尾监视器并触发 `ForceTeardown` 调用链；现改为仅在标准路径（`_installed[iKey]` 记录之后）与 forward 路径（`installedForward` 赋值之前）各调用一次。
+- **LAT（`FLEXingLaunchAdTerminator`）闪退加固**：
+  - 新增 `gLATInFinishSplash` / `gLATInForceTeardown` 重入保护，避免 SDK 回调内同步再次进入 `FinishSplash` / `ForceTeardownObstructionWindow` 导致递归调用。
+  - `FLEXingLATInvokeTypedVoid` 对 2 个对象参数的 void 方法改为第 2 参传 `nil`（原先把同一个 `adObject` 同时当两个参数传入，如 delegate 回调的 error 位）；`FLEXingLATInvokeEndMethods` 对非 delegate / 非 AppDelegate 的 owner 不再调用 2 参数方法（仅 `resetWindow` 相关 selector 例外）；`FLEXingLATTrySingletonGettersOnClass` 与 `FLEXingLATSplashManagerCandidateClasses` 跳过 `/System/Library/` 镜像类，避免对系统框架类调 `+sharedManager` 等单例 getter。
+  - 新增崩溃面包屑 trace：`launchterm.s1.call`（S1 结束方法调用）、`launchterm.s2t.call`（S2T 计时到点调用）、`launchterm.s2.call`（S2 timer 目标）、`launchterm.ruleexit.call`（`resetWindow/fire/destroy` 与 `-onAdClose:` 调用），下次闪退可直接看 trace 末行定位到具体 selector。
+  - `FinishSplash` 的 outLayer 拼接分隔符由 `+` 改为 `,`，避免与 `S2+` 前缀拼接歧义。
+- **Scout（`FLEXingGlobalAdScoutController`）热路径钩子异常隔离**：`UILabel setText:` / `setAttributedText:`、`UIButton setTitle:forState:` / `setAttributedTitle:forState:`、`UIView didMoveToWindow` 五个 UIKit 钩子在调用原 IMP 后先判 `gFLEXingLaunchSkipArmed`，再把钩子体包进 `@try/@catch`；`FLEXingScoutDeferHookedView` 与 `FLEXingScoutNotifyLaunchAdUIChanged` 的主队列 block 同样整体 `@try` 隔离，避免插件内部异常冒泡到 UIKit 造成无系统崩溃日志的闪退。
+- **测试与产物**：`tools/test_smartpacks.py` 新增阶段六断言（`is_block_return` 正反例、`unsupported_encoding` / `validate_plan` / `evaluate_method` 对 `@?` 的四类动作拒绝且 `@` 上 `ReturnValue(nil)` 仍通过、源码接线断言覆盖上述全部改动点），重建后 **30,686 项断言全部通过、0 失败**；两份 `.fxpack` 字节一致（md5 `1c977763db4691134c28e47d283db0e7`）。**未在 Windows 做 macOS ObjC 真编译与真机验证，未执行 git commit/push**。
+
 ### v2.3.1（2026-12-25，包 `2.3.1`，插件 3.9.0，推理引擎 v2.3）
 
 本阶段继续**直接修改原生项目代码**优化「冷启动 →（跳过开屏广告阶段）→ 进入首页」，而不只是往扩展包里加规则。改动文件：`Patches/FLEXingLaunchFlowSkipper.h/.m`、`Patches/FLEXingLaunchAdTerminator.h/.m`、`Shared/FLEXingPackManager.m`、`tools/build_smartpacks.py`、`tools/test_smartpacks.py`。扩展包 `schemaVersion`、`intelligence.version` 与 `launchFlow.version` 仍为 1；包 `patterns` 的 role 白名单仍为 4 种。
@@ -891,6 +911,8 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ### 15.7 发布前检查
 
 - [ ] `python3 tools/build_smartpacks.py` 退出码 0，产物字节数与 §8.2 一致或已更新文档。
-- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,472 项断言）。
+- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,686 项断言）。
+- [ ] 改动返回类型门禁时同步五处：`FLEXingTypeEncoding.m` 两个 `unsupportedReasonForTypeEncoding` 入口、`FLEXingRuleModel.m validationError`、`FLEXingAdIntelligenceEngine.m` 的 `FLEXingInferReturnIsBlock`（签名门禁 + 评估入口）、`FLEXingUnitEngine.m` 的 `method_copyReturnType` 兜底 / `_makeIMPForRule:` / `_makeFilterAdItemsIMPForRule:`、`tools/inference_mirror.py` 的 `is_block_return`；**返回 block（`@?`）的方法永远不可拦截**（返回 nil/空数组会让调用方调 block 崩溃）。
+- [ ] 改 LAT S1/S2/S2T 或 Scout 钩子后，确认调用前有 `@try` 或重入保护、面包屑 trace（`launchterm.s1.call` / `s2t.call` / `s2.call` / `ruleexit.call`）仍在，且 `TrySingletonGettersOnClass` / `LATSplashManagerCandidateClasses` 仍跳过 `/System/Library/` 镜像类。
 - [ ] `git status` 确认只提交源码、文档、重生成的 `.fxpack` 与 `build-manifest.json`，不含临时文件。
 - [ ] 若改动越狱 C 层、规则 ABI 或 `launchFlow` 钩子 IMP/block 调用代码，在 macOS Theos / GitHub Actions 上完成真机编译与冒烟（重点覆盖冷启动跳过、顺序多套广告、显式关闭开关与安全模式路径）。

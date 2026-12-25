@@ -179,7 +179,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
   - 只要包带 `intelligence` 推理模型，安装即推荐开启。内置整合包**随 deb 打包进 `FLEXingManager.app/SmartPacks/`，无需单独导入**：`postinst` 在装包时预写共享目录与初始索引（全新安装即开启），管理 App 每次启动也会后台自动安装/对齐版本（保留用户手动关闭的状态）；「一键安装内置智能增强包」仅作手动重装兜底。开启推理只增强推荐、不自动 Hook 任何广告方法；**不含推理模型的纯规则包安装后默认关闭**，按需启用或按 App 覆盖。
   - 包格式 `FLEXing.Pack/v1`（标准 gzip，兼容明文 JSON，解压上限 64MB）；支持包总开关（切换即清空按 App 覆盖 `bundleOverrides`）与按 App 单独覆盖；对某 App 生效还需该 App 已授权注入且非安全模式。
   - **不包含 VIP/会员/付费破解、不内嵌 dylib、不执行脚本**。包内预置规则归属 `subscriptionID = pack:<id>`（不进网络订阅表、不联网更新），手动删过的规则升级不复活，卸载只删本包归属规则。
-- **全盘只产出 1 个扩展包文件**：`flexing-smart-pack-cn.fxpack`（约 38KB gzip）同时放在 `Packs/` 与 App 内置 `SmartPacks/`（同一份文件，不再生成 `measured-ad-rules-cn` / `flex3-ad-patches-cn` 等额外规则包 `.fxpack`）。它把广告识别推理（621 个先验、19 个模式、1,476 条经 v2.1 三重噪音过滤后的线索、475 个广告类/237 个开屏类画像，**0 条广告拦截规则、0 网络规则**）与越狱兼容合并到一个包里——包内 26 条预置规则与专属 C 路径只对农行 `com.bankabc.iphonerelease` 生效，通用越狱模板与通用 C 路径只有手动绑定 App 后才生效；安装成功后还会自动卸载旧版曾拆开的 3 个内置包 ID。
+- **全盘只产出 1 个扩展包文件**：`flexing-smart-pack-cn.fxpack`（约 38KB gzip）同时放在 `Packs/` 与 App 内置 `SmartPacks/`（同一份文件，不再生成 `measured-ad-rules-cn` / `flex3-ad-patches-cn` 等额外规则包 `.fxpack`）。它把广告识别推理（613 个先验、19 个模式、1,464 条经 v2.1 三重噪音过滤后的线索、475 个广告类/237 个开屏类画像，**0 条广告拦截规则、0 网络规则**）与越狱兼容合并到一个包里——包内 26 条预置规则与专属 C 路径只对农行 `com.bankabc.iphonerelease` 生效，通用越狱模板与通用 C 路径只有手动绑定 App 后才生效；安装成功后还会自动卸载旧版曾拆开的 3 个内置包 ID。
 - **离线量化验证**：用与 ObjC 逐一对齐的 Python 镜像做留一 App（LOO）交叉验证：未见 App 泛化 clean GT 方法召回 **83.0%**（44/53）、关键类覆盖 **87.5%**（28/32），开启本 App 线索后召回 **100%**（88/88），负样本套件 **0 误报**，全部线索 100% 可被引擎安全采纳。
 
 格式规范、存储隔离细节、运行原理与离线构建命令见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)；重建与测试脚本为 `tools/build_smartpacks.py` 和 `tools/test_smartpacks.py`。
@@ -711,7 +711,7 @@ FLEX_FSI/
 - 智能扩展包在 `intelligence.launchFlow` 中新增四类关键方法定位模式（`adGate` 开屏准入判断 / `stageEntry` 阶段入口 / `homeTransition` 回首页路由 / `completion` 结束回调特征），并支持第三方或学习包通过 `bundleProfiles` 提供 App 级精确 `stages` / `gates` / `homes` / `completions` / `classes` 方法地图；包本身只负责寻找、定位关键方法，不伪造未验证的精确路由。
 - 新增运行期模块 `FLEXingLaunchFlowSkipper`（全部经 `FLEXingHookRegistry` 仲裁）：准入判断直接返回 NO 走宿主原生无广告分支；阶段入口跳过不耗额外点击，异步按序执行「安全 completion block（至多 2 个）→ 未进首页则调 delegate 完成/失败回调（至多 1 个）→ 0.12s 后仍未进首页则调严格 0 参 homeTransition（每次推进最多 1 个）」，支持多套开屏顺序衔接的场景；另配窄门禁 `presentViewController:` / `setRootViewController:` 拦截。
 - 开关与优先级：用户显式关闭 `AdSkipFallbackEnabled` > 安全模式 > 精确 `stages/gates` profile（默认开启）> 通用模式跟随单 App「启动广告处理」开关（原「启动广告备用跳过」，底层键名不变）。只跳过流程、不落常驻规则；提供窗口期、跳过上界、回调去重与上次未稳定自动冷却一次（下次启动自动恢复）保护。
-- 内置整合包升级 `2.3.1`（含 9 条通用 `launchFlow` 定位模式，`bundleProfiles` 为空对象；保持 621 先验、19 模式、1,476 线索、26 条农行 ABC 越狱规则、**0 广告规则、0 网络规则**）。离线回归测试覆盖 launchFlow、原生启动协同优化与信息流源头深挖（共 **30,813** 项断言通过）。
+- 内置整合包升级 `2.3.1`（含 9 条通用 `launchFlow` 定位模式，`bundleProfiles` 为空对象；保持 613 先验、19 模式、1,464 线索、26 条农行 ABC 越狱规则、**0 广告规则、0 网络规则**）。离线回归测试覆盖 launchFlow、原生启动协同优化与信息流源头深挖（共 **30,813** 项断言通过）。
 - **启动广告原生链路优化（直接修改 `FLEXingLaunchFlowSkipper`、`FLEXingLaunchAdTerminator`、`FLEXingPackManager`，不只改扩展包）**：
   - **精确线索多角色源头阻断**：`bundleHints` 不再只收 `action=1` 的 `stageEntry`，原生按真实 ABI 与强开屏上下文映射多角色——`ReturnValue(Boolean NO)` → `adGate`（返回 NO 走宿主无开屏分支）、`ReturnValue(Object/Null = nil)` 且返回 `@` 的加载/请求入口 → 原生内部执行角色 `sourceLoad`（返回 nil 并推进首页）、`Skip` → `stageEntry`（void）或强开屏类 `adGate`（BOOL）。通用模式不再二次淘汰这些已验证线索。
   - **开屏源头与门控模式补全、回调防误钩**：新增 `lf-stage-generic-ad-verb`（强开屏上下文下 `loadAd` / `showVideoAd` / `loadAdData` 等通用广告动词入口）与 `lf-gate-is-ad-valid`（`isAdValid` 素材有效性门控）；`stageEntry` 模式统一排除 `success/fail/did/will` 汇报 token，回调形态 selector 一律不装钩（强开屏类上的 `fail/error/close/end/finish/cancel/timeup` 回调名仅加入 delegate 完成回调查找表，绝不把 `LoadSuccess`/`DidLoad` 当结束信号调用）。
@@ -731,10 +731,17 @@ FLEX_FSI/
   - ADS 全局探索新增**广告基类上溯**（沿广告子类父类链向上找非系统广告基类并作为独立种子类扫描，让规则挂在真正声明 `loadSession` 的基类上）；智能识别中心补充声明基类源头候选（`className` 修正为声明基类名并标注覆写子类风险）。
 - 版本 3.9.0（control / Info.plist / README 徽章+章节）。说明：本机为 Windows 离线环境，已完成 Python 回归与 ObjC 静态检查，Objective-C 编译与真机验证需经 macOS Theos / GitHub Actions CI 完成。详见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)。
 
+**3.9.0 补丁：修复「ADS 自动规则导致冷启动闪退」与「开启备用启动跳过导致闪退」**
+
+- **返回 block（`@?`）的 getter 永远不可拦截（五层统一拒绝）**：15:18 七猫分析包显示 ADS「全局广告探索」把 `ReturnValue(nil)` / `ReturnValue(JSON [])` / `FilterAdItems` 装到了 11 条 `@?16@0:8` 方法上（`CSJAdNetworkRequest successCompletionBlock`、`CSJNativeViewTracker showCheck` / `showEvent`、`KSAdSplashLoader willGetAdBlock`、`KSAdSplashEndCardComponent` / `KSAdSplashPlayCardComponent` / `KSAdInterstitialCardComponent` 的 `callbackAdShowBlock`、`KSAdInterstitialView` 的 `callbackAdShowBlock` / `callbackAdSkipBlock`、`KSDrawAdView` / `KSFeedAdView` 的 `callbackAdShowBlock`）——调用方 `block = obj.xxxBlock; block(...)` 时拿到 `nil` 或 `NSArray` 直接 `EXC_BAD_ACCESS`，`@try` 拦不住，冷启动即闪退。现在 `FLEXingTypeEncoding`（typed / forward 两个入口）、`FLEXingRuleModel validationError`、`FLEXingAdIntelligenceEngine`（`FLEXingInferReturnIsBlock`，签名门禁 + 评估入口，精确 hint 同样拦）、`FLEXingUnitEngine`（`installRule:` 用 `method_copyReturnType` 兜底拒装、`_makeIMPForRule:` 的 `id` 分支收紧为 `retType[0]=='@' && retType[1]!='?'`、`_makeFilterAdItemsIMPForRule:` 增加 `blockReturn` 判定）与 `tools/inference_mirror.py`（`is_block_return` 三处同步）全部拒绝；已落盘的历史规则安装时会被拒装并标为「不支持：返回 block 的方法…已拦截安装」。
+- **系统框架类自动规则中和**：`UnitEngine installRule:` 对 `note` 带 `[全局广告探索]` 的本地规则，类镜像在 `/System/Library/` 或类名前缀 `UI`/`_UI`/`NS`/`WK` 时直接中和停用（15:18 包里 ADS 把 `CMHeadphoneMotionManager` 误判为广告类生成 6 条 Skip）。`NotifyLaunchRuleTouched` 从 `installRule:` 开头挪到「安装成功」处，被拒规则不再触发规则收尾监视器。
+- **备用启动跳过闪退加固（LAT / Scout）**：`FLEXingLaunchAdTerminator` 增加 `gLATInFinishSplash` / `gLATInForceTeardown` 重入保护；`FLEXingLATInvokeTypedVoid` 2 对象参数改为第 2 参传 `nil`；`InvokeEndMethods` 对非 delegate owner 不再调用 2 参数方法（`resetWindow` 例外）；单例 getter 枚举与开屏 Manager 候选类跳过 `/System/Library/` 镜像类；调用前落 `launchterm.s1.call` / `s2t.call` / `s2.call` / `ruleexit.call` 面包屑 trace 便于定位末次调用。Scout 的 5 个 UIKit 热路径钩子（`UILabel setText:/setAttributedText:`、`UIButton setTitle:forState:/setAttributedTitle:forState:`、`UIView didMoveToWindow`）与 `FLEXingScoutDeferHookedView` / `FLEXingScoutNotifyLaunchAdUIChanged` 的 block 全部 `@try` 隔离，插件异常不再冒泡到 UIKit。
+- 镜像清洗后内置包线索 1,476 → 1,464、先验 621 → 613、类类型 412 → 408（gzip 38,316 B / raw 221,833 B，包版本仍 `2.3.1`）；离线回归 **30,686** 项断言通过、0 失败；未在 macOS 真编译，真机验证需经 Theos / CI。详见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)。
+
 **3.8.0：新增智能扩展包（`.fxpack`）与广告识别推理引擎**
 
 - 管理端「导入导出」新增「智能扩展包」入口（`flexing://packs`）：支持包总开关、按 App 覆盖、越狱模板绑定、导出与卸载；包格式 `FLEXing.Pack/v1`（gzip / 明文 JSON，解压上限 64MB），误选 `.fxpack` 会自动转入扩展包安装预览，不污染本地规则。
-- 内置整合包 `flexing-smart-pack-cn.fxpack` 随 deb 打包进 `FLEXingManager.app/SmartPacks/`，`postinst` 预写共享目录与初始索引，App 启动自动对齐版本；含 621 个 selector 先验、19 个模式、1,476 条线索与 475 个广告类 / 237 个开屏类画像，**0 条广告拦截规则、0 网络规则**，仅对农行 `com.bankabc.iphonerelease` 的 26 条预置规则与通用手动绑定模板生效；不含 VIP/付费破解、不内嵌 dylib、不执行脚本。
+- 内置整合包 `flexing-smart-pack-cn.fxpack` 随 deb 打包进 `FLEXingManager.app/SmartPacks/`，`postinst` 预写共享目录与初始索引，App 启动自动对齐版本；含 613 个 selector 先验、19 个模式、1,464 条线索与 475 个广告类 / 237 个开屏类画像，**0 条广告拦截规则、0 网络规则**，仅对农行 `com.bankabc.iphonerelease` 的 26 条预置规则与通用手动绑定模板生效；不含 VIP/付费破解、不内嵌 dylib、不执行脚本。
 - 推理引擎 `FLEXingAdIntelligenceEngine`：ADS 全局广告探索输出带置信度的方法控制点建议（仅 `>= 90%` 非启动链高置信项默认勾选，绝不自动安装）；智能识别中心从宿主 VC/Cell、响应链、子树与 dataSource/model 对象图推理关键方法，不受类名含 `Ad` 限制，并带生命周期 / 布局 / 支付 / 静音 / 关闭广告等安全黑名单与签名预检。
 - 离线量化验证：留一 App 泛化 clean GT 方法召回 83.0%（44/53）、关键类覆盖 87.5%（28/32），开启本 App 线索后召回 100%（88/88），负样本 0 误报。格式与构建命令见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)。
 - 版本 3.8.0（control / Info.plist / README 徽章+章节）。

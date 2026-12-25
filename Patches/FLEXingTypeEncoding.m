@@ -62,6 +62,18 @@ static NSUInteger FLEXingAIReturnTypeLength(const char *enc) {
     const char *enc = encoding.UTF8String;
     char retType = enc[0];
 
+    // 返回 block 的 getter（@?）：任何动作都不能拦截。ReturnValue 返回 nil / 空集合后，
+    // 调用方执行 block() 会直接跳到空指针（或把 NSArray 当函数指针调用）→ EXC_BAD_ACCESS。
+    // 15:18 七猫分析包实测：successCompletionBlock / callbackAdShowBlock / willGetAdBlock 等
+    // 自动规则导致冷启动闪退；这里统一在类型编码层拒绝，ADS 不再推荐、UnitEngine/转发引擎都不装。
+    {
+        const char *rtp = enc;
+        while (*rtp && strchr("rnNoORV", *rtp)) rtp++;
+        if (rtp[0] == '@' && rtp[1] == '?') {
+            return @"不支持返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 时崩溃）";
+        }
+    }
+
     // 只对精确 CGRect 开口子：任意 struct 返回仍拒绝，避免 ABI 猜错。
     if (retType == '{') {
         if (FLEXingRuleTypeEncodingIsCGRect(encoding)) return nil;
@@ -212,6 +224,10 @@ static const char *FLEXingSkipOneType(const char *p) {
     if (ret == 'b') return @"返回位域，转发也接不了";
     if (ret == '[') return @"返回 C 数组，转发也接不了";
     if (ret == '?') return @"返回类型未知，转发也接不了";
+    // 返回 block（@?）：转发兜底同样返回 nil / 常量，调用方调用 block 必崩；彻底拒绝。
+    if ([tokens[0] isEqualToString:@"@?"]) {
+        return @"返回 block 的方法不支持拦截（返回 nil 会让调用方调用 block 时崩溃）";
+    }
 #if !(defined(__arm64__) || defined(__aarch64__))
     // x86_64 模拟器的大结构体返回走 _stret 入口，P0 只探测普通 _objc_msgForward。
     if (ret == '{') return @"非 arm64 环境不支持结构体返回的转发";

@@ -162,6 +162,19 @@ def skip_one_type(s: str, p: int) -> int:
     return p + 1
 
 
+def is_block_return(enc: Any) -> bool:
+    """返回类型是否为 block（@?）。
+
+    返回 block 的 getter（successCompletionBlock / callbackAdShowBlock / willGetAdBlock 等）
+    不能生成任何规则：ReturnValue 返回 nil/[] 后调用方执行 block() 会直接崩溃
+    （与 FLEXingTypeEncoding 门禁同源，精确线索同样不例外）。
+    """
+    if not isinstance(enc, str) or not enc:
+        return False
+    p = skip_qualifiers(enc, 0)
+    return enc[p:p + 2] == "@?"
+
+
 def parse_encoding(enc: Any) -> Optional[Tuple[str, List[str]]]:
     if not isinstance(enc, str) or not enc or "..." in enc:
         return None
@@ -268,6 +281,8 @@ def unsupported_encoding(enc: str) -> bool:
     if not isinstance(enc, str) or not enc:
         return True
     c = enc[0]
+    if is_block_return(enc):
+        return True
     if c == "{":
         return not enc.startswith("{CGRect")
     supported_ret = {"v", "@", "B", "#", "i", "l", "q", "I", "L", "Q", "c", "C", "s", "S", "f", "d"}
@@ -410,6 +425,8 @@ def adapt_hint_plan(action: int, value_type: int, raw_value: Optional[str],
 
 def passes_signature_gate(p: Plan, ret: str, args: List[str], cls_name: str, enc: str) -> bool:
     if not p[4] or not enc:
+        return False
+    if is_block_return(enc):
         return False
     act, vt, _val, idx, _ = p
     if ret not in ("v", "@") and ret not in SCALAR_CHARS:
@@ -778,6 +795,8 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
     """
     parsed = parse_encoding(enc)
     if not parsed or not sel:
+        return None
+    if is_block_return(enc):
         return None
     ret, args = parsed
     sel_tokens = infer_tokens(sel)

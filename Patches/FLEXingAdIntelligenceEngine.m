@@ -178,6 +178,14 @@ static char FLEXingInferArgChar(NSString *argType) {
     return *p;
 }
 
+/// 返回类型是否为 block（@?）。返回 block 的 getter（successCompletionBlock / callbackAdShowBlock /
+/// willGetAdBlock 等）绝不能生成任何动作：ReturnValue 返回 nil/[] 后调用方调用 block() 会直接崩溃
+/// （15:18 七猫分析包实测）。与 FLEXingTypeEncoding 的门禁同源，精确线索同样不例外。
+static BOOL FLEXingInferReturnIsBlock(NSString *enc) {
+    const char *p = FLEXingInferSkipQualifiers(enc.UTF8String ?: "");
+    return p[0] == '@' && p[1] == '?';
+}
+
 static NSString *FLEXingInferObjectClassNameFromType(NSString *argType) {
     const char *p = FLEXingInferSkipQualifiers(argType.UTF8String ?: "");
     if (p[0] != '@' || p[1] != '"') return nil;
@@ -577,6 +585,7 @@ static BOOL FLEXingInferPassesSignatureGate(FLEXingInferPlan p, char ret, NSArra
                                             NSString *clsName, NSString *enc) {
     if (!p.ok) return NO;
     if (enc.length == 0) return NO;
+    if (FLEXingInferReturnIsBlock(enc)) return NO;
     if (ret != 'v' && ret != '@' && !FLEXingInferIsScalarTypeChar(ret)) return NO;
 
     if (p.action == FLEXingRuleActionFilterAdItems) {
@@ -1176,6 +1185,9 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
     char ret = 0;
     NSMutableArray<NSString *> *args = nil;
     if (!FLEXingInferParseEncoding(enc, &ret, &args)) return nil;
+    // 返回 block 的 getter（@?）：任何动作都不能生成（含精确线索）—— 拦截后返回 nil/空集合，
+    // 调用方执行 block() 会直接跳到空指针或把 NSArray 当函数指针调用 → EXC_BAD_ACCESS 闪退。
+    if (FLEXingInferReturnIsBlock(enc)) return nil;
 
     NSSet *selTokens = FLEXingInferTokens(selector);
     NSString *selLower = selector.lowercaseString;

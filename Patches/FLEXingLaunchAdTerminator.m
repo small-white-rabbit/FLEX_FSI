@@ -11,6 +11,7 @@
 #import "Shared/FLEXingPackManager.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <string.h>
 
 static NSString * const kFLEXingLATStateFile = @"com.github.devnoname120.flexing.launchterm.plist";
 static const NSTimeInterval kFLEXingLATStableDelay = 8.0;
@@ -41,6 +42,10 @@ static void FLEXingLATStopRuleExitMonitor(void);
 // S1/S2T 多轮换候选记录：owner（弱键）→ @{ selector: 上次调用 systemUptime }。
 // 替代原来「一个 owner 终身只能调一次」的做法：画面被规则藏掉而窗口仍在时，下一轮可换其它结束方法。
 static NSMapTable *gLATS1TriedMap = nil;
+// 重入保护：S1/S2 同步触发的 SDK delegate 回调（onAdClose: / resetWindow:animated:）可能
+// 反过来再触发一次收尾或关窗，递归进入会重复调用同一批方法甚至操作已释放对象。
+static BOOL gLATInFinishSplash = NO;
+static BOOL gLATInForceTeardown = NO;
 static BOOL gLATRuleHandledLaunch = NO;
 static NSMutableArray<NSString *> *gLATLog;
 static NSString *gLATDowngradeNote;
@@ -908,6 +913,20 @@ static NSInteger FLEXingLATFireSplashTimers(NSOrderedSet *owners) {
         [timers addObject:t];
     }
     [gLATTimerLock unlock];
+    if (timers.count > 0) {
+        // 调用前先落面包屑：fire 会在目标对象上同步执行倒计时回调，崩溃时 trace 能直接指认定时器。
+        NSMutableArray<NSString *> *desc = [NSMutableArray array];
+        [gLATTimerLock lock];
+        for (NSTimer *t in timers) {
+            id target = [gLATTimerTargets objectForKey:t];
+            NSString *action = [gLATTimerActions objectForKey:t] ?: @"?";
+            [desc addObject:[NSString stringWithFormat:@"%@ -%@",
+                             NSStringFromClass(object_getClass(target)) ?: @"?", action]];
+            if (desc.count >= 6) break;
+        }
+        [gLATTimerLock unlock];
+        FLEXingLATNote(@"launchterm.s2.call", [desc componentsJoinedByString:@","]);
+    }
     NSInteger fired = 0;
     for (NSTimer *t in timers) {
         NSInteger before = FLEXingLATVisibleCountdownValue();
@@ -1046,6 +1065,11 @@ static void FLEXingLATTrySingletonGettersOnClass(Class cls, NSMutableArray *outM
     BOOL splashLike = ([low containsString:@"splash"] || [low containsString:@"kaiping"] ||
                        [low containsString:@"launchad"] || FLEXingLaunchAdTerminatorClassLooksLaunch(cn));
     if (!nameLooksManager || !splashLike) return;
+    // 系统框架类绝不主动调用其单例 getter（可能触发 +initialize / 单例创建等宿主副作用）。
+    {
+        const char *img = class_getImageName(cls);
+        if (img && strstr(img, "/System/Library/")) return;
+    }
 
     Class meta = object_getClass(cls);
     NSMutableArray<NSString *> *names = [NSMutableArray arrayWithArray:@[
@@ -1110,6 +1134,8 @@ static NSArray<Class> *FLEXingLATSplashManagerCandidateClasses(void) {
                 Class cls = list[i];
                 const char *cn = class_getName(cls);
                 if (!cn || FLEXingLATIsSystemClassName(cn)) continue;
+                const char *img = class_getImageName(cls);
+                if (img && strstr(img, "/System/Library/")) continue;
                 NSString *low = [[NSString alloc] initWithUTF8String:cn].lowercaseString;
                 if (!low) continue;
                 BOOL hasM = [low containsString:@"manager"] || [low containsString:@"manger"];
@@ -1419,7 +1445,9 @@ static void FLEXingLATInvokeTypedVoid(id owner, SEL sel, NSArray<NSNumber *> *ki
         if (!k0) ((void (*)(id, SEL, id))objc_msgSend)(owner, sel, o0);
         else ((void (*)(id, SEL, BOOL))objc_msgSend)(owner, sel, NO);
     } else if (n == 2) {
-        if (!k0 && !k1) ((void (*)(id, SEL, id, id))objc_msgSend)(owner, sel, o0, o0);
+        // 2 个对象参数时第 2 个传 nil（旧行为）：过去传同一个 adObject 会把视图/模型对象
+        // 塞进 delegate 的 error / 附加参数位，实现按真实类型解引用时会 unrecognized selector 或越界。
+        if (!k0 && !k1) ((void (*)(id, SEL, id, id))objc_msgSend)(owner, sel, o0, nil);
         else if (!k0 && k1) ((void (*)(id, SEL, id, BOOL))objc_msgSend)(owner, sel, o0, NO);
         else if (k0 && !k1) ((void (*)(id, SEL, BOOL, id))objc_msgSend)(owner, sel, NO, o0);
         else ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(owner, sel, NO, NO);
@@ -1469,6 +1497,10 @@ static NSInteger FLEXingLATInvokeEndMethods(NSOrderedSet *owners, NSMapTable *de
                 if (!ok) continue;
                 SEL sel = method_getName(m);
                 NSString *selKey = NSStringFromSelector(sel);
+                // 2 个用户参数的方法只允许 delegate / AppDelegate 回调，或原生关窗 resetWindow:animated:；
+                // 其它对象（VC / 视图 / Manager）上的 2 参方法语义未知，强塞 nil 容易让实现解引用空参数崩溃。
+                if (rawArgc == 4 && !isDelegate && !isAppDelegate &&
+                    ![selKey.lowercaseString containsString:@"resetwindow"]) continue;
                 NSNumber *lastT = tried ? [tried objectForKey:selKey] : nil;
                 if (lastT && (now - lastT.doubleValue) < 2.0) continue;  // 同方法 2s 内不重发
                 NSString *name = selKey;
@@ -1498,6 +1530,9 @@ static NSInteger FLEXingLATInvokeEndMethods(NSOrderedSet *owners, NSMapTable *de
             [triedMap setObject:tried forKey:owner];
         }
         [tried setObject:@(now) forKey:NSStringFromSelector(best)];
+        // 调用前先落崩溃面包屑：若 SDK 方法内部崩溃（@try 拦不住 SIGSEGV），trace 最后一行就是元凶。
+        FLEXingLATNote(@"launchterm.s1.call", [NSString stringWithFormat:@"%@ -%@",
+                       NSStringFromClass(object_getClass(owner)), NSStringFromSelector(best)]);
         @try {
             FLEXingLATInvokeTypedVoid(owner, best, bestKinds ?: @[], adObject, bestPassNil);
             invoked++;
@@ -1579,6 +1614,8 @@ static NSInteger FLEXingLATInvokeTimerFinishMethods(NSOrderedSet *owners) {
             }
             NSString *tKey = [@"__timer__" stringByAppendingString:NSStringFromSelector(best).lowercaseString];
             [tried setObject:@(now) forKey:tKey];
+            FLEXingLATNote(@"launchterm.s2t.call", [NSString stringWithFormat:@"%@ -%@",
+                           clsName, NSStringFromSelector(best)]);
             @try {
                 if (!bestNeedsBool) ((void (*)(id, SEL))objc_msgSend)(owner, best);
                 else ((void (*)(id, SEL, BOOL))objc_msgSend)(owner, best, NO);
@@ -1594,6 +1631,8 @@ static NSInteger FLEXingLATInvokeTimerFinishMethods(NSOrderedSet *owners) {
 
 BOOL FLEXingLaunchAdTerminatorFinishSplash(UIView *anchor, NSString **outLayer) {
     if (!NSThread.isMainThread) return NO;
+    if (gLATInFinishSplash) return NO;   // 防重入：S1/S2 同步触发的 delegate 回调可能再次进入收尾
+    gLATInFinishSplash = YES;
     UIView *effectiveAnchor = anchor;
     if (!effectiveAnchor || !effectiveAnchor.window) {
         UIView *found = FLEXingLATFindSessionAnchorView();
@@ -1612,8 +1651,9 @@ BOOL FLEXingLaunchAdTerminatorFinishSplash(UIView *anchor, NSString **outLayer) 
         if (fired > 0) [parts addObject:@"S2"];
         if (timerFinish > 0) [parts addObject:@"S2T"];
         if (ended > 0) [parts addObject:@"S1"];
-        *outLayer = parts.count > 0 ? [parts componentsJoinedByString:@"+"] : nil;
+        *outLayer = parts.count > 0 ? [parts componentsJoinedByString:@","] : nil;
     }
+    gLATInFinishSplash = NO;
     return fired > 0 || ended > 0 || timerFinish > 0;
 }
 
@@ -1644,6 +1684,8 @@ static void FLEXingLATStopRuleExitMonitor(void) {
 /// 直接走原生 Manager 关窗 + destroy + delegate onAdClose + AppDelegate 完成通知，并强制隐藏外层窗口本体。
 static void FLEXingLATForceTeardownObstructionWindow(UIWindow *obsWin) {
     if (!NSThread.isMainThread || !obsWin) return;
+    if (gLATInForceTeardown) return;   // 防重入：resetWindow / onAdClose 同步回调可能再次触发升级
+    gLATInForceTeardown = YES;
     NSMapTable *delegateOf = [NSMapTable weakToWeakObjectsMapTable];
     UIView *anchor = FLEXingLATFindSessionAnchorView();
     NSOrderedSet *owners = FLEXingLATOwnersForAnchor(anchor, delegateOf);
@@ -1656,6 +1698,8 @@ static void FLEXingLATForceTeardownObstructionWindow(UIWindow *obsWin) {
         if (!([clsLow containsString:@"splash"] || [clsLow containsString:@"kaiping"] ||
               [clsLow containsString:@"launchad"])) continue;
         handledManagers++;
+        FLEXingLATNote(@"launchterm.ruleexit.call", [NSString stringWithFormat:@"%@ resetWindow/fire/destroy",
+                       NSStringFromClass(object_getClass(owner)) ?: @"?"]);
         // 优先原生完整关窗方法 resetWindow:animated:（B,B 传 NO,NO），再走 fire/destroy 兜底。
         SEL resetSel = @selector(resetWindow:animated:);
         Method rm = FLEXingLATFindMethod(object_getClass(owner), resetSel, NULL);
@@ -1680,6 +1724,8 @@ static void FLEXingLATForceTeardownObstructionWindow(UIWindow *obsWin) {
             SEL closeSel = NSSelectorFromString(@"onAdClose:");
             Method cm = FLEXingLATFindMethod(object_getClass(dlg), closeSel, NULL);
             if (cm && FLEXingLATReturnType(cm) == 'v' && method_getNumberOfArguments(cm) == 3) {
+                FLEXingLATNote(@"launchterm.ruleexit.call", [NSString stringWithFormat:@"%@ -onAdClose:",
+                               NSStringFromClass(object_getClass(dlg)) ?: @"?"]);
                 @try { ((void (*)(id, SEL, id))objc_msgSend)(dlg, closeSel, nil); } @catch (__unused NSException *e) {}
             }
         }
@@ -1689,6 +1735,7 @@ static void FLEXingLATForceTeardownObstructionWindow(UIWindow *obsWin) {
     // 最后兜底：外层开屏遮挡窗口本体隐藏，露出已经加载好的主窗口首页；不销毁对象、不改 alpha，下次冷启动可正常重建。
     obsWin.hidden = YES;
     gLATRuleExitEscalations++;
+    gLATInForceTeardown = NO;
     FLEXingLATNote(@"launchterm.ruleexit.force", NSStringFromClass(obsWin.class) ?: @"window");
 }
 

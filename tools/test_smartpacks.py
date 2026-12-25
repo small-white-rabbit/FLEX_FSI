@@ -1618,6 +1618,77 @@ def main() -> int:
           'isSetterName && [pat[@"strategy"] isEqualToString:@"skipVoid"]' in eng_m_txt,
           "推理引擎 ObjC 与 Python 镜像的泛化 Skip 出口门禁未同步接线")
 
+    # ── 阶段六：返回 block 的 getter（@?）全链路门禁 ──────────────────────────────
+    # 15:18 七猫分析包里 successCompletionBlock / showCheck / showEvent / willGetAdBlock /
+    # callbackAdShowBlock 等 8 条规则被装在 @? 返回的 getter 上：ReturnValue 返回 nil / []，
+    # 调用方执行 block() 直接 EXC_BAD_ACCESS 闪退。ObjC 推理、Python 镜像、类型编码层、
+    # 规则校验层、UnitEngine 安装层必须全部拒绝。
+    block_enc = "@?16@0:8"
+    check(im.is_block_return(block_enc) is True and
+          im.is_block_return("@16@0:8") is False and
+          im.is_block_return("v16@0:8") is False,
+          "is_block_return 判定错误")
+    check(im.unsupported_encoding(block_enc) is True and
+          im.unsupported_encoding("@16@0:8") is False,
+          "镜像 unsupported_encoding 未拒绝返回 block 的方法")
+    check(im.validate_plan((im.ACT_RETURN, im.VT_OBJECT, "nil", 1, True), "KSDrawAdView", block_enc) is False and
+          im.validate_plan((im.ACT_RETURN, im.VT_JSON, "[]", 1, True), "KSDrawAdView", block_enc) is False and
+          im.validate_plan((im.ACT_FILTER_ITEMS, im.VT_VOID, None, 1, True), "KSDrawAdView", block_enc) is False and
+          im.validate_plan((im.ACT_SKIP, im.VT_VOID, None, 1, True), "KSDrawAdView", block_enc) is False and
+          im.validate_plan((im.ACT_RETURN, im.VT_OBJECT, "nil", 1, True), "KSDrawAdView", "@16@0:8") is True,
+          "返回 block 的签名门禁未覆盖 ReturnValue / FilterAdItems / Skip")
+    block_pack = json.loads(json.dumps(engine))
+    block_pack["intelligence"]["bundleHints"]["com.example.blockret"] = {
+        "c": {"KSBlockGetterAd": 1},
+        "m": [
+            ["KSBlockGetterAd", "callbackAdShowBlock", 0, 0, 9, "[]", 95, "test.hint"],
+            ["KSBlockGetterAd", "willGetAdBlock", 0, 0, 1, "nil", 95, "test.hint"],
+        ],
+    }
+    block_model = runtime_model(block_pack, "com.example.blockret")
+    for b_cls, b_sel in [("KSBlockGetterAd", "callbackAdShowBlock"),
+                         ("KSBlockGetterAd", "willGetAdBlock")]:
+        b_sug = im.evaluate_method(block_model, b_cls, b_sel, block_enc)
+        check(b_sug is None, f"返回 block 的 getter 仍被推理出规则（精确线索也不例外）：{b_cls}.{b_sel} -> {b_sug}")
+    te_m = (ROOT / "Patches/FLEXingTypeEncoding.m").read_text(encoding="utf-8")
+    rm_m = (ROOT / "Patches/FLEXingRuleModel.m").read_text(encoding="utf-8")
+    mirror_src = (ROOT / "tools/inference_mirror.py").read_text(encoding="utf-8")
+    check("if (rtp[0] == '@' && rtp[1] == '?')" in te_m and
+          '[tokens[0] isEqualToString:@"@?"]' in te_m and
+          "FLEXingInferReturnIsBlock" in eng_m_txt and
+          "if (FLEXingInferReturnIsBlock(enc)) return nil;" in eng_m_txt and
+          "if (FLEXingInferReturnIsBlock(enc)) return NO;" in eng_m_txt and
+          "def is_block_return(enc" in mirror_src and
+          "if is_block_return(enc):\n        return None" in mirror_src and
+          "if is_block_return(enc):\n        return False" in mirror_src and
+          "if is_block_return(enc):\n        return True" in mirror_src,
+          "返回 block 的方法未在类型编码/推理引擎/镜像三层同步拒绝")
+    check("不支持返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃），请选其他方法" in rm_m and
+          "不支持返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 时崩溃）" in te_m,
+          "规则校验层未拦截返回 block 的方法")
+    check("BOOL returnsBlock = rtRaw && rtRaw[0] == '@' && rtRaw[1] == '?';" in ue_m and
+          "返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃，已拦截安装）" in ue_m and
+          "if (rt != '@' || blockReturn) return nil;" in ue_m and
+          "retType[0] == '@' && retType[1] != '?'" in ue_m and
+          "自动规则命中了系统框架类" in ue_m,
+          "UnitEngine 未拦截返回 block 方法的规则安装 / FilterAdItems 未排除 @? / 系统框架类自动规则未中和")
+
+    # ── 阶段六：备用启动跳过路径防崩溃加固 + 崩溃面包屑 ─────────────────────────
+    check("gLATInFinishSplash" in lat_m_src and
+          "gLATInForceTeardown" in lat_m_src and
+          "((void (*)(id, SEL, id, id))objc_msgSend)(owner, sel, o0, nil)" in lat_m_src and
+          '![selKey.lowercaseString containsString:@"resetwindow"]) continue;' in lat_m_src and
+          'FLEXingLATNote(@"launchterm.s1.call"' in lat_m_src and
+          'FLEXingLATNote(@"launchterm.s2t.call"' in lat_m_src and
+          'FLEXingLATNote(@"launchterm.s2.call"' in lat_m_src and
+          'FLEXingLATNote(@"launchterm.ruleexit.call"' in lat_m_src and
+          'if (img && strstr(img, "/System/Library/")) return;' in lat_m_src,
+          "LAT 备用跳过收尾路径未加防重入/2 参回调收紧/调用前面包屑/系统类单例跳过")
+    check('FLEXingScoutHookedLabelSetText(id self, SEL cmd, id text) {\n    if (gOrigLabelSetText) ((void (*)(id, SEL, id))gOrigLabelSetText)(self, cmd, text);\n    if (!gFLEXingLaunchSkipArmed) return;\n    @try {' in scout_m_src and
+          "FLEXingScoutDeferHookedView(UIView *view) {\n    if (!view || !FLEXingScoutHooksActive()) return;\n    // 钩子在 UILabel/UIButton/UIView 高频热路径上被调用" in scout_m_src and
+          'FLEXingScoutHookedDidMoveToWindow(id self, SEL cmd) {\n    if (gOrigDidMoveToWindow) ((void (*)(id, SEL))gOrigDidMoveToWindow)(self, cmd);\n    if (!gFLEXingLaunchSkipArmed) return;\n    @try {' in scout_m_src,
+          "Scout 事件钩子未包 @try 异常隔离（UIKit 热路径异常会直接崩宿主）")
+
     tweak_xm = (ROOT / "Tweak.xm").read_text(encoding="utf-8")
     check("FLEXingLaunchFlowSkipperShouldEnableForBundle(currentBundleIdentifier)" in tweak_xm,
           "Tweak.xm 早期开屏分支未接入 LaunchFlowSkipper 门禁")

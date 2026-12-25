@@ -2844,16 +2844,19 @@ static void FLEXingScoutDrainHookedViews(void);
 /// runloop，届时视图层级已就绪，再跑完整触发链，才是「文字一出现就即时触发」。
 static void FLEXingScoutDeferHookedView(UIView *view) {
     if (!view || !FLEXingScoutHooksActive()) return;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ gFLEXingHookPendingViews = [NSHashTable weakObjectsHashTable]; });
-    @synchronized (gFLEXingHookPendingViews) {
-        [gFLEXingHookPendingViews addObject:view];
-        if (gFLEXingHookDrainScheduled) return;
-        gFLEXingHookDrainScheduled = YES;
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        FLEXingScoutDrainHookedViews();
-    });
+    // 钩子在 UILabel/UIButton/UIView 高频热路径上被调用：自身任何异常都不能冒泡回宿主。
+    @try {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ gFLEXingHookPendingViews = [NSHashTable weakObjectsHashTable]; });
+        @synchronized (gFLEXingHookPendingViews) {
+            [gFLEXingHookPendingViews addObject:view];
+            if (gFLEXingHookDrainScheduled) return;
+            gFLEXingHookDrainScheduled = YES;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try { FLEXingScoutDrainHookedViews(); } @catch (__unused NSException *e) {}
+        });
+    } @catch (__unused NSException *e) {}
 }
 
 /// 统一触发链：按通道族依次尝试，跳过上一轮已试过仍没让广告消失的族。
@@ -3254,40 +3257,48 @@ static void FLEXingScoutDrainHookedViews(void) {
 static void FLEXingScoutHookedLabelSetText(id self, SEL cmd, id text) {
     if (gOrigLabelSetText) ((void (*)(id, SEL, id))gOrigLabelSetText)(self, cmd, text);
     if (!gFLEXingLaunchSkipArmed) return;
-    if ([text isKindOfClass:NSString.class] &&
-        FLEXingScoutTextContainsAdSkipWord((NSString *)text)) {
-        FLEXingScoutDeferHookedView((UIView *)self);
-    }
+    @try {
+        if ([text isKindOfClass:NSString.class] &&
+            FLEXingScoutTextContainsAdSkipWord((NSString *)text)) {
+            FLEXingScoutDeferHookedView((UIView *)self);
+        }
+    } @catch (__unused NSException *e) {}
 }
 
 static void FLEXingScoutHookedLabelSetAttributedText(id self, SEL cmd, id text) {
     if (gOrigLabelSetAttributedText)
         ((void (*)(id, SEL, id))gOrigLabelSetAttributedText)(self, cmd, text);
     if (!gFLEXingLaunchSkipArmed) return;
-    if ([text isKindOfClass:NSAttributedString.class] &&
-        FLEXingScoutTextContainsAdSkipWord(((NSAttributedString *)text).string)) {
-        FLEXingScoutDeferHookedView((UIView *)self);
-    }
+    @try {
+        if ([text isKindOfClass:NSAttributedString.class] &&
+            FLEXingScoutTextContainsAdSkipWord(((NSAttributedString *)text).string)) {
+            FLEXingScoutDeferHookedView((UIView *)self);
+        }
+    } @catch (__unused NSException *e) {}
 }
 
 static void FLEXingScoutHookedButtonSetTitle(id self, SEL cmd, id title, NSUInteger state) {
     if (gOrigButtonSetTitle)
         ((void (*)(id, SEL, id, NSUInteger))gOrigButtonSetTitle)(self, cmd, title, state);
     if (!gFLEXingLaunchSkipArmed) return;
-    if ([title isKindOfClass:NSString.class] &&
-        FLEXingScoutTextContainsAdSkipWord((NSString *)title)) {
-        FLEXingScoutDeferHookedView((UIView *)self);
-    }
+    @try {
+        if ([title isKindOfClass:NSString.class] &&
+            FLEXingScoutTextContainsAdSkipWord((NSString *)title)) {
+            FLEXingScoutDeferHookedView((UIView *)self);
+        }
+    } @catch (__unused NSException *e) {}
 }
 
 static void FLEXingScoutHookedButtonSetAttributedTitle(id self, SEL cmd, id title, NSUInteger state) {
     if (gOrigButtonSetAttributedTitle)
         ((void (*)(id, SEL, id, NSUInteger))gOrigButtonSetAttributedTitle)(self, cmd, title, state);
     if (!gFLEXingLaunchSkipArmed) return;
-    if ([title isKindOfClass:NSAttributedString.class] &&
-        FLEXingScoutTextContainsAdSkipWord(((NSAttributedString *)title).string)) {
-        FLEXingScoutDeferHookedView((UIView *)self);
-    }
+    @try {
+        if ([title isKindOfClass:NSAttributedString.class] &&
+            FLEXingScoutTextContainsAdSkipWord(((NSAttributedString *)title).string)) {
+            FLEXingScoutDeferHookedView((UIView *)self);
+        }
+    } @catch (__unused NSException *e) {}
 }
 
 /// 2.3.85：开屏窗口 / 视图「入窗」事件驱动的快速抢跳。
@@ -3314,36 +3325,40 @@ static void FLEXingScoutNotifyLaunchAdUIChanged(UIView *view) {
     sweepScheduled = YES;
     lastSweepAt = now;
     dispatch_async(dispatch_get_main_queue(), ^{
-        sweepScheduled = NO;
-        if (!gFLEXingLaunchSkipArmed || gFLEXingLaunchSkipFired) return;
-        if (gFLEXingPendingChannel.length > 0) return;   // 已有待验证的一击，不重复点
-        // 记忆抢跑优先：固定跳过按钮的 App 在开屏窗口/跳过控件入窗的下一回合就点下去。
-        if (FLEXingScoutTryLearnedSkipTap()) return;
-        if (FLEXingScoutTrySkipVisibleLaunchAd()) {
-            // 2.3.86：不在这里立即 disarm；钩子保持到 watcher 基准轮 / 硬上限，
-            // 以便同一冷启动里后续再出现的开屏能通过 hook.rearm 被处理。
-            FLEXingScoutMarkLaunchSkipFired();
-            FLEXingTraceLaunch(@"adskip.hook.sweep", @"event-driven skip confirmed");
-        }
+        @try {
+            sweepScheduled = NO;
+            if (!gFLEXingLaunchSkipArmed || gFLEXingLaunchSkipFired) return;
+            if (gFLEXingPendingChannel.length > 0) return;   // 已有待验证的一击，不重复点
+            // 记忆抢跑优先：固定跳过按钮的 App 在开屏窗口/跳过控件入窗的下一回合就点下去。
+            if (FLEXingScoutTryLearnedSkipTap()) return;
+            if (FLEXingScoutTrySkipVisibleLaunchAd()) {
+                // 2.3.86：不在这里立即 disarm；钩子保持到 watcher 基准轮 / 硬上限，
+                // 以便同一冷启动里后续再出现的开屏能通过 hook.rearm 被处理。
+                FLEXingScoutMarkLaunchSkipFired();
+                FLEXingTraceLaunch(@"adskip.hook.sweep", @"event-driven skip confirmed");
+            }
+        } @catch (__unused NSException *e) {}
     });
 }
 
 static void FLEXingScoutHookedDidMoveToWindow(id self, SEL cmd) {
     if (gOrigDidMoveToWindow) ((void (*)(id, SEL))gOrigDidMoveToWindow)(self, cmd);
     if (!gFLEXingLaunchSkipArmed) return;
-    UIView *view = (UIView *)self;
-    if (!view.window) return;
-    NSString *cls = NSStringFromClass(view.class) ?: @"";
-    if ([cls hasPrefix:@"FLEX"]) return;
-    // 2026-12-07 补：去掉「类名含 skip/广告词」门禁。真正写「跳过」的通常是
-    // 普通 UILabel/UIButton 子类，旧门禁把事件钩子 100% 挡掉了（只剩定时扫描）。
-    // 改用廉价文本判定，容器无文字时自然跳过，成本可控。
-    NSString *text = FLEXingScoutCheapSkipText(view);
-    if (text.length > 0 && FLEXingScoutTextContainsAdSkipWord(text)) {
-        FLEXingScoutDeferHookedView(view);
-    }
-    // 2.3.85：开屏窗口 / 跳过控件入窗即触发快速抢跳，不等 0.3s 扫描轮次。
-    FLEXingScoutNotifyLaunchAdUIChanged(view);
+    @try {
+        UIView *view = (UIView *)self;
+        if (!view.window) return;
+        NSString *cls = NSStringFromClass(view.class) ?: @"";
+        if ([cls hasPrefix:@"FLEX"]) return;
+        // 2026-12-07 补：去掉「类名含 skip/广告词」门禁。真正写「跳过」的通常是
+        // 普通 UILabel/UIButton 子类，旧门禁把事件钩子 100% 挡掉了（只剩定时扫描）。
+        // 改用廉价文本判定，容器无文字时自然跳过，成本可控。
+        NSString *text = FLEXingScoutCheapSkipText(view);
+        if (text.length > 0 && FLEXingScoutTextContainsAdSkipWord(text)) {
+            FLEXingScoutDeferHookedView(view);
+        }
+        // 2.3.85：开屏窗口 / 跳过控件入窗即触发快速抢跳，不等 0.3s 扫描轮次。
+        FLEXingScoutNotifyLaunchAdUIChanged(view);
+    } @catch (__unused NSException *e) {}
 }
 
 /// 用 libobjc 的 method_setImplementation 安装，不依赖 libsubstrate 的

@@ -6,6 +6,7 @@
 #import "FLEXingRuleModel.h"
 #import "FLEXingTypeEncoding.h"
 #import <UIKit/UIKit.h>
+#include <string.h>
 
 const NSInteger FLEXingRuleCurrentSchemaVersion = 1;
 
@@ -987,6 +988,15 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
             // 变参方法（含 "..." 类型编码时 method_getNumberOfArguments 不可信，保守拒绝）
         }
 
+        // 返回 block 的方法（@?）：拦截后返回 nil / 空集合会让调用方调用 block 时崩溃，禁止保存/启用。
+        if (self.typeEncoding.length >= 2) {
+            const char *enc = self.typeEncoding.UTF8String;
+            const char *rtp = enc;
+            while (*rtp && strchr("rnNoORV", *rtp)) rtp++;
+            if (rtp[0] == '@' && rtp[1] == '?') {
+                return @"不支持返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃），请选其他方法";
+            }
+        }
         if (!self.abiValidated) return @"该签名族尚未在实机验证（abiValidated=NO），安装前请确认";
         // 新增的 ABI 敏感类型只允许手选方法且 value 合法；解析失败宁可不装。
         if (self.valueType == FLEXingRuleValueTypeCGRect &&
