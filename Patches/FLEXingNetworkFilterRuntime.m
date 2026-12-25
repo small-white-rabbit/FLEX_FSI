@@ -87,14 +87,21 @@ static FLEXingNetworkMatcher *FLEXingRuntimeMatcherSnapshot(NSString **outBundle
 
 - (void)startLoading {
     NSURLRequest *request = self.request;
-    // 返回 204 空响应而不是连接错误：避免 URLSession 层重试 / 弹网络错误。
-    NSHTTPURLResponse *response =
-        [[NSHTTPURLResponse alloc] initWithURL:request.URL
-                                    statusCode:204
-                                   HTTPVersion:@"HTTP/1.1"
-                                  headerFields:@{@"Content-Length": @"0"}];
-    [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-    [self.client URLProtocolDidFinishLoading:self];
+    // 拦截必须以「连接层失败」结束，绝不能合成 204 成功空响应：
+    // 204 会让 URLSession 以 error=nil 把零字节 body 交给调用方（data 正是 _NSZeroData），
+    // 广告 SDK 把空 NSData 当成已解析的配置对象继续访问属性（sdklogHttpUrl 等），
+    // 直接 unrecognized selector 崩在宿主主队列（百度网盘 12-25 22:49 / 23:43 两次闪退）。
+    // NSURLErrorCannotFindHost 与 DNS 钩子的 EAI_NONAME 语义一致，SDK 走常规失败分支。
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    info[NSLocalizedDescriptionKey] = @"host blocked by FLEXing network rule";
+    if (request.URL) {
+        info[NSURLErrorFailingURLErrorKey] = request.URL;
+        info[NSURLErrorFailingURLStringErrorKey] = request.URL.absoluteString ?: @"";
+    }
+    NSError *error = [NSError errorWithDomain:NSURLErrorDomain
+                                         code:NSURLErrorCannotFindHost
+                                     userInfo:info];
+    [self.client URLProtocol:self didFailWithError:error];
 }
 
 - (void)stopLoading {
@@ -326,7 +333,7 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
     [FLEXingRuntimeLock() unlock];
 
     // 即使没有拦截规则也保持注册：canInitWithRequest 只记录探测并返回 NO，
-    // 不接管请求；有拦截规则时再返回 YES 合成 204。
+    // 不接管请求；有拦截规则时再返回 YES，startLoading 以连接失败结束（绝不合成 204）。
     FLEXingUpdateProtocolRegistration(YES);
 
     NSString *json = FLEXingNetworkContentBlockerJSON(effective);

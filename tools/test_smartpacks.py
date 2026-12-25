@@ -1461,6 +1461,13 @@ def main() -> int:
     check("[removedSet intersectSet:ownedSet]" in ap_body, "applyPackRules 未限制只删本包 owned UUID")
     check("![ownedSet containsObject:existing.ruleUUID]" in ap_body, "applyPackRules 未跳过非本包同键本地规则")
 
+    nfr_m = (ROOT / "Patches/FLEXingNetworkFilterRuntime.m").read_text(encoding="utf-8")
+    check("statusCode:204" not in nfr_m and "URLProtocolDidFinishLoading" not in nfr_m and
+          "NSURLErrorCannotFindHost" in nfr_m and
+          "[self.client URLProtocol:self didFailWithError:error]" in nfr_m,
+          "网络拦截不得合成 204 空响应（URLSession 会当成功空 body 交给广告 SDK，"
+          "_NSZeroData 被当配置对象访问 sdklogHttpUrl 等属性，宿主主线程 unrecognized selector 闪退）")
+
     pm_m = (ROOT / "Shared/FLEXingPackManager.m").read_text(encoding="utf-8")
     check('strcasestr(path, "flexing")' in pm_m and 'strcasestr(path, "libflex")' in pm_m, "C 路径过滤缺少自身豁免")
     check("FLEXingIsBundleAdmittedForPatches(bundle)" in pm_m, "FLEXingPackRuntime 缺少注入准入门禁")
