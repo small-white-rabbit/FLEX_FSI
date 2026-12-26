@@ -131,10 +131,6 @@ static CGFloat FLEXingSubscriptionFooterHeight(NSString *text, UITableView *tabl
         : nil;
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return kFLEXingSubscriptionMethodRulesFooterText;
-}
-
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
     return FLEXingSubscriptionFooterHeight(kFLEXingSubscriptionMethodRulesFooterText, tableView);
 }
@@ -750,10 +746,6 @@ static CGFloat FLEXingSubscriptionFooterHeight(NSString *text, UITableView *tabl
     return self.subscriptions.count > 0
         ? [NSString stringWithFormat:@"订阅源（%lu）", (unsigned long)self.subscriptions.count]
         : nil;
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return kFLEXingSubscriptionListFooterText;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
