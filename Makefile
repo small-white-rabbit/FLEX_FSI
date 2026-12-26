@@ -248,13 +248,16 @@ before-package::
 
 # 版本号单一来源：control 的 Version 必须同步到 App 的 Info.plist，
 # 否则「关于 → 版本」会停留在旧值。以后只改 control 一处即可。
+# 可选环境变量 FLEXING_VERSION_LABEL（如 -TEST）只加到 CFBundleShortVersionString，
+# 让「关于 → 版本」显示测试标识；CFBundleVersion 保持纯数字版本，deb control 不变。
 before-package::
 	@version=$$(grep '^Version:' "$(CURDIR)/control" | awk '{print $$2}'); \
+	short_version="$$version$$FLEXING_VERSION_LABEL"; \
 	plist="$(THEOS_STAGING_DIR)/Applications/FLEXingManager.app/Info.plist"; \
 	if [ -n "$$version" ] && [ -f "$$plist" ]; then \
-		python3 -c "import plistlib,sys; d=plistlib.loads(open(sys.argv[1],'rb').read().lstrip(b'\xef\xbb\xbf')); d['CFBundleShortVersionString']=sys.argv[2]; d['CFBundleVersion']=sys.argv[2]; plistlib.dump(d,open(sys.argv[1],'wb'))" "$$plist" "$$version" \
+		python3 -c "import plistlib,sys; d=plistlib.loads(open(sys.argv[1],'rb').read().lstrip(b'\xef\xbb\xbf')); d['CFBundleShortVersionString']=sys.argv[2]; d['CFBundleVersion']=sys.argv[3]; plistlib.dump(d,open(sys.argv[1],'wb'))" "$$plist" "$$short_version" "$$version" \
 			&& chmod 644 "$$plist" \
-			&& echo "OK: Info.plist version -> $$version (chmod 644)"; \
+			&& echo "OK: Info.plist version -> $$short_version (CFBundleVersion $$version, chmod 644)"; \
 	fi
 
 # 版本号防漂移：README 顶部版本徽章是 shields.io 静态徽章，不会自动跟随 control，
