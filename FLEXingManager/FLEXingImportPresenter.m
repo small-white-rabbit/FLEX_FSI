@@ -19,7 +19,9 @@ static NSString * const FLEXingExternalImportAutoCommitKey = @"FLEXingExternalIm
 
 + (BOOL)externalImportAutoCommit {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    if ([defaults objectForKey:FLEXingExternalImportAutoCommitKey] == nil) return YES;
+    // 默认先进入导入预览逐条确认，不直接把外部文件写进规则库；
+    // 设置页打开「用 FLEXing 打开自动落盘」后才自动合并。
+    if ([defaults objectForKey:FLEXingExternalImportAutoCommitKey] == nil) return NO;
     return [defaults boolForKey:FLEXingExternalImportAutoCommitKey];
 }
 

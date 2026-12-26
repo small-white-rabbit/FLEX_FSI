@@ -307,8 +307,8 @@ static NSString *FLEXingBuildDateString(void) {
             cell.accessoryView = [self dropdownButtonWithTitle:FLEXingExplorerLoadTriggerShortName(FLEXingGetDefaultExplorerLoadTrigger())
                                                        actions:[self loadTriggerActions]];
         } else if (indexPath.row == 2) {
-            cell.textLabel.text = @"用 FLEXing 打开直接导入";
-            cell.detailTextLabel.text = @"关闭后外部打开先进入预览逐条确认；新规则默认停用";
+            cell.textLabel.text = @"用 FLEXing 打开自动落盘";
+            cell.detailTextLabel.text = @"默认关闭：外部打开先进入导入预览逐条确认；开启后直接合并（新规则默认停用）";
             cell.detailTextLabel.numberOfLines = 2;
             cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
             if (!self.autoImportSwitch) {
