@@ -1,7 +1,7 @@
 diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m b/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m
 --- a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m
 +++ b/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m
-@@ -22,6 +22,21 @@
+@@ -22,6 +22,27 @@
  #import "FLEXNSDataShortcuts.h"
  #import "FLEXBlockShortcuts.h"
  #import "FLEXUtility.h"
@@ -12,10 +12,16 @@ diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m b/Classes/Objec
 +// 运行时 dlsym 查找；独立运行 FLEX 时为空操作，不影响行为。
 +void FLEXPatchDetailTrace(NSString *event, NSString *detail) {
 +    static void (*traceFn)(NSString *, NSString *) = NULL;
++    static void (*crashFn)(void) = NULL;
 +    static dispatch_once_t onceToken;
 +    dispatch_once(&onceToken, ^{
 +        traceFn = (void (*)(NSString *, NSString *))dlsym(RTLD_DEFAULT, "FLEXingTraceLaunch");
++        crashFn = (void (*)(void))dlsym(RTLD_DEFAULT, "FLEXingInstallCrashStackRecorder");
 +    });
++    // 进入类详情前重新抢回崩溃处理器，防止宿主崩溃 SDK 早已把我们的覆盖掉。
++    if (crashFn && [event isEqualToString:@"detail.hierarchy.drill_begin"]) {
++        crashFn();
++    }
 +    if (traceFn) {
 +        traceFn(event, detail);
 +    }
@@ -23,7 +29,7 @@ diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m b/Classes/Objec
  
  @implementation FLEXObjectExplorerFactory
  static NSMutableDictionary<id<NSCopying>, Class> *classesToRegisteredSections = nil;
-@@ -69,6 +84,10 @@
+@@ -69,6 +90,10 @@
      if (!object) {
          return nil;
      }
@@ -34,7 +40,7 @@ diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m b/Classes/Objec
  
      // If we're given an object, this will look up it's class hierarchy
      // until it finds a registration. This will work for KVC classes,
-@@ -79,16 +98,22 @@
+@@ -79,16 +104,22 @@
      //
      // TODO: rename it to FLEXNSObjectShortcuts or something?
      FLEXShortcutsSection *shortcutsSection = [FLEXShortcutsSection forObject:object];
@@ -58,7 +64,7 @@ diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m b/Classes/Objec
          BOOL isFLEXShortcutSection = [customSection respondsToSelector:@selector(isNewSection)];
          
          // If the section "replaces" the default shortcuts section,
-@@ -102,6 +127,7 @@
+@@ -102,6 +133,7 @@
          }
      }
  
@@ -277,15 +283,39 @@ diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m b/Classe
  
      // Swipe gestures to swipe between classes in the hierarchy
      UISwipeGestureRecognizer *leftSwipe = [[UISwipeGestureRecognizer alloc]
-@@ -156,6 +170,7 @@
+@@ -156,6 +170,31 @@
              object:nil
          ];
      }
 +    FLEXPatchDetailTrace(@"detail.vc.viewDidLoad_done", NSStringFromClass(object_getClass(self.object)));
++}
++
++- (void)viewWillAppear:(BOOL)animated {
++    FLEXPatchDetailTrace(@"detail.vc.viewWillAppear_begin", NSStringFromClass(object_getClass(self.object)));
++    [super viewWillAppear:animated];
++    FLEXPatchDetailTrace(@"detail.vc.viewWillAppear_done", NSStringFromClass(object_getClass(self.object)));
++}
++
++- (void)viewDidAppear:(BOOL)animated {
++    FLEXPatchDetailTrace(@"detail.vc.viewDidAppear_begin", NSStringFromClass(object_getClass(self.object)));
++    [super viewDidAppear:animated];
++    FLEXPatchDetailTrace(@"detail.vc.viewDidAppear_done", NSStringFromClass(object_getClass(self.object)));
++}
++
++- (void)viewWillLayoutSubviews {
++    FLEXPatchDetailTrace(@"detail.vc.viewWillLayout_begin", NSStringFromClass(object_getClass(self.object)));
++    [super viewWillLayoutSubviews];
++    FLEXPatchDetailTrace(@"detail.vc.viewWillLayout_done", NSStringFromClass(object_getClass(self.object)));
++}
++
++- (void)viewDidLayoutSubviews {
++    FLEXPatchDetailTrace(@"detail.vc.viewDidLayout_begin", NSStringFromClass(object_getClass(self.object)));
++    [super viewDidLayoutSubviews];
++    FLEXPatchDetailTrace(@"detail.vc.viewDidLayout_done", NSStringFromClass(object_getClass(self.object)));
  }
  
  - (void)dealloc {
-@@ -182,6 +197,7 @@
+@@ -182,6 +221,7 @@
  }
  
  - (NSArray<FLEXTableViewSection *> *)makeSections {
@@ -293,7 +323,7 @@ diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m b/Classe
      FLEXObjectExplorer *explorer = self.explorer;
      
      // Description section is only for instances
-@@ -233,6 +249,8 @@
+@@ -233,6 +273,8 @@
          [sections insertObject:self.descriptionSection atIndex:0];
      }
  
@@ -302,6 +332,19 @@ diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m b/Classe
      return sections.copy;
  }
  
+@@ -381,6 +423,12 @@
+     }
+ 
+     return YES;
++}
++
++- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
++    FLEXPatchDetailTrace(@"detail.vc.willDisplayCell",
++        [NSString stringWithFormat:@"section=%ld row=%ld", (long)indexPath.section, (long)indexPath.row]);
++    [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
+ }
+ 
+ - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
 diff --git a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m b/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m
 --- a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m
 +++ b/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m
@@ -349,6 +392,20 @@ diff --git a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m b
  }
  
  - (NSString *)title {
+@@ -228,11 +242,13 @@
+ }
+ 
+ - (void)configureCell:(__kindof FLEXTableViewCell *)cell forRow:(NSInteger)row {
++    FLEXPatchDetailTrace(@"detail.shortcuts.configure_begin", [NSString stringWithFormat:@"row=%ld", (long)row]);
+     cell.titleLabel.text = [self titleForRow:row];
+     cell.titleLabel.numberOfLines = self.numberOfLines;
+     cell.subtitleLabel.text = [self subtitleForRow:row];
+     cell.subtitleLabel.numberOfLines = self.numberOfLines;
+     cell.accessoryType = [self accessoryTypeForRow:row];
++    FLEXPatchDetailTrace(@"detail.shortcuts.configure_done", [NSString stringWithFormat:@"row=%ld", (long)row]);
+ }
+ 
+ - (NSString *)titleForRow:(NSInteger)row {
 diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m b/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
 --- a/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
 +++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m

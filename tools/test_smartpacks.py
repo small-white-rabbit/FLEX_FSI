@@ -238,8 +238,15 @@ def assert_detail_and_icon_safety() -> None:
           "崩溃行必须补齐 bundle/proc 字段，否则会被诊断页解析器过滤掉")
     check("SIGTRAP" in config and "crash.signal.frame" in config,
           "崩溃信号必须覆盖 SIGTRAP，且逐帧输出带 trace 前缀的符号行")
-    check("detail.property.getter_done" in trace_added and "detail.shortcuts.accessory_done" in trace_added,
-          "属性 getter 与 accessory 返回后必须有诊断面包屑")
+    check("FLEXingRefreshCrashHandlers" in config and "refreshed" in config
+          and tweak.count("FLEXingInstallCrashStackRecorder();") >= 2,
+          "宿主崩溃 SDK 覆盖处理器后必须能在 FLEX 面板打开/进入类详情前重新抢回")
+    check("FLEXingInstallCrashStackRecorder" in trace_added and "detail.hierarchy.drill_begin" in trace_added,
+          "进入类详情前必须刷新崩溃处理器")
+    for token in ("detail.property.getter_done", "detail.shortcuts.accessory_done",
+                  "detail.vc.viewWillAppear_begin", "detail.vc.willDisplayCell",
+                  "detail.shortcuts.configure_begin"):
+        check(token in trace_added, f"类详情诊断面包屑缺失 {token}")
 
     loader = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
     home = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")

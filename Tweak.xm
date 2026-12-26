@@ -573,6 +573,8 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
     if (hidden) return;
     if (FLEXingIsFLEXWindow(self)) {
         gFLEXingFLEXWindow = self;
+        // 宿主崩溃 SDK 会在启动后覆盖信号/异常处理器，面板真正打开时重新抢回。
+        FLEXingInstallCrashStackRecorder();
         FLEXingDemoteLaunchAdWindowsAboveFLEX();
         FLEXingTraceFLEXWindowState(@"flex.window.shown");
     } else {

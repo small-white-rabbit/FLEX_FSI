@@ -626,6 +626,7 @@ static void FLEXingCrashSignalHandler(int sig, __unused siginfo_t *info, __unuse
         _exit(128 + sig);
     }
     raise(sig);
+    gFLEXingCrashHandling = 0;
 }
 
 static void FLEXingCrashExceptionHandler(NSException *exception) {
@@ -648,47 +649,19 @@ static void FLEXingCrashExceptionHandler(NSException *exception) {
     if (previous && previous != FLEXingCrashExceptionHandler) {
         previous(exception);
     }
+    gFLEXingCrashHandling = 0;
 }
 
-void FLEXingInstallCrashStackRecorder(void) {
-    if (gFLEXingCrashRecorderInstalled) return;
-    gFLEXingCrashRecorderInstalled = YES;
-
-    // 选一条此刻可写的 trace 路径并长期持有 fd，信号处理器里不再做任何文件解析。
-    // 优先复用普通 trace 已探明的工作路径，保证崩溃行和启动行落在同一个文件里。
-    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
-    @synchronized (FLEXingLaunchTraceStateLock()) {
-        if (gFLEXingLaunchTraceWorkingPath.length > 0) {
-            [candidates addObject:gFLEXingLaunchTraceWorkingPath];
-        }
+// 重新安装处理器，但保留更早的处理器用于链式转发。
+// 宿主/第三方崩溃 SDK（贴吧的 BBACrashCatch、KSCrash 等）会在启动后覆盖
+// SIGSEGV 与未捕获异常处理器；构造函数里装一次不够，FLEX 面板打开时和
+// 进入类详情前必须再刷新一次，否则真崩时根本进不到我们的处理器。
+static void FLEXingRefreshCrashHandlers(void) {
+    NSUncaughtExceptionHandler *previousException = NSGetUncaughtExceptionHandler();
+    if (previousException && previousException != FLEXingCrashExceptionHandler) {
+        gFLEXingCrashPrevExceptionHandler = previousException;
     }
-    [candidates addObjectsFromArray:FLEXingLaunchTraceWritePaths()];
-    for (NSString *path in candidates) {
-        const char *fsPath = path.fileSystemRepresentation;
-        if (!fsPath) continue;
-        int fd = open(fsPath, O_WRONLY | O_CREAT | O_APPEND, 0666);
-        if (fd >= 0) {
-            gFLEXingCrashTraceFD = fd;
-            break;
-        }
-    }
-
-    // 崩溃时不能安全访问 ObjC 运行时，bundle/proc 在安装时一次性拷贝成 C 字符串。
-    NSString *bundle = NSBundle.mainBundle.bundleIdentifier ?: @"(none)";
-    NSString *proc = NSProcessInfo.processInfo.processName ?: @"(none)";
-    snprintf(gFLEXingCrashBundle, sizeof(gFLEXingCrashBundle), "%s", bundle.UTF8String ?: "(none)");
-    snprintf(gFLEXingCrashProc, sizeof(gFLEXingCrashProc), "%s", proc.UTF8String ?: "(none)");
-
-    gFLEXingCrashPrevExceptionHandler = NSGetUncaughtExceptionHandler();
     NSSetUncaughtExceptionHandler(&FLEXingCrashExceptionHandler);
-
-    // 独立备用栈：即使崩溃是栈溢出也能执行信号处理器。
-    stack_t altStack;
-    memset(&altStack, 0, sizeof(altStack));
-    altStack.ss_sp = gFLEXingCrashAltStack;
-    altStack.ss_size = sizeof(gFLEXingCrashAltStack);
-    altStack.ss_flags = 0;
-    sigaltstack(&altStack, NULL);
 
     struct sigaction action;
     memset(&action, 0, sizeof(action));
@@ -702,12 +675,60 @@ void FLEXingInstallCrashStackRecorder(void) {
         memset(&previous, 0, sizeof(previous));
         previous.sa_handler = SIG_DFL;
         sigaction(sig, NULL, &previous);
-        gFLEXingCrashPrevActions[sig] = previous;
+        BOOL alreadyOurs = (previous.sa_flags & SA_SIGINFO)
+            ? (previous.sa_sigaction == FLEXingCrashSignalHandler)
+            : ((void *)previous.sa_handler == (void *)FLEXingCrashSignalHandler);
+        if (!alreadyOurs) {
+            gFLEXingCrashPrevActions[sig] = previous;
+        }
         sigaction(sig, &action, NULL);
     }
+}
+
+void FLEXingInstallCrashStackRecorder(void) {
+    BOOL firstInstall = !gFLEXingCrashRecorderInstalled;
+    if (firstInstall) {
+        gFLEXingCrashRecorderInstalled = YES;
+
+        // 选一条此刻可写的 trace 路径并长期持有 fd，信号处理器里不再做任何文件解析。
+        // 优先复用普通 trace 已探明的工作路径，保证崩溃行和启动行落在同一个文件里。
+        NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+        @synchronized (FLEXingLaunchTraceStateLock()) {
+            if (gFLEXingLaunchTraceWorkingPath.length > 0) {
+                [candidates addObject:gFLEXingLaunchTraceWorkingPath];
+            }
+        }
+        [candidates addObjectsFromArray:FLEXingLaunchTraceWritePaths()];
+        for (NSString *path in candidates) {
+            const char *fsPath = path.fileSystemRepresentation;
+            if (!fsPath) continue;
+            int fd = open(fsPath, O_WRONLY | O_CREAT | O_APPEND, 0666);
+            if (fd >= 0) {
+                gFLEXingCrashTraceFD = fd;
+                break;
+            }
+        }
+
+        // 崩溃时不能安全访问 ObjC 运行时，bundle/proc 在安装时一次性拷贝成 C 字符串。
+        NSString *bundle = NSBundle.mainBundle.bundleIdentifier ?: @"(none)";
+        NSString *proc = NSProcessInfo.processInfo.processName ?: @"(none)";
+        snprintf(gFLEXingCrashBundle, sizeof(gFLEXingCrashBundle), "%s", bundle.UTF8String ?: "(none)");
+        snprintf(gFLEXingCrashProc, sizeof(gFLEXingCrashProc), "%s", proc.UTF8String ?: "(none)");
+
+        // 独立备用栈：即使崩溃是栈溢出也能执行信号处理器。
+        stack_t altStack;
+        memset(&altStack, 0, sizeof(altStack));
+        altStack.ss_sp = gFLEXingCrashAltStack;
+        altStack.ss_size = sizeof(gFLEXingCrashAltStack);
+        altStack.ss_flags = 0;
+        sigaltstack(&altStack, NULL);
+    }
+
+    FLEXingRefreshCrashHandlers();
 
     FLEXingTraceLaunch(@"crash.recorder",
-        [NSString stringWithFormat:@"installed trace_fd=%d backtrace=%@",
+        [NSString stringWithFormat:@"%@ trace_fd=%d backtrace=%@",
+            firstInstall ? @"installed" : @"refreshed",
             gFLEXingCrashTraceFD, backtrace ? @"YES" : @"NO"]);
 }
 
