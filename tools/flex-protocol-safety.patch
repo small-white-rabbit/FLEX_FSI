@@ -1,0 +1,125 @@
+diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXProtocol.m b/Classes/Utility/Runtime/Objc/Reflection/FLEXProtocol.m
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXProtocol.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXProtocol.m
+@@ -63,6 +63,25 @@
+     }
+ }
+ 
++// 逐项读取协议属性列表：循环上限必须使用同一组 API 写出的 count，
++// 并跳过空指针 / 单项异常，避免越界读取宿主协议属性导致原生崩溃。
++- (NSArray *)flexProperties:(objc_property_t *)properties count:(unsigned int)count onClass:(Class)cls {
++    if (!properties || count == 0) {
++        return @[];
++    }
++    return [NSArray flex_forEachUpTo:count map:^id(NSUInteger i) {
++        objc_property_t property = properties[i];
++        if (!property) {
++            return nil;
++        }
++        @try {
++            return [FLEXProperty property:property onClass:cls];
++        } @catch (__unused NSException *exception) {
++            return nil;
++        }
++    }];
++}
++
+ - (void)examine {
+     _name = @(protocol_getName(self.objc_protocol));
+     
+@@ -81,7 +100,15 @@
+     
+     // Protocols
+     _protocols = [NSArray flex_forEachUpTo:pccount map:^id(NSUInteger i) {
+-        return [FLEXProtocol protocol:protocols[i]];
++        Protocol *parent = protocols[i];
++        if (!parent) {
++            return nil;
++        }
++        @try {
++            return [FLEXProtocol protocol:parent];
++        } @catch (__unused NSException *exception) {
++            return nil;
++        }
+     }];
+     free(protocols);
+     
+@@ -116,41 +143,33 @@
+     // Properties is a hassle because they didn't fix the API until iOS 10 //
+     
+     if (@available(iOS 10.0, *)) {
+-        unsigned int prrcount, procount;
+         Class instance = [NSObject class], meta = objc_getMetaClass("NSObject");
+-        
+-        // Required class and instance properties //
+-        
+-        // Instance first
+-        objc_property_t *rProps = protocol_copyPropertyList2(protocol, &prrcount, YES, YES);
+-        NSArray *rProperties = [NSArray flex_forEachUpTo:prrcount map:^id(NSUInteger i) {
+-            return [FLEXProperty property:rProps[i] onClass:instance];
+-        }];
+-        free(rProps);
+-        
+-        // Then class
+-        rProps = protocol_copyPropertyList2(protocol, &prrcount, NO, YES);
+-        _requiredProperties = [[NSArray flex_forEachUpTo:prrcount map:^id(NSUInteger i) {
+-            return [FLEXProperty property:rProps[i] onClass:instance];
+-        }] arrayByAddingObjectsFromArray:rProperties];
+-        free(rProps);
+-        
+-        // Optional class and instance properties //
+-        
+-        // Instance first
+-        objc_property_t *oProps = protocol_copyPropertyList2(protocol, &procount, YES, YES);
+-        NSArray *oProperties = [NSArray flex_forEachUpTo:prrcount map:^id(NSUInteger i) {
+-            return [FLEXProperty property:oProps[i] onClass:meta];
+-        }];
+-        free(oProps);
+-        
+-        // Then class
+-        oProps = protocol_copyPropertyList2(protocol, &procount, NO, YES);
+-        _optionalProperties = [[NSArray flex_forEachUpTo:procount map:^id(NSUInteger i) {
+-            return [FLEXProperty property:oProps[i] onClass:meta];
+-        }] arrayByAddingObjectsFromArray:oProperties];
+-        free(oProps);
+-        
++        unsigned int count = 0;
++        objc_property_t *props = NULL;
++        
++        // Required instance properties
++        props = protocol_copyPropertyList2(protocol, &count, YES, YES);
++        NSArray *requiredInstanceProperties = [self flexProperties:props count:count onClass:instance];
++        free(props);
++        
++        // Required class properties
++        props = protocol_copyPropertyList2(protocol, &count, YES, NO);
++        NSArray *requiredClassProperties = [self flexProperties:props count:count onClass:meta];
++        free(props);
++        
++        _requiredProperties = [requiredInstanceProperties arrayByAddingObjectsFromArray:requiredClassProperties];
++        
++        // Optional instance properties
++        props = protocol_copyPropertyList2(protocol, &count, NO, YES);
++        NSArray *optionalInstanceProperties = [self flexProperties:props count:count onClass:instance];
++        free(props);
++        
++        // Optional class properties
++        props = protocol_copyPropertyList2(protocol, &count, NO, NO);
++        NSArray *optionalClassProperties = [self flexProperties:props count:count onClass:meta];
++        free(props);
++        
++        _optionalProperties = [optionalInstanceProperties arrayByAddingObjectsFromArray:optionalClassProperties];
+     } else {
+         unsigned int prcount;
+         objc_property_t *objcproperties = protocol_copyPropertyList(protocol, &prcount);
+@@ -192,7 +211,9 @@
+ }
+ 
+ - (id)initWithDescription:(struct objc_method_description)md instance:(NSNumber *)instance {
+-    NSParameterAssert(md.name != NULL);
++    if (md.name == NULL || md.types == NULL) {
++        return nil;
++    }
+     
+     self = [super init];
+     if (self) {

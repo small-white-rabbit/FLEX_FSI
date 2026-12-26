@@ -163,25 +163,27 @@ def assert_no_free_of_runtime_owned_strings(path: Path) -> None:
 
 def assert_detail_and_icon_safety() -> None:
     """源码接线与缓存状态模型回归；不代替 iOS 真机崩溃测试。"""
-    patch = (ROOT / "tools/flex-passive-inspection.patch").read_text(encoding="utf-8")
+    patch = (ROOT / "tools/flex-metadata-safety.patch").read_text(encoding="utf-8")
+    protocol_patch = (ROOT / "tools/flex-protocol-safety.patch").read_text(encoding="utf-8")
     make = (ROOT / "Makefile").read_text(encoding="utf-8")
     added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
-    for file in ("FLEXObjectExplorerFactory.m", "FLEXObjectExplorerViewController.m", "FLEXObjectExplorer.h",
-                 "FLEXObjectExplorer.m", "FLEXMirror.m", "FLEXMethod.m", "FLEXProperty.m", "FLEXIvar.m",
-                 "FLEXRuntime+UIKitHelpers.m", "FLEXMetadataSection.m"):
-        check(f"+++ b/" in patch and file in patch, f"贴吧兼容补丁缺失 {file}")
-    check('isEqualToString:@"com.baidu.tieba"' in added, "只读兼容模式必须限定贴吧宿主")
-    check("customSections:@[]" in added, "详情工厂必须在快捷项构造前走只读分支")
-    check("if (FLEXPatchPassiveInspection()) return [FLEXMirror reflect:cls];" in added,
-          "兼容模式必须在 Swift 元数据检测前退出")
-    check("!FLEXPatchPassiveInspection() &&" in added and "canEdit:NO wantsPreviews:NO" in added,
-          "兼容模式必须绕开签名解析与自动可编辑性检查")
-    check("if (FLEXPatchPassiveInspection()) return nil;" in added and "size not evaluated" in added,
-          "兼容模式必须绕开 ivar 解引用与 C++ 尺寸解析")
+    for file in ("FLEXObjectExplorer.m", "FLEXObjectExplorerViewController.m", "FLEXMirror.m",
+                 "FLEXMethod.m", "FLEXProperty.m", "FLEXRuntime+UIKitHelpers.m", "FLEXMetadataSection.m"):
+        check(f"+++ b/" in patch and file in patch, f"元数据安全补丁缺失 {file}")
+    check("FLEXPatchPassiveInspection" not in patch and "com.baidu.tieba" not in patch,
+          "不得再为贴吧启用只读兼容模式")
     check("FLEXPatchReadMetadata" in added and "class_getSuperclass(cls)" in added,
           "必须逐条隔离元数据异常并使用 C runtime 枚举继承链")
-    check("FLEX_PASSIVE_INSPECTION_STATUS" in make and "$(error FLEX passive inspection patch failed" in make,
+    check("class_getInstanceMethod" in added and "object_getClass(self.object)" in added,
+          "元数据判断与类名展示不得向宿主对象发消息")
+    check("FLEX_METADATA_SAFETY_STATUS" in make and "$(error FLEX metadata safety patch failed" in make,
           "关键补丁不得静默漏修")
+    check("protocol_copyPropertyList2(protocol, &count, YES, YES)" in protocol_patch
+          and "protocol_copyPropertyList2(protocol, &count, NO, NO)" in protocol_patch
+          and "md.types == NULL" in protocol_patch,
+          "协议属性越界修复不得回退")
+    check("FLEX_PROTOCOL_SAFETY_STATUS" in make and "$(error FLEX protocol safety patch failed" in make,
+          "协议安全补丁不得静默漏修")
 
     loader = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
     home = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")

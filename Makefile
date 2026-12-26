@@ -80,12 +80,23 @@ ifneq ($(wildcard $(FLEX_CLASS_DETAIL_SAFETY_PATCH)),)
 $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_CLASS_DETAIL_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_CLASS_DETAIL_SAFETY_PATCH) >/dev/null 2>&1 || true)
 endif
 
-# 贴吧任意类详情：初始化前绕开快捷项 / Swift 反射 / 自动取值，使用元数据只读模式。
+# 类详情元数据安全兜底（通用，不限宿主）：逐条隔离异常元数据、单元格展示降级、
+# 继承链用 C runtime 枚举，避免宿主重写 -class / KVO / 畸形编码导致整页崩溃。
 # 该补丁依赖前面的批量添加与详情安全补丁；无法应用且不是已应用时必须中止，不能静默漏修。
-FLEX_PASSIVE_INSPECTION_PATCH := $(CURDIR)/tools/flex-passive-inspection.patch
-FLEX_PASSIVE_INSPECTION_STATUS := $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_PASSIVE_INSPECTION_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_PASSIVE_INSPECTION_PATCH) >/dev/null 2>&1 && echo applied || (git -C $(CURDIR)/libflex/FLEX apply --reverse --check $(FLEX_PASSIVE_INSPECTION_PATCH) >/dev/null 2>&1 && echo present))
-ifeq ($(strip $(FLEX_PASSIVE_INSPECTION_STATUS)),)
-$(error FLEX passive inspection patch failed; check preceding FLEX patches and submodule checkout)
+FLEX_METADATA_SAFETY_PATCH := $(CURDIR)/tools/flex-metadata-safety.patch
+FLEX_METADATA_SAFETY_STATUS := $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_METADATA_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_METADATA_SAFETY_PATCH) >/dev/null 2>&1 && echo applied || (git -C $(CURDIR)/libflex/FLEX apply --reverse --check $(FLEX_METADATA_SAFETY_PATCH) >/dev/null 2>&1 && echo present))
+ifeq ($(strip $(FLEX_METADATA_SAFETY_STATUS)),)
+$(error FLEX metadata safety patch failed; check preceding FLEX patches and submodule checkout)
+endif
+
+# 类详情协议元数据越界修复：FLEXProtocol 收集协议属性时循环上限用了另一组
+# API 的计数（prrcount 遍历 procount 个元素的 oProps），当协议的可选属性
+# 多于必选属性（如 iOS 15 的 UIFocusItem）时会越界读取垃圾 objc_property_t
+# 并解引用，@try 无法捕获，打开任意 UIView 类详情即闪退。
+FLEX_PROTOCOL_SAFETY_PATCH := $(CURDIR)/tools/flex-protocol-safety.patch
+FLEX_PROTOCOL_SAFETY_STATUS := $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_PROTOCOL_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_PROTOCOL_SAFETY_PATCH) >/dev/null 2>&1 && echo applied || (git -C $(CURDIR)/libflex/FLEX apply --reverse --check $(FLEX_PROTOCOL_SAFETY_PATCH) >/dev/null 2>&1 && echo present))
+ifeq ($(strip $(FLEX_PROTOCOL_SAFETY_STATUS)),)
+$(error FLEX protocol safety patch failed; check preceding FLEX patches and submodule checkout)
 endif
 
 # 只保留 plist 生成脚本：其余历史兼容脚本的效果已固化进源码，

@@ -1,0 +1,206 @@
+diff --git a/Classes/ObjectExplorers/FLEXObjectExplorer.m b/Classes/ObjectExplorers/FLEXObjectExplorer.m
+--- a/Classes/ObjectExplorers/FLEXObjectExplorer.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorer.m
+@@ -387,22 +387,23 @@
+             // potentially skip ivars and methods associated with properties
+             switch (kind) {
+                 case FLEXMetadataKindProperties:
+-                    if ([superclass instancesRespondToSelector:[obj likelyGetter]]) {
++                    // 用 runtime C API 判断父类是否已有同名实现，避免向宿主类发消息触发 +initialize
++                    if (superclass && class_getInstanceMethod(superclass, [obj likelyGetter]) != NULL) {
+                         return NO;
+                     }
+                     break;
+                 case FLEXMetadataKindClassProperties:
+-                    if ([superclass respondsToSelector:[obj likelyGetter]]) {
++                    if (superclass && class_getClassMethod(superclass, [obj likelyGetter]) != NULL) {
+                         return NO;
+                     }
+                     break;
+                 case FLEXMetadataKindMethods:
+-                    if ([superclass instancesRespondToSelector:NSSelectorFromString(name)]) {
++                    if (superclass && class_getInstanceMethod(superclass, NSSelectorFromString(name)) != NULL) {
+                         return NO;
+                     }
+                     break;
+                 case FLEXMetadataKindClassMethods:
+-                    if ([superclass respondsToSelector:NSSelectorFromString(name)]) {
++                    if (superclass && class_getClassMethod(superclass, NSSelectorFromString(name)) != NULL) {
+                         return NO;
+                     }
+                     break;
+@@ -426,9 +427,18 @@
+ #pragma mark - Superclasses
+ 
+ - (void)reloadClassHierarchy {
+-    // The class hierarchy will never contain metaclass objects by this logic;
+-    // it is always the same for a given class and instances of it
+-    _classHierarchyClasses = [[self.object class] flex_classHierarchy];
++    // 只用 runtime C API，避免宿主重写 -class、KVO 隐藏真实类或动态类 +initialize。
++    Class cls = self.objectIsInstance ? object_getClass(self.object) : (Class)self.object;
++    NSMutableArray<Class> *hierarchy = [NSMutableArray array];
++    while (cls && hierarchy.count < 128) {
++        BOOL repeated = NO;
++        for (Class seen in hierarchy) if (seen == cls) { repeated = YES; break; }
++        if (repeated) break;
++        [hierarchy addObject:cls];
++        cls = class_getSuperclass(cls);
++    }
++    _classHierarchyClasses = hierarchy.copy;
++    if (_classScope < 0 || (NSUInteger)_classScope >= hierarchy.count) _classScope = 0;
+ }
+ 
+ @end
+diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m b/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m
+--- a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m
+@@ -63,7 +63,7 @@
+ }
+ 
+ + (instancetype)exploringObject:(id)target customSection:(FLEXTableViewSection *)section {
+-    return [self exploringObject:target customSections:@[section]];
++    return [self exploringObject:target customSections:section ? @[section] : @[]];
+ }
+ 
+ + (instancetype)exploringObject:(id)target customSections:(NSArray *)customSections {
+@@ -107,9 +107,9 @@
+     self.showsShareToolbarItem = YES;
+     self.wantsSectionIndexTitles = YES;
+ 
+-    // Use [object class] here rather than object_getClass
+-    // to avoid the KVO prefix for observed objects
+-    self.title = [FLEXRuntimeUtility safeClassNameForObject:self.object];
++    // 不向被探索对象发 -class 消息：宿主可能重写 -class，KVO 观察对象也以真实类为准。
++    Class inspectedClass = self.explorer.objectIsInstance ? object_getClass(self.object) : (Class)self.object;
++    self.title = [NSString stringWithUTF8String:class_getName(inspectedClass) ?: "Unknown"];
+ 
+     // Search
+     self.showsSearchBar = YES;
+diff --git a/Classes/ObjectExplorers/Sections/FLEXMetadataSection.m b/Classes/ObjectExplorers/Sections/FLEXMetadataSection.m
+--- a/Classes/ObjectExplorers/Sections/FLEXMetadataSection.m
++++ b/Classes/ObjectExplorers/Sections/FLEXMetadataSection.m
+@@ -188,9 +188,18 @@
+ }
+ 
+ - (void)configureCell:(__kindof FLEXTableViewCell *)cell forRow:(NSInteger)row {
+-    cell.titleLabel.text = [self titleForRow:row];
+-    cell.subtitleLabel.text = [self subtitleForRow:row];
+-    cell.accessoryType = [self accessoryTypeForRow:row];
++    if (row < 0 || (NSUInteger)row >= self.metadata.count) return;
++    @try {
++        cell.titleLabel.text = [self titleForRow:row];
++        cell.subtitleLabel.text = [self subtitleForRow:row];
++        cell.accessoryType = [self accessoryTypeForRow:row];
++    } @catch (NSException *exception) {
++        // 单行展示失败只降级这一行，不要吞掉整个 viewDidLoad 留下半初始化页面。
++        cell.titleLabel.text = self.metadata[row].name ?: @"Unavailable metadata";
++        cell.subtitleLabel.text = @"该条目无法安全展示";
++        cell.accessoryType = UITableViewCellAccessoryNone;
++        NSLog(@"[FlexPatch] 元数据行展示异常 %@: %@", exception.name, exception.reason);
++    }
+ }
+ 
+ - (NSString *)menuSubtitleForRow:(NSInteger)row {
+diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m b/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
+@@ -13,6 +13,20 @@
+ #import "FLEXIvar.h"
+ #import "FLEXProtocol.h"
+ #import "FLEXUtility.h"
++
++
++// 单个坏条目不能使整条继承链初始化失败；nil 会被 flex_forEachUpTo:map: 丢弃。
++static id FLEXPatchReadMetadata(id (^read)(void)) {
++    @try {
++        return read();
++    } @catch (NSException *exception) {
++        static volatile int reported = 0;
++        if (__sync_fetch_and_add(&reported, 1) < 16) {
++            NSLog(@"[FlexPatch] 跳过异常元数据 %@: %@", exception.name, exception.reason);
++        }
++        return nil;
++    }
++}
+ 
+ 
+ #pragma mark FLEXMirror
+@@ -68,25 +82,25 @@
+     Protocol *__unsafe_unretained *protos = class_copyProtocolList(cls, &pccount);
+     
+     _ivars = [NSArray flex_forEachUpTo:ivcount map:^id(NSUInteger i) {
+-        return [FLEXIvar ivar:objcIvars[i]];
++        return FLEXPatchReadMetadata(^id { return [FLEXIvar ivar:objcIvars[i]]; });
+     }];
+     
+     _methods = [NSArray flex_forEachUpTo:mcount map:^id(NSUInteger i) {
+-        return [FLEXMethod method:objcMethods[i] isInstanceMethod:YES];
++        return FLEXPatchReadMetadata(^id { return [FLEXMethod method:objcMethods[i] isInstanceMethod:YES]; });
+     }];
+     _classMethods = [NSArray flex_forEachUpTo:cmcount map:^id(NSUInteger i) {
+-        return [FLEXMethod method:objcClsMethods[i] isInstanceMethod:NO];
++        return FLEXPatchReadMetadata(^id { return [FLEXMethod method:objcClsMethods[i] isInstanceMethod:NO]; });
+     }];
+     
+     _properties = [NSArray flex_forEachUpTo:pcount map:^id(NSUInteger i) {
+-        return [FLEXProperty property:objcProperties[i] onClass:cls];
++        return FLEXPatchReadMetadata(^id { return [FLEXProperty property:objcProperties[i] onClass:cls]; });
+     }];
+     _classProperties = [NSArray flex_forEachUpTo:cpcount map:^id(NSUInteger i) {
+-        return [FLEXProperty property:objcClsProperties[i] onClass:meta];
++        return FLEXPatchReadMetadata(^id { return [FLEXProperty property:objcClsProperties[i] onClass:meta]; });
+     }];
+     
+     _protocols = [NSArray flex_forEachUpTo:pccount map:^id(NSUInteger i) {
+-        return [FLEXProtocol protocol:protos[i]];
++        return FLEXPatchReadMetadata(^id { return [FLEXProtocol protocol:protos[i]]; });
+     }];
+     
+     // Cleanup
+diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXMethod.m b/Classes/Utility/Runtime/Objc/Reflection/FLEXMethod.m
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXMethod.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXMethod.m
+@@ -137,8 +137,8 @@
+     
+     for (NSUInteger argIndex = 2; argIndex < numberOfArguments; argIndex++) {
+         // FlexPatch：Release 下 assert 是空操作，若签名参数个数小于方法参数个数，
+-        // getArgumentTypeAtIndex: 会越界抛异常；直接放弃美化，退回 selectorString。
+-        if (argIndex >= self.signature.numberOfArguments) return nil;
++        // getArgumentTypeAtIndex: 会越界抛异常；selector 分段不足时同样放弃美化。
++        if (argIndex >= self.signature.numberOfArguments || argIndex - 2 >= selectorComponents.count) return nil;
+         
+         const char *argType = [self.signature getArgumentTypeAtIndex:argIndex] ?: "?";
+         NSString *readableArgType = [FLEXRuntimeUtility readableTypeForEncoding:@(argType)];
+diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m b/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m
+@@ -31,7 +31,7 @@
+     if (NSClassFromString(@"FLEXingRuleBridge") == Nil) return NO;
+ 
+     BOOL isClassTarget = object_isClass(object);
+-    Class cls = isClassTarget ? (Class)object : [object class];
++    Class cls = isClassTarget ? (Class)object : object_getClass(object);
+     Method method = isClassTarget
+         ? class_getClassMethod(cls, getter)
+         : class_getInstanceMethod(cls, getter);
+@@ -130,7 +130,7 @@
+     Class cls = _cls;
+     SEL (^selectorIfValid)(SEL) = ^SEL(SEL sel) {
+         if (!sel || !cls) return nil;
+-        return [cls instancesRespondToSelector:sel] ? sel : nil;
++        return class_getInstanceMethod(cls, sel) ? sel : NULL;
+     };
+ 
+     SEL customGetter = self.attributes.customGetter;
+diff --git a/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m b/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
+--- a/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
++++ b/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
+@@ -420,6 +420,8 @@
+ }
+ 
+ - (UITableViewCellAccessoryType)suggestedAccessoryTypeWithTarget:(id)object {
++    // 类型编码无法生成 NSMethodSignature 的方法不可调用，不展示右侧箭头。
++    if (!self.signature) return UITableViewCellAccessoryNone;
+     if (self.isInstanceMethod) {
+         if (object_isClass(object)) {
+             // Instance method from class, can't call
