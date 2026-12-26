@@ -268,6 +268,33 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
     return rendered;
 }
 
++ (void)preloadDiskCachedIconsForBundleIdentifiers:(NSArray<NSString *> *)bundleIdentifiers
+                                              side:(CGFloat)side {
+    FLEXingInitializeIconCache();
+    if (bundleIdentifiers.count == 0 || side <= 0 || !isfinite(side)) return;
+
+    // 只读本地小 PNG（通常几 KB），一次性填进渲染缓存，随后 cellForRow 直接命中内存。
+    // 只写 FLEXingIconRenders 不写 FLEXingIconSources：sources 仍代表「本次进程从系统取到的新图」，
+    // 避免 synchronize 误把磁盘已有图标再编码落盘一遍。
+    for (NSString *bundleID in bundleIdentifiers) {
+        if (![bundleID isKindOfClass:NSString.class] || bundleID.length == 0) continue;
+        // key 必须与 cachedIconForBundleIdentifier:side: 完全一致，否则无法命中渲染缓存。
+        NSString *key = [NSString stringWithFormat:@"%@|%.2f|%.1f", bundleID, side, UIScreen.mainScreen.scale];
+        if ([FLEXingIconRenders objectForKey:key]) continue;
+
+        UIImage *source = [FLEXingIconSources objectForKey:bundleID]
+            ?: [UIImage imageWithContentsOfFile:FLEXingIconDiskPath(bundleID)];
+        if (!source) continue;
+
+        UIImage *rendered = FLEXingRoundedIcon(source, side);
+        if (!rendered) continue;
+        [FLEXingIconRenders setObject:rendered forKey:key
+                                 cost:(NSUInteger)(rendered.size.width * rendered.size.height * rendered.scale * rendered.scale * 4)];
+        if (!FLEXingIconRenderKeys[bundleID]) FLEXingIconRenderKeys[bundleID] = [NSMutableSet set];
+        [FLEXingIconRenderKeys[bundleID] addObject:key];
+    }
+}
+
 + (void)_persistSelectedIcon:(UIImage *)image bundleIdentifier:(NSString *)bundleID {
     if (!image || ![FLEXingIconRetainedBundles containsObject:bundleID]) return;
     // 主线程确认选择状态，然后串行落盘；取消动作同队列随后删除，旧请求不会复活缓存。

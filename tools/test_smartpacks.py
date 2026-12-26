@@ -199,6 +199,13 @@ def assert_detail_and_icon_safety() -> None:
           "只能清理本应用图标清单登记的 PNG")
     check("cachedIconForBundleIdentifier:" in home and "requestIconForBundleIdentifier:" in home,
           "首页必须走共享缓存，而非每次单独调用慢图标接口")
+    check("preloadDiskCachedIconsForBundleIdentifiers:orderedBundles side:36.0" in home,
+          "首页首帧前必须预热磁盘图标缓存，避免先显示首字再换成图标")
+    patch_list = (ROOT / "FLEXingManager/FLEXingPatchListViewController.m").read_text(encoding="utf-8")
+    check("preloadDiskCachedIconsForBundleIdentifiers:ordered side:54.0" in patch_list,
+          "测试台滚轮首帧前必须预热磁盘图标缓存")
+    check("FLEXingIconRenders objectForKey:key" in loader and "FLEXingIconSources objectForKey:bundleID" in loader,
+          "磁盘图标预热必须复用共享渲染缓存")
     check("startManagingSelectedApplicationIcons" in app and "if (saved) [FLEXingAppIconLoader synchronizeSelectedApplicationIcons]" in apps,
           "启动与选择配置成功保存后必须自动预热")
 

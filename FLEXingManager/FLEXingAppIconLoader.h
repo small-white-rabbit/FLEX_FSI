@@ -22,6 +22,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 只读共享内存缓存，不访问磁盘或系统图标服务，适合 cellForRow 的即时显示。
 + (nullable UIImage *)cachedIconForBundleIdentifier:(NSString *)bundleIdentifier side:(CGFloat)side;
 
+/// 主线程：把磁盘已持久化的 PNG 预载并渲染到共享内存缓存。
+/// 用于页面首次渲染前一次性预热，已有缓存的 App 首帧即显示真实图标，不再先显示首字占位图。
++ (void)preloadDiskCachedIconsForBundleIdentifiers:(NSArray<NSString *> *)bundleIdentifiers
+                                              side:(CGFloat)side;
+
 /// 异步：共享内存 → 持久 PNG → 系统图标读取；同 App 合并请求，completion 总在主线程。
 + (void)requestIconForBundleIdentifier:(NSString *)bundleIdentifier
                           bundlePath:(nullable NSString *)bundlePath

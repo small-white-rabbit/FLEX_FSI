@@ -1417,6 +1417,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (bundleID.length > 0 && ![ordered containsObject:bundleID]) [ordered addObject:bundleID];
     }
 
+    // 滚轮首帧同样先预热磁盘缓存，避免已有图标仍先显示首字占位图。
+    [FLEXingAppIconLoader preloadDiskCachedIconsForBundleIdentifiers:ordered side:54.0];
+
     NSMutableArray<FLEXingAppWheelItem *> *items = [NSMutableArray arrayWithCapacity:ordered.count];
     for (NSString *bundleID in ordered) {
         NSString *name = [self displayNameForBundle:bundleID];

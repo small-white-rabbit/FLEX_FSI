@@ -453,6 +453,8 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     for (NSString *bundleID in [self.iconLoadTokens.allKeys copy]) {
         if (![orderedBundles containsObject:bundleID]) [self.iconLoadTokens removeObjectForKey:bundleID];
     }
+    // 先同步预热磁盘缓存，首帧直接出图标；未缓存的 App 才退回占位图 + 后台加载。
+    [FLEXingAppIconLoader preloadDiskCachedIconsForBundleIdentifiers:orderedBundles side:36.0];
     [FLEXingAppIconLoader synchronizeSelectedApplicationIcons];
     for (NSString *bundleID in orderedBundles) [self _startIconLoadForBundleIdentifier:bundleID];
     self.ruleCountsByBundle = counts;
