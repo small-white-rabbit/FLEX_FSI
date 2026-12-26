@@ -2467,6 +2467,9 @@ def main() -> int:
               f"{label} 工作流缺少 test 分支的 TEST 包名前缀或 Release 标题前缀")
     check("      - test\n" in wf_root,
           "roothide 工作流 push 分支未包含 test")
+    check("FLEXING_VERSION_LABEL" in mk and "CFBundleShortVersionString" in mk and
+          "sys.argv[3]" in mk,
+          "Makefile 缺少可选版本标签注入（test 关于页版本 TEST 标识）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0
