@@ -32,6 +32,19 @@ static NSString * const FLEXingAppNameKey = @"appName";
 static NSString * const FLEXingRulesKey = @"rules";
 static NSString * const FLEXingCollapsedSectionsKey = @"FLEXingCollapsedRuleSections";
 
+/// 测试台 header（概况 + 滚轮 + 分段控件）的纵向尺寸常量：约束与高度计算共用同一份数值。
+/// 高度直接在代码里按「概况文字测量 + 固定块高度」算出来，不再在 viewDidLayoutSubviews 里
+/// 调 systemLayoutSizeFittingSize：那会在每次布局时触发整窗 Auto Layout 引擎全量拟合，
+/// 网络规则模式下子表（自适应行高）同在窗口里，拟合会退化成无界分配（主线程卡死 / 内存超限）。
+static CGFloat const FLEXingPatchHeaderTopInset = 6.0;
+static CGFloat const FLEXingPatchHeaderSummaryWheelGap = 8.0;
+static CGFloat const FLEXingPatchHeaderWheelHeight = 100.0;
+static CGFloat const FLEXingPatchHeaderWheelModeGap = 6.0;
+static CGFloat const FLEXingPatchHeaderModeHeight = 32.0;
+static CGFloat const FLEXingPatchHeaderBottomInset = 8.0;
+static CGFloat const FLEXingPatchHeaderHorizontalInset = 16.0;
+static NSUInteger const FLEXingPatchHeaderSummaryMaxLines = 2;
+
 /// 规则是否为 BOOL 值类型：优先用已存的 valueType，旧规则退回按 typeEncoding 推断。
 static BOOL FLEXingRuleIsBooleanValueRule(FLEXingRule *rule) {
     FLEXingRuleValueType type = rule.valueType;
@@ -291,6 +304,18 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 @property (nonatomic, strong, nullable) FLEXingAppNetworkRulesViewController *networkRulesVC;
 /// 进入网络规则模式前保存的导航栏右侧按钮，切回方法规则时恢复。
 @property (nonatomic, copy, nullable) NSArray<UIBarButtonItem *> *normalRightItems;
+/// 网络规则搜索缓存：按 store.revision 失效，避免每次按键全量扫描 / 拷贝网络规则。
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSString *, NSDictionary *> *networkRuleCountCache;
+@property (nonatomic, assign) NSUInteger networkRuleCacheRevision;
+@property (nonatomic, copy, nullable) NSArray<NSString *> *networkScopedBundleCache;
+/// header 高度测量缓存：宽度 / 概况文字不变时直接复用上次结果，布局阶段不做文字测量。
+@property (nonatomic, assign) CGFloat headerMeasuredWidth;
+@property (nonatomic, copy, nullable) NSString *headerMeasuredText;
+@property (nonatomic, assign) CGFloat headerMeasuredHeight;
+/// 测量时概况字体行高：动态字体变化后即使文字/宽度不变也要重算高度。
+@property (nonatomic, assign) CGFloat headerMeasuredLineHeight;
+/// 正在回写 header 高度：重设 tableHeaderView 会同步触发新一轮布局，防止重入。
+@property (nonatomic, assign) BOOL headerHeightUpdating;
 @property (nonatomic, copy) NSString *selectedBundleID;
 /// 本次运行期间出现过规则的 App：规则被全部删空后仍保留在滚轮里，
 /// 等管理 App 下次冷启动时自然消失（用户要求不要立刻从测试台消失）。
@@ -929,7 +954,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
     self.summaryLabel = [[UILabel alloc] init];
     self.summaryLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.summaryLabel.numberOfLines = 2;
+    self.summaryLabel.numberOfLines = (NSInteger)FLEXingPatchHeaderSummaryMaxLines;
     self.summaryLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
     self.summaryLabel.textColor = UIColor.secondaryLabelColor;
     [container addSubview:self.summaryLabel];
@@ -956,23 +981,87 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [container addSubview:self.modeControl];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.summaryLabel.topAnchor constraintEqualToAnchor:container.topAnchor constant:6],
-        [self.summaryLabel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:16],
-        [self.summaryLabel.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-16],
+        [self.summaryLabel.topAnchor constraintEqualToAnchor:container.topAnchor
+                                                    constant:FLEXingPatchHeaderTopInset],
+        [self.summaryLabel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor
+                                                        constant:FLEXingPatchHeaderHorizontalInset],
+        [self.summaryLabel.trailingAnchor constraintEqualToAnchor:container.trailingAnchor
+                                                         constant:-FLEXingPatchHeaderHorizontalInset],
 
-        [self.appWheel.topAnchor constraintEqualToAnchor:self.summaryLabel.bottomAnchor constant:8],
+        [self.appWheel.topAnchor constraintEqualToAnchor:self.summaryLabel.bottomAnchor
+                                                constant:FLEXingPatchHeaderSummaryWheelGap],
         [self.appWheel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
         [self.appWheel.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-        [self.appWheel.heightAnchor constraintEqualToConstant:100],
+        [self.appWheel.heightAnchor constraintEqualToConstant:FLEXingPatchHeaderWheelHeight],
 
-        [self.modeControl.topAnchor constraintEqualToAnchor:self.appWheel.bottomAnchor constant:6],
-        [self.modeControl.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:16],
-        [self.modeControl.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-16],
-        [self.modeControl.heightAnchor constraintEqualToConstant:32],
-        [self.modeControl.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-8],
+        [self.modeControl.topAnchor constraintEqualToAnchor:self.appWheel.bottomAnchor
+                                                   constant:FLEXingPatchHeaderWheelModeGap],
+        [self.modeControl.leadingAnchor constraintEqualToAnchor:container.leadingAnchor
+                                                       constant:FLEXingPatchHeaderHorizontalInset],
+        [self.modeControl.trailingAnchor constraintEqualToAnchor:container.trailingAnchor
+                                                        constant:-FLEXingPatchHeaderHorizontalInset],
+        [self.modeControl.heightAnchor constraintEqualToConstant:FLEXingPatchHeaderModeHeight],
+        [self.modeControl.bottomAnchor constraintEqualToAnchor:container.bottomAnchor
+                                                      constant:-FLEXingPatchHeaderBottomInset],
     ]];
 
     self.tableView.tableHeaderView = container;
+}
+
+/// header 高度 = 固定块（上边距 + 滚轮 + 分段控件 + 间距）+ 概况文字测量高度。
+/// 与 setupHeaderView 的约束一一对应；纯文字测量，不进入 Auto Layout 引擎。
+- (CGFloat)headerHeightForWidth:(CGFloat)width {
+    if (width <= 0) return 0;
+    NSString *text = self.summaryLabel.text ?: @"";
+    UIFont *font = self.summaryLabel.font ?: [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    CGFloat lineHeight = ceil(font.lineHeight);
+    if (self.headerMeasuredText && [self.headerMeasuredText isEqualToString:text] &&
+        fabs(self.headerMeasuredWidth - width) <= 0.5 &&
+        fabs(self.headerMeasuredLineHeight - lineHeight) <= 0.01 &&
+        self.headerMeasuredHeight > 0) {
+        return self.headerMeasuredHeight;
+    }
+    CGFloat contentWidth = MAX(0, width - FLEXingPatchHeaderHorizontalInset * 2.0);
+    CGFloat labelHeight = 0;
+    if (text.length > 0 && contentWidth > 0) {
+        CGSize fitted = [self.summaryLabel sizeThatFits:CGSizeMake(contentWidth, CGFLOAT_MAX)];
+        labelHeight = ceil(fitted.height);
+        // 与 numberOfLines = 2 对齐：超过两行按两行算（UILabel 会截断，不会撑高）。
+        CGFloat maxLabelHeight = lineHeight * (CGFloat)FLEXingPatchHeaderSummaryMaxLines;
+        if (maxLabelHeight > 0 && labelHeight > maxLabelHeight) labelHeight = maxLabelHeight;
+    }
+    CGFloat height = FLEXingPatchHeaderTopInset + labelHeight + FLEXingPatchHeaderSummaryWheelGap
+        + FLEXingPatchHeaderWheelHeight + FLEXingPatchHeaderWheelModeGap
+        + FLEXingPatchHeaderModeHeight + FLEXingPatchHeaderBottomInset;
+    self.headerMeasuredWidth = width;
+    self.headerMeasuredText = text;
+    self.headerMeasuredLineHeight = lineHeight;
+    self.headerMeasuredHeight = height;
+    return height;
+}
+
+/// tableHeaderView 不跟随 Auto Layout 自动更新高度，需要手动回写。
+/// 只在高度确实变化时重设一次（重设会再触发一轮布局，下一轮高度已相等直接返回）。
+- (void)updateHeaderHeightIfNeeded {
+    if (self.headerHeightUpdating) return;
+    UIView *header = self.tableView.tableHeaderView;
+    if (!header) return;
+    CGFloat width = CGRectGetWidth(self.tableView.bounds);
+    CGFloat targetHeight = [self headerHeightForWidth:width];
+    if (targetHeight <= 0) return;
+    if (fabs(CGRectGetHeight(header.frame) - targetHeight) <= 0.5 &&
+        fabs(CGRectGetWidth(header.frame) - width) <= 0.5) {
+        return;
+    }
+    self.headerHeightUpdating = YES;
+    // 重设 tableHeaderView 会让 contentOffset 跳动，先记下再恢复。
+    CGPoint offset = self.tableView.contentOffset;
+    CGRect frame = header.frame;
+    frame.size = CGSizeMake(width, targetHeight);
+    header.frame = frame;
+    self.tableView.tableHeaderView = header; // 触发 tableView 更新布局
+    self.tableView.contentOffset = offset;
+    self.headerHeightUpdating = NO;
 }
 
 /// 滚轮下方分段控件：0 = 方法规则（原有列表），1 = 网络规则（当前 App 生效的网络规则子页）。
@@ -1053,7 +1142,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (!self.tableView.isEditing) {
             self.navigationItem.rightBarButtonItems = self.normalRightItems;
         }
-        [self.tableView reloadData];
+        // 网络规则模式下搜索词可能变过，切回方法规则时按当前关键词重建方法列表。
+        [self rebuildSections];
     }
     [self updateSummary];
 }
@@ -1113,8 +1203,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 /// 把测试台搜索词与「匹配的应用」转发给网络规则子页。
 /// 搜索范围：滚轮里所有 App + 网络规则作用域指向的 App；命中统计按该 App 生效的网络规则算。
+/// 性能：不拷贝规则对象，候选 App 与规则数按 store.revision 缓存；只对命中的应用统计一次。
 - (void)syncNetworkSearchToChild {
-    if (!self.networkRulesVC) return;
+    if (!self.networkRulesVC || self.displayMode != 1) return;
     NSString *query = self.query ?: @"";
     NSString *trimmed = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSMutableArray<NSString *> *needles = [NSMutableArray array];
@@ -1124,26 +1215,21 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         }
     }
     if (needles.count == 0) {
-        self.networkRulesVC.searchQuery = @"";
-        self.networkRulesVC.appSearchHits = @[];
+        [self.networkRulesVC applySearchQuery:@"" appSearchHits:@[]];
         return;
     }
 
     NSMutableArray<NSString *> *bundles = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (FLEXingAppWheelItem *item in self.wheelItems) {
-        NSString *bundleID = item.bundleIdentifier ?: @"";
+        NSString *bundleID = [item.bundleIdentifier isKindOfClass:NSString.class] ? item.bundleIdentifier : @"";
         if (bundleID.length > 0 && ![seen containsObject:bundleID]) {
             [seen addObject:bundleID];
             [bundles addObject:bundleID];
         }
     }
-    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
-    for (FLEXingNetworkRule *rule in [store allDisplayRules] ?: @[]) {
-        NSString *scope = [(rule.appScope ?: @"") stringByTrimmingCharactersInSet:
-                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (scope.length == 0 || [scope isEqualToString:@"*"] || [scope isEqualToString:@"all"]) continue;
-        if (![seen containsObject:scope]) {
+    for (NSString *scope in [self networkScopedBundleIdentifiers]) {
+        if (scope.length > 0 && ![seen containsObject:scope]) {
             [seen addObject:scope];
             [bundles addObject:scope];
         }
@@ -1153,7 +1239,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [bundles addObject:self.selectedBundleID];
     }
 
-    NSMutableArray<NSDictionary *> *hits = [NSMutableArray array];
+    // 先只按 App 名 / bundleID 匹配，未命中的 App 不查规则数。
+    NSMutableArray<NSDictionary *> *matched = [NSMutableArray array];
+    NSMutableArray<NSString *> *matchedBundles = [NSMutableArray array];
     for (NSString *bundleID in bundles) {
         NSString *name = [self displayNameForBundle:bundleID];
         NSString *haystack = [NSString stringWithFormat:@"%@ %@", name, bundleID];
@@ -1166,20 +1254,79 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             }
         }
         if (!matches) continue;
-        NSArray<FLEXingNetworkRule *> *rules = [store displayRulesForBundle:bundleID] ?: @[];
-        NSUInteger enabledCount = 0;
-        for (FLEXingNetworkRule *rule in rules) {
-            if (rule.enabled) enabledCount += 1;
-        }
-        [hits addObject:@{
+        [matchedBundles addObject:bundleID];
+        [matched addObject:@{
             @"bundleID": bundleID,
             @"name": name.length > 0 ? name : bundleID,
-            @"ruleCount": @(rules.count),
-            @"enabledCount": @(enabledCount),
         }];
     }
-    self.networkRulesVC.searchQuery = query;
-    self.networkRulesVC.appSearchHits = [hits copy];
+
+    NSDictionary<NSString *, NSDictionary *> *counts = [self networkRuleCountsForBundles:matchedBundles];
+    NSMutableArray<NSDictionary *> *hits = [NSMutableArray arrayWithCapacity:matched.count];
+    for (NSDictionary *entry in matched) {
+        NSString *bundleID = entry[@"bundleID"];
+        NSDictionary *count = counts[bundleID] ?: @{};
+        NSMutableDictionary *hit = [entry mutableCopy];
+        hit[@"ruleCount"] = count[@"total"] ?: @0;
+        hit[@"enabledCount"] = count[@"enabled"] ?: @0;
+        [hits addObject:[hit copy]];
+    }
+    [self.networkRulesVC applySearchQuery:query appSearchHits:[hits copy]];
+}
+
+- (void)_resetNetworkSearchCachesForRevision:(NSUInteger)revision {
+    self.networkRuleCountCache = [NSMutableDictionary dictionary];
+    self.networkScopedBundleCache = nil;
+    self.networkRuleCacheRevision = revision;
+}
+
+- (NSDictionary<NSString *, NSDictionary *> *)networkRuleCountsForBundles:(NSArray<NSString *> *)bundles {
+    NSMutableDictionary<NSString *, NSDictionary *> *result = [NSMutableDictionary dictionary];
+    if (bundles.count == 0) return result;
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    NSUInteger revision = store.revision;
+    if (!self.networkRuleCountCache || self.networkRuleCacheRevision != revision) {
+        [self _resetNetworkSearchCachesForRevision:revision];
+    }
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
+    for (NSString *bundleID in bundles) {
+        if (bundleID.length == 0 || [missing containsObject:bundleID]) continue;
+        NSDictionary *cached = self.networkRuleCountCache[bundleID];
+        if (cached) {
+            result[bundleID] = cached;
+        } else {
+            [missing addObject:bundleID];
+        }
+    }
+    if (missing.count > 0) {
+        NSDictionary<NSString *, NSDictionary *> *computed =
+            [store effectiveRuleCountsForBundles:missing] ?: @{};
+        NSUInteger revisionAfter = store.revision;
+        if (revisionAfter != self.networkRuleCacheRevision) {
+            [self _resetNetworkSearchCachesForRevision:revisionAfter];
+        }
+        for (NSString *bundleID in missing) {
+            NSDictionary *count = computed[bundleID] ?: @{@"total": @0, @"enabled": @0};
+            self.networkRuleCountCache[bundleID] = count;
+            result[bundleID] = count;
+        }
+    }
+    return result;
+}
+
+- (NSArray<NSString *> *)networkScopedBundleIdentifiers {
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    NSUInteger revision = store.revision;
+    if (self.networkScopedBundleCache && self.networkRuleCacheRevision == revision) {
+        return self.networkScopedBundleCache;
+    }
+    NSArray<NSString *> *scopes = [store allScopedBundleIdentifiers] ?: @[];
+    NSUInteger revisionAfter = store.revision;
+    if (!self.networkRuleCountCache || self.networkRuleCacheRevision != revisionAfter) {
+        [self _resetNetworkSearchCachesForRevision:revisionAfter];
+    }
+    self.networkScopedBundleCache = [scopes copy];
+    return self.networkScopedBundleCache;
 }
 
 - (void)networkRulesDidChange:(NSNotification *)notification {
@@ -1508,24 +1655,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    // tableHeaderView 不跟随 Auto Layout 自动更新高度，需要手动 reassign。
-    // 这样无论字号/动态字体怎么变，header 都不会被裁切。
-    UIView *header = self.tableView.tableHeaderView;
-    if (!header) return;
-    CGFloat targetWidth = self.tableView.bounds.size.width;
-    // 用当前宽度算出正确 fitting size
-    CGSize fittingSize = [header systemLayoutSizeFittingSize:CGSizeMake(targetWidth, UILayoutFittingCompressedSize.height)
-                                     withHorizontalFittingPriority:UILayoutPriorityRequired
-                                           verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    if (fabs(header.frame.size.height - fittingSize.height) > 0.5) {
-        // 重设 tableHeaderView 会让 contentOffset 跳动，先记下再恢复。
-        CGPoint offset = self.tableView.contentOffset;
-        CGRect frame = header.frame;
-        frame.size.height = fittingSize.height;
-        header.frame = frame;
-        self.tableView.tableHeaderView = header; // 触发 tableView 更新布局
-        self.tableView.contentOffset = offset;
-    }
+    // tableHeaderView 不跟随 Auto Layout 自动更新高度，需要手动回写；
+    // 高度按「概况文字测量 + 固定块高度」直接算，不再走 systemLayoutSizeFittingSize
+    // （布局阶段对 header 做 Auto Layout 全量拟合会把主线程拖死，详见文件顶部常量注释）。
+    [self updateHeaderHeightIfNeeded];
     [self layoutNetworkOverlay];
 }
 
@@ -1850,6 +1983,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (void)rebuildSections {
+    if (self.displayMode == 1) {
+        // 网络规则模式下底层方法列表不渲染（numberOfSections 返回 0）。
+        // 每次按键只更新网络规则子页，避免再扫一遍全部方法规则 / 跨 App 统计。
+        [self syncNetworkRulesChild];
+        [self updateSummary];
+        return;
+    }
     // 空格（或 ">"）分隔的词按顺序命中不同层级，例如 "feed table" = 上层含 feed、其后层含 table。
     NSArray<NSString *> *tokens = [FLEXingPathSearch tokensForQuery:self.query];
     NSString *selectedBundle = self.selectedBundleID;
@@ -1992,11 +2132,19 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     return bundleID;
 }
 
+/// 概况文字只有内容真的变了才回写：UILabel 每次 setText 都会让 header 失效重排。
+- (void)setSummaryText:(NSString *)text {
+    NSString *next = text ?: @"";
+    NSString *current = self.summaryLabel.text;
+    if (current == next || [current isEqualToString:next]) return;
+    self.summaryLabel.text = next;
+}
+
 /// 概况只统计当前选中 App，不再汇总其它 App 的数据。
 - (void)updateSummary {
     NSString *bundleID = self.selectedBundleID;
     if (!bundleID) {
-        self.summaryLabel.text = @"  暂无带规则的应用\n  点右上角 + 选择应用，再到目标 App 里选取元素";
+        [self setSummaryText:@"  暂无带规则的应用\n  点右上角 + 选择应用，再到目标 App 里选取元素"];
         return;
     }
 
@@ -2006,11 +2154,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         ruleCount += 1;
         if (rule.enabled) effective += 1;
     }
-    NSArray<FLEXingNetworkRule *> *networkRules = [[FLEXingNetworkRuleStore sharedStore] displayRulesForBundle:bundleID];
-    NSUInteger networkEnabled = 0;
-    for (FLEXingNetworkRule *rule in networkRules) {
-        if (rule.enabled) networkEnabled += 1;
-    }
+    NSDictionary *networkCounts = bundleID.length > 0
+        ? ([self networkRuleCountsForBundles:@[bundleID]][bundleID] ?: @{})
+        : @{};
+    NSUInteger networkEnabled = [networkCounts[@"enabled"] unsignedIntegerValue];
+    NSUInteger networkTotal = [networkCounts[@"total"] unsignedIntegerValue];
     NSArray *visibleRules = self.sections.firstObject[FLEXingRulesKey] ?: @[];
     NSString *secondLine = @"  左右滑动切换 App · 在目标 App 下次启动时生效";
     if (self.displayMode == 1) {
@@ -2060,13 +2208,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         (CFAbsoluteTimeGetCurrent() - self.lastAutoSwitchTime) < 6.0) {
         secondLine = @"  已自动切到本 App · 它的规则刚刚变动过";
     }
-    self.summaryLabel.text = [NSString stringWithFormat:
+    [self setSummaryText:[NSString stringWithFormat:
                               @"  %@ · 规则 %lu · 生效 %lu · 网络 %lu/%lu\n%@",
                               [self displayNameForBundle:bundleID],
                               (unsigned long)ruleCount,
                               (unsigned long)effective,
                               (unsigned long)networkEnabled,
-                              (unsigned long)networkRules.count, secondLine];
+                              (unsigned long)networkTotal, secondLine]];
 }
 
 /// 搜索词开启时，空列表提示应指向「筛选」而不是「没有规则」。

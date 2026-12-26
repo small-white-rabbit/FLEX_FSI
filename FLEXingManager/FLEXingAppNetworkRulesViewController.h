@@ -32,6 +32,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onSelectionStarted)(void);
 
 - (void)reloadFromStore;
+/// 一次设置搜索词与匹配的应用，只触发一次表格刷新与计数回调（测试台每次按键调用）。
+- (void)applySearchQuery:(NSString *)searchQuery appSearchHits:(NSArray<NSDictionary *> *)appSearchHits;
 /// 进入 / 退出多选编辑（批量启用 / 停用 / 删除）。进入时无规则返回 NO。
 - (BOOL)enterSelectionMode;
 - (void)exitSelectionMode;

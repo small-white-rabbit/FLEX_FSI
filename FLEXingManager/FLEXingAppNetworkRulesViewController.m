@@ -21,6 +21,8 @@
 @property (nonatomic, copy) NSArray<FLEXingNetworkRule *> *allRules;
 /// 按搜索词过滤后的规则（表格展示 / 多选操作对象）。
 @property (nonatomic, copy) NSArray<FLEXingNetworkRule *> *rules;
+/// 与 allRules 一一对应的预计算小写搜索文本：搜索时不再为每条规则重新拼 haystack。
+@property (nonatomic, copy) NSArray<NSString *> *allRuleSearchTexts;
 @property (nonatomic, assign, readwrite, getter=isSelectionEditing) BOOL selectionEditing;
 @property (nonatomic, strong) UIToolbar *selectionToolbar;
 @property (nonatomic, strong) UIBarButtonItem *enableItem;
@@ -42,9 +44,10 @@
     self.tableView.allowsSelectionDuringEditing = YES;
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
     self.allRules = @[];
+    self.allRuleSearchTexts = @[];
     self.rules = @[];
-    self.appSearchHits = @[];
-    self.searchQuery = @"";
+    _appSearchHits = @[];
+    _searchQuery = @"";
 
     [self setupSelectionToolbar];
 
@@ -131,21 +134,34 @@
 }
 
 - (void)setSearchQuery:(NSString *)searchQuery {
+    [self applySearchQuery:searchQuery appSearchHits:self.appSearchHits];
+}
+
+- (void)setAppSearchHits:(NSArray<NSDictionary *> *)appSearchHits {
+    [self applySearchQuery:self.searchQuery appSearchHits:appSearchHits];
+}
+
+- (void)applySearchQuery:(NSString *)searchQuery appSearchHits:(NSArray<NSDictionary *> *)appSearchHits {
     NSString *next = searchQuery ?: @"";
-    if (_searchQuery == next || [_searchQuery isEqualToString:next]) return;
-    _searchQuery = [next copy];
-    // 只重过滤内存里的规则，不重读磁盘（每次按键都会走到这里）。
-    self.rules = [self filteredRulesFromRules:self.allRules];
+    NSArray<NSDictionary *> *nextHits = appSearchHits ?: @[];
+    BOOL queryChanged = !(_searchQuery == next || [_searchQuery isEqualToString:next]);
+    NSArray<NSDictionary *> *currentHits = _appSearchHits ?: @[];
+    BOOL hitsChanged = !(currentHits == nextHits || [currentHits isEqualToArray:nextHits]);
+    if (!queryChanged && !hitsChanged) return;
+
+    if (queryChanged) {
+        _searchQuery = [next copy];
+        // 只重过滤内存里的规则与预计算文本，不重读磁盘、不重新拼每条规则的搜索文本。
+        self.rules = [self filteredRulesFromRules:self.allRules];
+    }
+    if (hitsChanged) {
+        _appSearchHits = [nextHits copy];
+    }
     if (self.isViewLoaded) {
         [self.tableView reloadData];
         [self updateToolbarButtons];
     }
-    if (self.onCountsChanged) self.onCountsChanged();
-}
-
-- (void)setAppSearchHits:(NSArray<NSDictionary *> *)appSearchHits {
-    _appSearchHits = [(appSearchHits ?: @[]) copy];
-    if (self.isViewLoaded) [self.tableView reloadData];
+    if (queryChanged && self.onCountsChanged) self.onCountsChanged();
 }
 
 #pragma mark - 数据
@@ -157,11 +173,21 @@
     NSArray<FLEXingNetworkRule *> *all = bundle.length > 0
         ? ([store displayRulesForBundle:bundle] ?: @[]) : @[];
     self.allRules = all;
+    self.allRuleSearchTexts = [self searchTextsForRules:all];
     self.rules = [self filteredRulesFromRules:all];
     if (!self.isViewLoaded) return;
     [self.tableView reloadData];
     [self updateToolbarButtons];
     if (self.onCountsChanged) self.onCountsChanged();
+}
+
+- (NSArray<NSString *> *)searchTextsForRules:(NSArray<FLEXingNetworkRule *> *)rules {
+    NSMutableArray<NSString *> *texts = [NSMutableArray arrayWithCapacity:rules.count];
+    for (FLEXingNetworkRule *rule in rules) {
+        NSString *haystack = [self searchHaystackForRule:rule];
+        [texts addObject:haystack.lowercaseString ?: @""];
+    }
+    return [texts copy];
 }
 
 - (NSArray<FLEXingNetworkRule *> *)filteredRulesFromRules:(NSArray<FLEXingNetworkRule *> *)rules {
@@ -170,12 +196,17 @@
     if (trimmed.length == 0) return rules;
     NSMutableArray<NSString *> *tokens = [NSMutableArray array];
     for (NSString *part in [trimmed componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]) {
-        if (part.length > 0) [tokens addObject:part];
+        if (part.length > 0) [tokens addObject:part.lowercaseString];
     }
     if (tokens.count == 0) return rules;
+    BOOL useCache = rules == self.allRules && self.allRuleSearchTexts.count == rules.count;
     NSMutableArray<FLEXingNetworkRule *> *out = [NSMutableArray array];
-    for (FLEXingNetworkRule *rule in rules) {
-        NSString *haystack = [self searchHaystackForRule:rule];
+    for (NSUInteger i = 0; i < rules.count; i++) {
+        FLEXingNetworkRule *rule = rules[i];
+        // 搜索文本已按 allRules 预计算并小写化；只有非 allRules 的临时数组才现拼。
+        NSString *haystack = useCache
+            ? self.allRuleSearchTexts[i]
+            : [self searchHaystackForRule:rule].lowercaseString;
         BOOL matches = YES;
         for (NSString *token in tokens) {
             if ([haystack rangeOfString:token

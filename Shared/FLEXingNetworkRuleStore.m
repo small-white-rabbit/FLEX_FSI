@@ -1218,6 +1218,95 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     return [self effectiveRulesForBundle:bundleID];
 }
 
+- (NSArray<NSString *> *)allScopedBundleIdentifiers {
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    void (^collect)(FLEXingNetworkRule *) = ^(FLEXingNetworkRule *rule) {
+        NSString *scope = FLEXingNetStoreNormalizedScope(rule.appScope);
+        if (scope.length == 0 || [seen containsObject:scope]) return;
+        [seen addObject:scope];
+        [result addObject:scope];
+    };
+    for (FLEXingNetworkRule *rule in self.localStorage) collect(rule);
+    for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
+        for (FLEXingNetworkRule *rule in sub.rules) collect(rule);
+    }
+    [self.lock unlock];
+    return [result copy];
+}
+
+- (NSDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *)effectiveRuleCountsForBundles:(NSArray<NSString *> *)bundleIDs {
+    if (bundleIDs.count == 0) return @{};
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+
+    NSMutableArray<NSString *> *bundles = [NSMutableArray array];
+    NSMutableArray<NSString *> *trimmedBundles = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenBundles = [NSMutableSet set];
+    for (id raw in bundleIDs) {
+        if (![raw isKindOfClass:NSString.class]) continue;
+        NSString *bundle = (NSString *)raw;
+        if ([seenBundles containsObject:bundle]) continue;
+        [seenBundles addObject:bundle];
+        [bundles addObject:bundle];
+        [trimmedBundles addObject:FLEXingNetStoreTrim(bundle)];
+    }
+    NSUInteger count = bundles.count;
+    if (count == 0) {
+        [self.lock unlock];
+        return @{};
+    }
+
+    NSMutableArray<NSNumber *> *totals = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<NSNumber *> *enableds = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<NSMutableSet<NSString *> *> *seenKeys = [NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger i = 0; i < count; i++) {
+        [totals addObject:@0];
+        [enableds addObject:@0];
+        [seenKeys addObject:[NSMutableSet set]];
+    }
+
+    // 与 effectiveRulesForBundle: 同口径：本地规则先入 seen（同键覆盖订阅，即使本地已停用），
+    // 只统计已启用订阅；启用状态按规则自身 / 该 App 的覆盖表解析。
+    void (^accumulate)(FLEXingNetworkRule *) = ^(FLEXingNetworkRule *rule) {
+        NSString *scope = FLEXingNetStoreNormalizedScope(rule.appScope);
+        NSString *key = [rule dedupeKey];
+        BOOL ownEnabled = rule.enabled;
+        for (NSUInteger i = 0; i < count; i++) {
+            NSString *bundle = bundles[i];
+            if (scope.length > 0 && (bundle.length == 0 || ![scope isEqualToString:bundle])) continue;
+            NSMutableSet<NSString *> *keys = seenKeys[i];
+            if ([keys containsObject:key]) continue;
+            [keys addObject:key];
+            totals[i] = @(totals[i].unsignedIntegerValue + 1);
+            BOOL effective = ownEnabled;
+            NSString *trimmed = trimmedBundles[i];
+            if (scope.length > 0 && [scope isEqualToString:trimmed]) {
+                effective = ownEnabled;
+            } else if (trimmed.length > 0) {
+                NSNumber *override = self.appOverrideStorage[trimmed][key];
+                if (override) effective = override.boolValue;
+            }
+            if (effective) enableds[i] = @(enableds[i].unsignedIntegerValue + 1);
+        }
+    };
+    for (FLEXingNetworkRule *rule in self.localStorage) accumulate(rule);
+    for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
+        if (!sub.enabled) continue;
+        for (FLEXingNetworkRule *rule in sub.rules) accumulate(rule);
+    }
+
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *result =
+        [NSMutableDictionary dictionaryWithCapacity:count];
+    for (NSUInteger i = 0; i < count; i++) {
+        result[bundles[i]] = @{ @"total": totals[i], @"enabled": enableds[i] };
+    }
+    [self.lock unlock];
+    return [result copy];
+}
+
 - (NSString *)diagnosticsSummaryForBundle:(NSString *)bundleID ruleKey:(NSString *)ruleKey {
     [self.lock lock];
     [self _ensureLoadedLocked];

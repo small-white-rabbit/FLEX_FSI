@@ -84,6 +84,12 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 - (NSArray<FLEXingNetworkRule *> *)effectiveRulesForBundle:(nullable NSString *)bundleID;
 /// 测试台 / App 详情展示用：与 effectiveRulesForBundle: 同口径（别名，保留调用点语义）。
 - (NSArray<FLEXingNetworkRule *> *)displayRulesForBundle:(nullable NSString *)bundleID;
+/// 所有规则（本地 + 全部订阅）里非空作用域的 App bundleID（去重，不拷贝规则对象）。
+/// 测试台网络规则搜索用它补齐候选 App，避免每次按键都 allDisplayRules 全量拷贝。
+- (NSArray<NSString *> *)allScopedBundleIdentifiers;
+/// 轻量统计多个 App 各自实际生效的网络规则数（不拷贝规则对象，每条规则的 dedupeKey 只算一次）。
+/// 返回 bundleID -> @{ @"total": NSNumber, @"enabled": NSNumber }；口径与 effectiveRulesForBundle: 一致。
+- (NSDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *)effectiveRuleCountsForBundles:(NSArray<NSString *> *)bundleIDs;
 /// 诊断：返回某 App 某去重键规则的存储位置 / enabled / 覆盖 / 快照时间摘要（写入注入诊断日志用）。
 - (NSString *)diagnosticsSummaryForBundle:(nullable NSString *)bundleID ruleKey:(nullable NSString *)ruleKey;
 /// 按 App 启停网络规则：

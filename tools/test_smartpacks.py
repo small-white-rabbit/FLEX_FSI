@@ -1923,6 +1923,42 @@ def main() -> int:
           "if (![path isKindOfClass:NSString.class] || path.length == 0) return @[];" in ps_m and
           "if (![query isKindOfClass:NSString.class] || query.length == 0) return @[];" in ps_m,
           "搜索层级构造未过滤非字符串字段（NSNull.length 搜索闪退回归）")
+    # 网络规则搜索卡死 / 内存超限（EXC_RESOURCE 3072MB + 0x8badf00d）回归：
+    # ① store 提供不拷贝规则对象的作用域列表与批量生效计数；
+    # ② 子页预计算小写搜索文本、一次调用合并 query/hits 只刷一次表格；
+    # ③ 父页每次按键只走网络分支，不再全量拷贝规则；header 高度改为直接测量，
+    #    viewDidLayoutSubviews 不再对 tableHeaderView 调 systemLayoutSizeFittingSize。
+    ns_store_h = (ROOT / "Shared/FLEXingNetworkRuleStore.h").read_text(encoding="utf-8")
+    ns_store_m = (ROOT / "Shared/FLEXingNetworkRuleStore.m").read_text(encoding="utf-8")
+    ns_child_m = (ROOT / "FLEXingManager/FLEXingAppNetworkRulesViewController.m").read_text(encoding="utf-8")
+    ns_child_h = (ROOT / "FLEXingManager/FLEXingAppNetworkRulesViewController.h").read_text(encoding="utf-8")
+    patch_list_m = (ROOT / "FLEXingManager/FLEXingPatchListViewController.m").read_text(encoding="utf-8")
+    check("- (NSArray<NSString *> *)allScopedBundleIdentifiers;" in ns_store_h and
+          "- (NSDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *)effectiveRuleCountsForBundles:" in ns_store_h and
+          "- (NSArray<NSString *> *)allScopedBundleIdentifiers {" in ns_store_m and
+          "- (NSDictionary<NSString *, NSDictionary<NSString *, NSNumber *> *> *)effectiveRuleCountsForBundles:" in ns_store_m and
+          "if (!sub.enabled) continue;" in ns_store_m and
+          "[self _ensureLoadedLocked];" in ns_store_m,
+          "网络规则 store 缺少轻量作用域列表 / 批量生效计数接口（搜索卡死回归）")
+    check("- (void)applySearchQuery:(NSString *)searchQuery appSearchHits:(NSArray<NSDictionary *> *)appSearchHits;" in ns_child_h and
+          "self.allRuleSearchTexts = [self searchTextsForRules:all];" in ns_child_m and
+          "BOOL useCache = rules == self.allRules && self.allRuleSearchTexts.count == rules.count;" in ns_child_m and
+          "if (!queryChanged && !hitsChanged) return;" in ns_child_m and
+          "if (queryChanged && self.onCountsChanged) self.onCountsChanged();" in ns_child_m,
+          "网络规则子页未合并搜索刷新 / 未预计算搜索文本（每次按键重复刷新回归）")
+    check("[header systemLayoutSizeFittingSize:" not in patch_list_m and
+          "- (CGFloat)headerHeightForWidth:(CGFloat)width" in patch_list_m and
+          "- (void)updateHeaderHeightIfNeeded" in patch_list_m and
+          "if (self.headerHeightUpdating) return;" in patch_list_m and
+          "[self updateHeaderHeightIfNeeded];" in patch_list_m and
+          "FLEXingPatchHeaderWheelHeight = 100.0;" in patch_list_m,
+          "测试台 header 布局仍走 systemLayoutSizeFittingSize 全量拟合（网络规则搜索卡死回归）")
+    check("if (self.displayMode == 1) {\n        // 网络规则模式下底层方法列表不渲染" in patch_list_m and
+          "[self networkRuleCountsForBundles:matchedBundles]" in patch_list_m and
+          "[self.networkRulesVC applySearchQuery:query appSearchHits:[hits copy]]" in patch_list_m and
+          "NSArray<FLEXingNetworkRule *> *rules = [store displayRulesForBundle:bundleID] ?: @[];" not in patch_list_m and
+          "self.networkRuleCacheRevision != revision" in patch_list_m,
+          "测试台网络规则搜索仍按按键全量拷贝规则 / 未按 revision 缓存（搜索卡死回归）")
     check("BOOL returnsBlock = rtRaw && rtRaw[0] == '@' && rtRaw[1] == '?';" in ue_m and
           "返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃，已拦截安装）" in ue_m and
           "if (rt != '@' || blockReturn) return nil;" in ue_m and
