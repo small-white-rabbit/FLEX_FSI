@@ -880,6 +880,8 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     // 规则组覆盖 L2/L3 热路径（运行中才生效时由 FLEXingSetPatchRulesActive 兜底补装）。
     FLEXingInstallFLEXUIHooksOnce();
     FLEXingInstallRuleViewHooksOnce();
+    // 真机拿不到系统 .ips 时，用进程内信号/异常处理器把崩溃堆栈写进同一份 trace。
+    FLEXingInstallCrashStackRecorder();
 
 #if TARGET_OS_SIMULATOR
     NSString *standardPath = realPath(@"/Library/MobileSubstrate/DynamicLibraries/libFLEX.dylib");

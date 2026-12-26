@@ -62,6 +62,9 @@ NSRecursiveLock *FLEXingPreferencesTransactionLock(void);
 // 不依赖 FLEX 面板、不读写共享 plist，也不怕多进程并发覆盖。
 NSString *FLEXingLaunchTracePath(void);
 void FLEXingTraceLaunch(NSString *event, NSString *detail);
+/// 注入进程内安装未捕获异常与致命信号处理器，把崩溃原因与调用栈追加到同一份启动 trace。
+/// 真机系统崩溃日志（.ips）无法取出时的诊断兜底；可重复调用。
+void FLEXingInstallCrashStackRecorder(void);
 /// 本次进程启动的唯一标识（`pid-随机串`）。写入 `ctor.reached` 与 `launch.result`，
 /// 读侧用它把同一次冷启动的 trace 行归组：日志被裁剪丢掉 `ctor.reached` 时，
 /// 仍能凭 `launch.result` 里的标识恢复这条启动记录，而不是错挂到上一次启动。

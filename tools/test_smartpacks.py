@@ -184,6 +184,25 @@ def assert_detail_and_icon_safety() -> None:
           "协议属性越界修复不得回退")
     check("FLEX_PROTOCOL_SAFETY_STATUS" in make and "$(error FLEX protocol safety patch failed" in make,
           "协议安全补丁不得静默漏修")
+    trace_patch = (ROOT / "tools/flex-detail-trace.patch").read_text(encoding="utf-8")
+    trace_added = "\n".join(line[1:] for line in trace_patch.splitlines()
+                            if line.startswith("+") and not line.startswith("+++"))
+    for token in ("FLEXPatchDetailTrace", "detail.hierarchy.drill_begin", "detail.factory.enter",
+                  "detail.view.delegate_skipped_host", "FLEXViewShortcutMethodIsSystem",
+                  "class_getSuperclass(cls)", "detail.metadata.class_begin",
+                  "detail.vc.viewDidLoad_begin", "detail.property.getter_begin", "detail.description_begin"):
+        check(token in trace_added, f"类详情诊断面包屑缺失 {token}")
+    check("FLEX_DETAIL_TRACE_STATUS" in make and "$(error FLEX detail trace patch failed" in make,
+          "类详情诊断补丁不得静默漏修")
+    config = (ROOT / "Shared/FLEXingConfig.m").read_text(encoding="utf-8")
+    config_h = (ROOT / "Shared/FLEXingConfig.h").read_text(encoding="utf-8")
+    tweak = (ROOT / "Tweak.xm").read_text(encoding="utf-8")
+    check("void FLEXingInstallCrashStackRecorder(void)" in config_h
+          and "void FLEXingInstallCrashStackRecorder(void)" in config
+          and "FLEXingInstallCrashStackRecorder();" in tweak,
+          "注入进程必须安装崩溃堆栈记录器")
+    for token in ("NSSetUncaughtExceptionHandler", "sigaltstack", "crash.signal", "crash.exception", "backtrace"):
+        check(token in config, f"崩溃堆栈记录器缺少 {token}")
 
     loader = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
     home = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")

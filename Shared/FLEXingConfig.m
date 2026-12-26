@@ -16,6 +16,7 @@
 #import <time.h>
 #import <stdio.h>
 #import <mach/mach_time.h>
+#import <signal.h>
 
 // ─── 进程启动计时（冷启动窗口判定）──────────────────────────────────────────
 // 2026-12-07 血泪：NSProcessInfo.systemUptime 是「设备开机时长」，不是进程启动
@@ -523,6 +524,163 @@ void FLEXingTraceLaunchResult(NSString *status, NSInteger rules, NSInteger l1Ok,
         status.length ? status : @"unknown",
         (long)rules, (long)l1Ok, (long)l1Fail, (long)l2l3, (long)adskip];
     FLEXingTraceLaunch(@"launch.result", detail);
+}
+
+// ─── 注入进程崩溃堆栈记录（拿不到系统 .ips 时的诊断兜底）────────────────────
+// 目标 App 闪退后系统崩溃日志在真机沙盒里很难取出；这里在进程内挂未捕获异常与
+// 致命信号处理器，把异常名/原因/调用栈或信号名 + backtrace 追加到同一份 trace。
+// 信号处理器内只做 write() 与弱链接 backtrace 等最小动作，写完恢复原处理器并重发。
+extern int backtrace(void **buffer, int size) __attribute__((weak_import));
+extern void backtrace_symbols_fd(void *const *buffer, int size, int fd) __attribute__((weak_import));
+
+static volatile int gFLEXingCrashTraceFD = -1;
+static volatile sig_atomic_t gFLEXingCrashHandling = 0;
+static struct sigaction gFLEXingCrashPrevActions[NSIG];
+static NSUncaughtExceptionHandler *gFLEXingCrashPrevExceptionHandler = NULL;
+static BOOL gFLEXingCrashRecorderInstalled = NO;
+static unsigned char gFLEXingCrashAltStack[64 * 1024];
+
+static void FLEXingCrashWriteCString(const char *text) {
+    int fd = gFLEXingCrashTraceFD;
+    if (fd < 0 || !text) return;
+    size_t length = strlen(text);
+    while (length > 0) {
+        ssize_t written = write(fd, text, length);
+        if (written <= 0) break;
+        text += written;
+        length -= (size_t)written;
+    }
+}
+
+static const char *FLEXingCrashSignalName(int sig) {
+    switch (sig) {
+        case SIGSEGV: return "SIGSEGV";
+        case SIGBUS: return "SIGBUS";
+        case SIGABRT: return "SIGABRT";
+        case SIGILL: return "SIGILL";
+        case SIGFPE: return "SIGFPE";
+        case SIGTRAP: return "SIGTRAP";
+        default: return "SIG?";
+    }
+}
+
+// 用与普通 trace 相同的时间戳前缀，保证裁剪时按最近记录保留。
+static void FLEXingCrashWriteTimestampedLine(const char *event, const char *detail) {
+    char header[160];
+    time_t now = time(NULL);
+    struct tm parts;
+    memset(&parts, 0, sizeof(parts));
+    localtime_r(&now, &parts);
+    snprintf(header, sizeof(header),
+        "%02d-%02d %02d:%02d:%02d.000 | pid=%d | %s | ",
+        parts.tm_mon + 1, parts.tm_mday, parts.tm_hour, parts.tm_min, parts.tm_sec,
+        getpid(), event ?: "crash");
+    FLEXingCrashWriteCString(header);
+    FLEXingCrashWriteCString(detail ?: "");
+    FLEXingCrashWriteCString("\n");
+}
+
+static void FLEXingCrashSignalHandler(int sig, siginfo_t *info, void *context) {
+    if (gFLEXingCrashHandling) {
+        // 处理器内部再次崩溃：恢复默认并直接重发，避免死循环。
+        signal(sig, SIG_DFL);
+        raise(sig);
+        return;
+    }
+    gFLEXingCrashHandling = 1;
+
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s | backtrace:", FLEXingCrashSignalName(sig));
+    FLEXingCrashWriteTimestampedLine("crash.signal", detail);
+
+    void *frames[128];
+    int count = 0;
+    if (backtrace) count = backtrace(frames, 128);
+    if (count > 0 && backtrace_symbols_fd && gFLEXingCrashTraceFD >= 0) {
+        backtrace_symbols_fd(frames, count, gFLEXingCrashTraceFD);
+    }
+    FLEXingCrashWriteCString("--- end crash.signal ---\n");
+
+    struct sigaction previous = gFLEXingCrashPrevActions[sig];
+    sigaction(sig, &previous, NULL);
+    if (previous.sa_handler == SIG_IGN) {
+        _exit(128 + sig);
+    }
+    raise(sig);
+}
+
+static void FLEXingCrashExceptionHandler(NSException *exception) {
+    if (!gFLEXingCrashHandling) {
+        gFLEXingCrashHandling = 1;
+        @try {
+            NSArray<NSString *> *symbols = exception.callStackSymbols;
+            if (symbols.count == 0) symbols = NSThread.currentThread.callStackSymbols;
+            NSUInteger limit = MIN(symbols.count, (NSUInteger)24);
+            NSString *stack = [[symbols subarrayWithRange:NSMakeRange(0, limit)] componentsJoinedByString:@" | "];
+            NSString *detail = [NSString stringWithFormat:@"name=%@ reason=%@ stack=%@",
+                exception.name ?: @"", exception.reason ?: @"", stack ?: @""];
+            FLEXingCrashWriteTimestampedLine("crash.exception", detail.UTF8String);
+        } @catch (__unused NSException *e) {}
+    }
+    NSUncaughtExceptionHandler *previous = gFLEXingCrashPrevExceptionHandler;
+    if (previous && previous != FLEXingCrashExceptionHandler) {
+        previous(exception);
+    }
+}
+
+void FLEXingInstallCrashStackRecorder(void) {
+    if (gFLEXingCrashRecorderInstalled) return;
+    gFLEXingCrashRecorderInstalled = YES;
+
+    // 选一条此刻可写的 trace 路径并长期持有 fd，信号处理器里不再做任何文件解析。
+    // 优先复用普通 trace 已探明的工作路径，保证崩溃行和启动行落在同一个文件里。
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    @synchronized (FLEXingLaunchTraceStateLock()) {
+        if (gFLEXingLaunchTraceWorkingPath.length > 0) {
+            [candidates addObject:gFLEXingLaunchTraceWorkingPath];
+        }
+    }
+    [candidates addObjectsFromArray:FLEXingLaunchTraceWritePaths()];
+    for (NSString *path in candidates) {
+        const char *fsPath = path.fileSystemRepresentation;
+        if (!fsPath) continue;
+        int fd = open(fsPath, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd >= 0) {
+            gFLEXingCrashTraceFD = fd;
+            break;
+        }
+    }
+
+    gFLEXingCrashPrevExceptionHandler = NSGetUncaughtExceptionHandler();
+    NSSetUncaughtExceptionHandler(&FLEXingCrashExceptionHandler);
+
+    // 独立备用栈：即使崩溃是栈溢出也能执行信号处理器。
+    stack_t altStack;
+    memset(&altStack, 0, sizeof(altStack));
+    altStack.ss_sp = gFLEXingCrashAltStack;
+    altStack.ss_size = sizeof(gFLEXingCrashAltStack);
+    altStack.ss_flags = 0;
+    sigaltstack(&altStack, NULL);
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_sigaction = FLEXingCrashSignalHandler;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    const int signals[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
+    for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+        int sig = signals[i];
+        struct sigaction previous;
+        memset(&previous, 0, sizeof(previous));
+        previous.sa_handler = SIG_DFL;
+        sigaction(sig, NULL, &previous);
+        gFLEXingCrashPrevActions[sig] = previous;
+        sigaction(sig, &action, NULL);
+    }
+
+    FLEXingTraceLaunch(@"crash.recorder",
+        [NSString stringWithFormat:@"installed trace_fd=%d backtrace=%@",
+            gFLEXingCrashTraceFD, backtrace ? @"YES" : @"NO"]);
 }
 
 static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {

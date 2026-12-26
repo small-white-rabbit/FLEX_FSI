@@ -99,6 +99,15 @@ ifeq ($(strip $(FLEX_PROTOCOL_SAFETY_STATUS)),)
 $(error FLEX protocol safety patch failed; check preceding FLEX patches and submodule checkout)
 endif
 
+# 类详情诊断面包屑 + 宿主同名方法隔离：给 View 层级进入类详情的每一步写 trace，
+# 并禁止通过 KVC 调用宿主分类实现的 viewDelegate/_viewControllerForAncestor，
+# 同时把类层级遍历改为 runtime C API。用于真机无系统崩溃日志时定位原生闪退点。
+FLEX_DETAIL_TRACE_PATCH := $(CURDIR)/tools/flex-detail-trace.patch
+FLEX_DETAIL_TRACE_STATUS := $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_DETAIL_TRACE_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_DETAIL_TRACE_PATCH) >/dev/null 2>&1 && echo applied || (git -C $(CURDIR)/libflex/FLEX apply --reverse --check $(FLEX_DETAIL_TRACE_PATCH) >/dev/null 2>&1 && echo present))
+ifeq ($(strip $(FLEX_DETAIL_TRACE_STATUS)),)
+$(error FLEX detail trace patch failed; check preceding FLEX patches and submodule checkout)
+endif
+
 # 只保留 plist 生成脚本：其余历史兼容脚本的效果已固化进源码，
 # 构建期不再对 Tweak.xm / Shared 做文本注入（1.7.29 清理）。
 ifneq ($(wildcard tools/flex4-autoflex-option-a.py),)

@@ -1,0 +1,484 @@
+diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m b/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m
+--- a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m
+@@ -22,6 +22,21 @@
+ #import "FLEXNSDataShortcuts.h"
+ #import "FLEXBlockShortcuts.h"
+ #import "FLEXUtility.h"
++#import <dlfcn.h>
++#import <objc/runtime.h>
++
++// FlexPatch：类详情诊断面包屑。libFLEX 不直接链接主 tweak 的 FLEXingTraceLaunch，
++// 运行时 dlsym 查找；独立运行 FLEX 时为空操作，不影响行为。
++void FLEXPatchDetailTrace(NSString *event, NSString *detail) {
++    static void (*traceFn)(NSString *, NSString *) = NULL;
++    static dispatch_once_t onceToken;
++    dispatch_once(&onceToken, ^{
++        traceFn = (void (*)(NSString *, NSString *))dlsym(RTLD_DEFAULT, "FLEXingTraceLaunch");
++    });
++    if (traceFn) {
++        traceFn(event, detail);
++    }
++}
+ 
+ @implementation FLEXObjectExplorerFactory
+ static NSMutableDictionary<id<NSCopying>, Class> *classesToRegisteredSections = nil;
+@@ -69,6 +84,10 @@
+     if (!object) {
+         return nil;
+     }
++    FLEXPatchDetailTrace(@"detail.factory.enter",
++        [NSString stringWithFormat:@"object=%@ isClass=%@",
++            object_isClass(object) ? NSStringFromClass((Class)object) : NSStringFromClass(object_getClass(object)),
++            object_isClass(object) ? @"YES" : @"NO"]);
+ 
+     // If we're given an object, this will look up it's class hierarchy
+     // until it finds a registration. This will work for KVC classes,
+@@ -79,16 +98,22 @@
+     //
+     // TODO: rename it to FLEXNSObjectShortcuts or something?
+     FLEXShortcutsSection *shortcutsSection = [FLEXShortcutsSection forObject:object];
++    FLEXPatchDetailTrace(@"detail.factory.shortcuts_done",
++        [NSString stringWithFormat:@"rows=%ld", (long)shortcutsSection.numberOfRows]);
+     NSArray *sections = @[shortcutsSection];
+     
+     Class customSectionClass = nil;
+     Class cls = object_getClass(object);
+     do {
+         customSectionClass = classesToRegisteredSections[(id<NSCopying>)cls];
+-    } while (!customSectionClass && (cls = [cls superclass]));
++    } while (!customSectionClass && (cls = class_getSuperclass(cls)));
++    FLEXPatchDetailTrace(@"detail.factory.custom_lookup",
++        customSectionClass ? NSStringFromClass(customSectionClass) : @"(none)");
+ 
+     if (customSectionClass) {
++        FLEXPatchDetailTrace(@"detail.factory.custom_begin", NSStringFromClass(customSectionClass));
+         id customSection = [customSectionClass forObject:object];
++        FLEXPatchDetailTrace(@"detail.factory.custom_done", NSStringFromClass(customSectionClass));
+         BOOL isFLEXShortcutSection = [customSection respondsToSelector:@selector(isNewSection)];
+         
+         // If the section "replaces" the default shortcuts section,
+@@ -102,6 +127,7 @@
+         }
+     }
+ 
++    FLEXPatchDetailTrace(@"detail.factory.done", @"create explorer view controller");
+     return [FLEXObjectExplorerViewController
+         exploringObject:object
+         customSections:sections
+diff --git a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXViewShortcuts.m b/Classes/ObjectExplorers/Sections/Shortcuts/FLEXViewShortcuts.m
+--- a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXViewShortcuts.m
++++ b/Classes/ObjectExplorers/Sections/Shortcuts/FLEXViewShortcuts.m
+@@ -11,6 +11,25 @@
+ #import "FLEXRuntimeUtility.h"
+ #import "FLEXObjectExplorerFactory.h"
+ #import "FLEXImagePreviewViewController.h"
++#import <dlfcn.h>
++#import <objc/runtime.h>
++
++extern void FLEXPatchDetailTrace(NSString *event, NSString *detail);
++
++// FlexPatch：只允许 KVC 调用系统框架里的私有方法；宿主分类同名方法（例如贴吧给
++// UIView 加的 viewDelegate）语义完全不同，直接 KVC 可能返回无效对象或原生崩溃。
++static BOOL FLEXViewShortcutMethodIsSystem(UIView *view, SEL selector) {
++    Method method = class_getInstanceMethod(object_getClass(view), selector);
++    if (!method) return NO;
++    Dl_info info;
++    if (!dladdr((const void *)method_getImplementation(method), &info) || !info.dli_fname) {
++        return NO;
++    }
++    NSString *path = [NSString stringWithUTF8String:info.dli_fname];
++    return [path hasPrefix:@"/System/"] ||
++           [path hasPrefix:@"/usr/lib/"] ||
++           [path containsString:@"/System/Library/"];
++}
+ 
+ @interface FLEXViewShortcuts ()
+ @property (nonatomic, readonly) UIView *view;
+@@ -26,15 +45,23 @@
+ 
+ + (UIViewController *)viewControllerForView:(UIView *)view {
+     NSString *viewDelegate = @"viewDelegate";
+-    if ([view respondsToSelector:NSSelectorFromString(viewDelegate)]) {
++    SEL selector = NSSelectorFromString(viewDelegate);
++    if ([view respondsToSelector:selector] && FLEXViewShortcutMethodIsSystem(view, selector)) {
+         // FlexPatch：KVO 子类（NSKVONotifying_*）上做 valueForKey: 可能触发
+         // 宿主自定义的 getter / KVO 通知并抛异常，不能让它带崩类详情。
++        FLEXPatchDetailTrace(@"detail.view.delegate_begin", NSStringFromClass(object_getClass(view)));
+         @try {
+             id value = [view valueForKey:viewDelegate];
++            FLEXPatchDetailTrace(@"detail.view.delegate_done",
++                value ? NSStringFromClass(object_getClass(value)) : @"nil");
+             return [value isKindOfClass:[UIViewController class]] ? value : nil;
+         } @catch (NSException *exception) {
++            FLEXPatchDetailTrace(@"detail.view.delegate_exception", exception.name ?: @"?");
+             return nil;
+         }
++    }
++    if ([view respondsToSelector:selector]) {
++        FLEXPatchDetailTrace(@"detail.view.delegate_skipped_host", NSStringFromClass(object_getClass(view)));
+     }
+ 
+     return nil;
+@@ -42,13 +69,21 @@
+ 
+ + (UIViewController *)viewControllerForAncestralView:(UIView *)view {
+     NSString *_viewControllerForAncestor = @"_viewControllerForAncestor";
+-    if ([view respondsToSelector:NSSelectorFromString(_viewControllerForAncestor)]) {
++    SEL selector = NSSelectorFromString(_viewControllerForAncestor);
++    if ([view respondsToSelector:selector] && FLEXViewShortcutMethodIsSystem(view, selector)) {
++        FLEXPatchDetailTrace(@"detail.view.ancestor_begin", NSStringFromClass(object_getClass(view)));
+         @try {
+             id value = [view valueForKey:_viewControllerForAncestor];
++            FLEXPatchDetailTrace(@"detail.view.ancestor_done",
++                value ? NSStringFromClass(object_getClass(value)) : @"nil");
+             return [value isKindOfClass:[UIViewController class]] ? value : nil;
+         } @catch (NSException *exception) {
++            FLEXPatchDetailTrace(@"detail.view.ancestor_exception", exception.name ?: @"?");
+             return nil;
+         }
++    }
++    if ([view respondsToSelector:selector]) {
++        FLEXPatchDetailTrace(@"detail.view.ancestor_skipped_host", NSStringFromClass(object_getClass(view)));
+     }
+ 
+     return nil;
+@@ -62,6 +97,7 @@
+ #pragma mark - Overrides
+ 
+ + (instancetype)forObject:(UIView *)view {
++    FLEXPatchDetailTrace(@"detail.view.forObject_begin", NSStringFromClass(object_getClass(view)));
+     // In the past, FLEX would not hold a strong reference to something like this.
+     // After using FLEX for so long, I am certain it is more useful to eagerly
+     // reference something as useful as a view controller so that the reference
+@@ -72,6 +108,8 @@
+     // it is not all that useful. If you need it to refresh, you can simply go back
+     // and go forward again and it will show if the view controller is nil or changed.
+     UIViewController *controller = [FLEXViewShortcuts nearestViewControllerForView:view];
++    FLEXPatchDetailTrace(@"detail.view.forObject_controller",
++        controller ? NSStringFromClass(object_getClass(controller)) : @"nil");
+ 
+     return [self forObject:view additionalRows:@[
+         [FLEXActionShortcut title:@"Nearest View Controller"
+@@ -86,6 +124,7 @@
+             }
+         ],
+         [FLEXActionShortcut title:@"Preview Image" subtitle:^NSString *(UIView *view) {
++                FLEXPatchDetailTrace(@"detail.view.bounds_begin", NSStringFromClass(object_getClass(view)));
+                 return !CGRectIsEmpty(view.bounds) ? @"" : @"Unavailable with empty bounds";
+             }
+             viewer:^UIViewController *(UIView *view) {
+@@ -93,6 +132,7 @@
+             }
+             accessoryType:^UITableViewCellAccessoryType(UIView *view) {
+                 // Disable preview if bounds are CGRectZero
++                FLEXPatchDetailTrace(@"detail.view.bounds_begin", NSStringFromClass(object_getClass(view)));
+                 return !CGRectIsEmpty(view.bounds) ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+             }
+         ]
+diff --git a/Classes/ObjectExplorers/FLEXObjectExplorer.m b/Classes/ObjectExplorers/FLEXObjectExplorer.m
+--- a/Classes/ObjectExplorers/FLEXObjectExplorer.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorer.m
+@@ -17,6 +17,8 @@
+ #import "NSUserDefaults+FLEX.h"
+ #import "FLEXMirror.h"
+ #import "FLEXSwiftInternal.h"
++
++extern void FLEXPatchDetailTrace(NSString *event, NSString *detail);
+ 
+ @implementation FLEXObjectExplorerDefaults
+ 
+@@ -183,6 +185,10 @@
+     _objectDescription = nil;
+ 
+     [self reloadClassHierarchy];
++    FLEXPatchDetailTrace(@"detail.metadata.hierarchy",
++        [NSString stringWithFormat:@"count=%ld first=%@",
++            (long)self.classHierarchyClasses.count,
++            self.classHierarchyClasses.firstObject ? NSStringFromClass(self.classHierarchyClasses.firstObject) : @"nil"]);
+     
+     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+     BOOL hideBackingIvars = defaults.flex_explorerHidesPropertyIvars;
+@@ -202,7 +208,9 @@
+     NSInteger rootIdx = count - 1;
+     for (NSInteger i = 0; i < count; i++) {
+         Class cls = self.classHierarchyClasses[i];
++        FLEXPatchDetailTrace(@"detail.metadata.class_begin", NSStringFromClass(cls));
+         id<FLEXMirror> mirror = [self mirrorForClass:cls];
++        FLEXPatchDetailTrace(@"detail.metadata.class_mirrored", NSStringFromClass(cls));
+         superclass = (i < rootIdx) ? self.classHierarchyClasses[i+1] : nil;
+ 
+         [allProperties addObject:[self
+@@ -343,6 +351,7 @@
+     }
+     
+     [self reloadScopedMetadata];
++    FLEXPatchDetailTrace(@"detail.metadata.done", @"reloadMetadata complete");
+ }
+ 
+ 
+diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m b/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m
+--- a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m
+@@ -31,6 +31,8 @@
+ #import "FLEXingUIStyle.h"
+ #import "FLEXShortcutsSection.h"
+ 
++extern void FLEXPatchDetailTrace(NSString *event, NSString *detail);
++
+ #pragma mark - Private properties
+ @interface FLEXObjectExplorerViewController () <UIGestureRecognizerDelegate>
+ @property (nonatomic, readonly) FLEXSingleRowSection *descriptionSection;
+@@ -67,6 +69,10 @@
+ }
+ 
+ + (instancetype)exploringObject:(id)target customSections:(NSArray *)customSections {
++    FLEXPatchDetailTrace(@"detail.explorer.create_begin",
++        object_isClass(target)
++            ? NSStringFromClass((Class)target)
++            : NSStringFromClass(object_getClass(target)));
+     return [[self alloc]
+         initWithObject:target
+         explorer:[FLEXObjectExplorer forObject:target]
+@@ -84,6 +90,10 @@
+         _object = target;
+         _explorer = explorer;
+         _customSections = customSections;
++        FLEXPatchDetailTrace(@"detail.explorer.init_done",
++            object_isClass(target)
++                ? NSStringFromClass((Class)target)
++                : NSStringFromClass(object_getClass(target)));
+     }
+ 
+     return self;
+@@ -102,7 +112,9 @@
+ #pragma mark - View controller lifecycle
+ 
+ - (void)viewDidLoad {
++    FLEXPatchDetailTrace(@"detail.vc.viewDidLoad_begin", NSStringFromClass(object_getClass(self.object)));
+     [super viewDidLoad];
++    FLEXPatchDetailTrace(@"detail.vc.super_viewDidLoad_done", NSStringFromClass(object_getClass(self.object)));
+ 
+     self.showsShareToolbarItem = YES;
+     self.wantsSectionIndexTitles = YES;
+@@ -121,6 +133,7 @@
+     self.carousel.items = [self.explorer.classHierarchyClasses flex_mapped:^id(Class cls, NSUInteger idx) {
+         return NSStringFromClass(cls);
+     }];
++    FLEXPatchDetailTrace(@"detail.vc.carousel_done", NSStringFromClass(object_getClass(self.object)));
+     
+     // ... button for extra options
+     [self addToolbarItems:@[[UIBarButtonItem
+@@ -129,6 +142,7 @@
+ 
+     // FlexPatch：批量添加到规则按钮（仅注入侧有效；manager 侧 FLEXingRuleBridge 未初始化，按钮隐藏）
+     [self flexpatchSetupBatchAdd];
++    FLEXPatchDetailTrace(@"detail.vc.batch_toolbar_done", NSStringFromClass(object_getClass(self.object)));
+ 
+     // Swipe gestures to swipe between classes in the hierarchy
+     UISwipeGestureRecognizer *leftSwipe = [[UISwipeGestureRecognizer alloc]
+@@ -156,6 +170,7 @@
+             object:nil
+         ];
+     }
++    FLEXPatchDetailTrace(@"detail.vc.viewDidLoad_done", NSStringFromClass(object_getClass(self.object)));
+ }
+ 
+ - (void)dealloc {
+@@ -182,6 +197,7 @@
+ }
+ 
+ - (NSArray<FLEXTableViewSection *> *)makeSections {
++    FLEXPatchDetailTrace(@"detail.vc.makeSections_begin", NSStringFromClass(object_getClass(self.object)));
+     FLEXObjectExplorer *explorer = self.explorer;
+     
+     // Description section is only for instances
+@@ -233,6 +249,8 @@
+         [sections insertObject:self.descriptionSection atIndex:0];
+     }
+ 
++    FLEXPatchDetailTrace(@"detail.vc.makeSections_done",
++        [NSString stringWithFormat:@"sections=%ld", (long)sections.count]);
+     return sections.copy;
+ }
+ 
+diff --git a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m b/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m
+--- a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m
++++ b/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m
+@@ -18,6 +18,8 @@
+ #import "FLEXRuntime+UIKitHelpers.h"
+ #import "FLEXObjectExplorer.h"
+ 
++extern void FLEXPatchDetailTrace(NSString *event, NSString *detail);
++
+ #pragma mark Private
+ 
+ @interface FLEXShortcutsSection ()
+@@ -121,6 +123,10 @@
+ 
+ - (UITableViewCellAccessoryType)accessoryTypeForRow:(NSInteger)row {
+     if (_allShortcuts) {
++        if (row >= 0 && (NSUInteger)row < self.titles.count) {
++            FLEXPatchDetailTrace(@"detail.shortcuts.accessory_begin",
++                [NSString stringWithFormat:@"row=%ld title=%@", (long)row, self.titles[row]]);
++        }
+         return [self.shortcuts[row] accessoryTypeWith:self.object];
+     }
+     
+@@ -164,6 +170,10 @@
+ }
+ 
+ - (void)reloadData {
++    FLEXPatchDetailTrace(@"detail.shortcuts.reload_begin",
++        [NSString stringWithFormat:@"%@ count=%ld",
++            object_isClass(self.object) ? NSStringFromClass((Class)self.object) : NSStringFromClass(object_getClass(self.object)),
++            (long)self.allShortcuts.count]);
+     [FLEXObjectExplorer configureDefaultsForItems:self.allShortcuts];
+     
+     // Generate all (sub)titles from shortcuts
+@@ -178,6 +188,7 @@
+ 
+     // Re-generate filtered (sub)titles and shortcuts
+     self.filterText = self.filterText;
++    FLEXPatchDetailTrace(@"detail.shortcuts.reload_done", @"shortcuts titles ready");
+ }
+ 
+ - (NSString *)title {
+diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m b/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
+@@ -13,6 +13,8 @@
+ #import "FLEXIvar.h"
+ #import "FLEXProtocol.h"
+ #import "FLEXUtility.h"
++
++extern void FLEXPatchDetailTrace(NSString *event, NSString *detail);
+ 
+ 
+ // 单个坏条目不能使整条继承链初始化失败；nil 会被 flex_forEachUpTo:map: 丢弃。
+@@ -80,10 +82,14 @@
+     objc_property_t *objcProperties       = class_copyPropertyList(cls, &pcount);
+     objc_property_t *objcClsProperties    = class_copyPropertyList(meta, &cpcount);
+     Protocol *__unsafe_unretained *protos = class_copyProtocolList(cls, &pccount);
++    FLEXPatchDetailTrace(@"detail.mirror.begin",
++        [NSString stringWithFormat:@"%@ iv=%u m=%u cm=%u p=%u cp=%u proto=%u",
++            _className, ivcount, mcount, cmcount, pcount, cpcount, pccount]);
+     
+     _ivars = [NSArray flex_forEachUpTo:ivcount map:^id(NSUInteger i) {
+         return FLEXPatchReadMetadata(^id { return [FLEXIvar ivar:objcIvars[i]]; });
+     }];
++    FLEXPatchDetailTrace(@"detail.mirror.ivars_done", _className);
+     
+     _methods = [NSArray flex_forEachUpTo:mcount map:^id(NSUInteger i) {
+         return FLEXPatchReadMetadata(^id { return [FLEXMethod method:objcMethods[i] isInstanceMethod:YES]; });
+@@ -91,6 +97,7 @@
+     _classMethods = [NSArray flex_forEachUpTo:cmcount map:^id(NSUInteger i) {
+         return FLEXPatchReadMetadata(^id { return [FLEXMethod method:objcClsMethods[i] isInstanceMethod:NO]; });
+     }];
++    FLEXPatchDetailTrace(@"detail.mirror.methods_done", _className);
+     
+     _properties = [NSArray flex_forEachUpTo:pcount map:^id(NSUInteger i) {
+         return FLEXPatchReadMetadata(^id { return [FLEXProperty property:objcProperties[i] onClass:cls]; });
+@@ -98,10 +105,12 @@
+     _classProperties = [NSArray flex_forEachUpTo:cpcount map:^id(NSUInteger i) {
+         return FLEXPatchReadMetadata(^id { return [FLEXProperty property:objcClsProperties[i] onClass:meta]; });
+     }];
++    FLEXPatchDetailTrace(@"detail.mirror.properties_done", _className);
+     
+     _protocols = [NSArray flex_forEachUpTo:pccount map:^id(NSUInteger i) {
+         return FLEXPatchReadMetadata(^id { return [FLEXProtocol protocol:protos[i]]; });
+     }];
++    FLEXPatchDetailTrace(@"detail.mirror.done", _className);
+     
+     // Cleanup
+     free(objcClsProperties);
+diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m b/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m
+@@ -12,6 +12,8 @@
+ #import "FLEXMethodBase.h"
+ #import "FLEXRuntimeUtility.h"
+ #include <dlfcn.h>
++
++extern void FLEXPatchDetailTrace(NSString *event, NSString *detail);
+ 
+ 
+ @interface FLEXProperty () {
+@@ -292,9 +294,16 @@
+         BOOL classAndClassProperty = objectIsClass && self.isClassProperty;
+ 
+         if (instanceAndInstanceProperty || classAndClassProperty) {
++            NSString *targetClass = objectIsClass
++                ? NSStringFromClass((Class)target)
++                : NSStringFromClass(object_getClass(target));
+             if (FLEXPatchShouldBlockHostGetter(target, self.likelyGetter)) {
++                FLEXPatchDetailTrace(@"detail.property.getter_blocked",
++                    [NSString stringWithFormat:@"%@ -%@", targetClass, self.likelyGetterString]);
+                 return nil;
+             }
++            FLEXPatchDetailTrace(@"detail.property.getter_begin",
++                [NSString stringWithFormat:@"%@ -%@", targetClass, self.likelyGetterString]);
+             return [FLEXRuntimeUtility performSelector:self.likelyGetter onObject:target];
+         }
+     }
+diff --git a/Classes/Utility/Runtime/FLEXRuntimeUtility.m b/Classes/Utility/Runtime/FLEXRuntimeUtility.m
+--- a/Classes/Utility/Runtime/FLEXRuntimeUtility.m
++++ b/Classes/Utility/Runtime/FLEXRuntimeUtility.m
+@@ -13,6 +13,8 @@
+ #import "NSObject+FLEX_Reflection.h"
+ #import "FLEXTypeEncodingParser.h"
+ #import "FLEXMethod.h"
++
++extern void FLEXPatchDetailTrace(NSString *event, NSString *detail);
+ 
+ NSString * const FLEXRuntimeUtilityErrorDomain = @"FLEXRuntimeUtilityErrorDomain";
+ 
+@@ -113,6 +115,10 @@
+ + (NSString *)safeDescriptionForObject:(id)object {
+     // Don't assume that we have an NSObject subclass; not all objects respond to -description
+     if ([self safeObject:object respondsToSelector:@selector(description)]) {
++        FLEXPatchDetailTrace(@"detail.description_begin",
++            object_isClass(object)
++                ? NSStringFromClass((Class)object)
++                : NSStringFromClass(object_getClass(object)));
+         @try {
+             return [object description];
+         } @catch (NSException *exception) {
+diff --git a/Classes/ViewHierarchy/TreeExplorer/FLEXHierarchyTableViewController.m b/Classes/ViewHierarchy/TreeExplorer/FLEXHierarchyTableViewController.m
+--- a/Classes/ViewHierarchy/TreeExplorer/FLEXHierarchyTableViewController.m
++++ b/Classes/ViewHierarchy/TreeExplorer/FLEXHierarchyTableViewController.m
+@@ -16,6 +16,8 @@
+ #import "FLEXObjectExplorerFactory.h"
+ #import "FLEXResources.h"
+ #import "FLEXWindow.h"
++
++extern void FLEXPatchDetailTrace(NSString *event, NSString *detail);
+ 
+ typedef NS_ENUM(NSUInteger, FLEXHierarchyScope) {
+     FLEXHierarchyScopeFullHierarchy,
+@@ -290,8 +292,12 @@
+ 
+ - (void)tableView:(UITableView *)tableView accessoryButtonTappedForRowWithIndexPath:(NSIndexPath *)indexPath {
+     UIView *drillInView = self.displayedViews[indexPath.row];
++    FLEXPatchDetailTrace(@"detail.hierarchy.drill_begin", NSStringFromClass(object_getClass(drillInView)));
+     FLEXObjectExplorerViewController *viewExplorer = [FLEXObjectExplorerFactory explorerViewControllerForObject:drillInView];
++    FLEXPatchDetailTrace(@"detail.hierarchy.drill_factory_done",
++        viewExplorer ? NSStringFromClass(object_getClass(viewExplorer)) : @"nil");
+     [self.navigationController pushViewController:viewExplorer animated:YES];
++    FLEXPatchDetailTrace(@"detail.hierarchy.drill_pushed", @"pushViewController called");
+ }
+ 
+ @end
+diff --git a/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m b/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
+--- a/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
++++ b/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
+@@ -36,7 +36,8 @@
+ - (id)appropriateTargetForPropertyType:(id)potentialTarget {
+     if (!object_isClass(potentialTarget)) {
+         if (self.isClassProperty) {
+-            return [potentialTarget class];
++            // 不向宿主对象发 -class，避免宿主重写或 KVO 影响。
++            return object_getClass(potentialTarget);
+         } else {
+             return potentialTarget;
+         }
