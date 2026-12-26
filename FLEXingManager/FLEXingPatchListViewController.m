@@ -277,7 +277,6 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 /// bundleID → 已安装应用信息（图标路径、真实名称）。
 @property (nonatomic, copy) NSDictionary<NSString *, FLEXingAppInfo *> *appInfoByBundle;
 /// 图标缓存，避免每次重建滚轮都重新读取。
-@property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *iconCache;
 /// 占位图缓存，避免每次刷新都在主线程重绘首字图标。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *placeholderIconCache;
 /// 正在后台加载的 bundleID，防止重复发起图标 IO。
@@ -442,7 +441,6 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
 
     self.title = @"测试台";
     self.view.backgroundColor = FLEXingDSColorBackground();
-    self.iconCache = [NSMutableDictionary dictionary];
     self.placeholderIconCache = [NSMutableDictionary dictionary];
     self.loadingIconBundleIDs = [NSMutableSet set];
     self.sessionRetainedBundleIDs = [NSMutableSet set];
@@ -1460,7 +1458,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 /// 滚轮用的圆角图标：先立即返回占位图，真实图标后台加载，完成后只刷新可见 cell。
 /// 避免首屏 / Tab 切换时同步读 .app 图标卡主线程。
 - (UIImage *)wheelIconForBundle:(NSString *)bundleID displayName:(NSString *)name {
-    UIImage *cached = self.iconCache[bundleID];
+    UIImage *cached = [FLEXingAppIconLoader cachedIconForBundleIdentifier:bundleID side:54.0];
     if (cached) return cached;
 
     UIImage *placeholder = self.placeholderIconCache[bundleID];
@@ -1475,23 +1473,18 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [self.loadingIconBundleIDs addObject:bundleID];
     NSString *bundlePath = self.appInfoByBundle[bundleID].bundlePath;
     __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        UIImage *icon = [FLEXingAppIconLoader iconForBundleIdentifier:bundleID
-                                                        bundlePath:bundlePath
-                                                              side:54.0];
-        dispatch_async(dispatch_get_main_queue(), ^{
+    [FLEXingAppIconLoader requestIconForBundleIdentifier:bundleID bundlePath:bundlePath
+                                                  side:54.0 completion:^(UIImage *icon) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
             [strongSelf.loadingIconBundleIDs removeObject:bundleID];
             if (!icon) return;
-            strongSelf.iconCache[bundleID] = icon;
             for (FLEXingAppWheelItem *item in strongSelf.wheelItems) {
                 if ([item.bundleIdentifier isEqualToString:bundleID]) item.icon = icon;
             }
             // 局部刷新可见 cell，不 reloadData、不重置 offset。
             [strongSelf.appWheel refreshVisibleCells];
-        });
-    });
+    }];
     return placeholder;
 }
 

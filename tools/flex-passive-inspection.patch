@@ -1,0 +1,443 @@
+--- a/Classes/ObjectExplorers/FLEXObjectExplorer.h
++++ b/Classes/ObjectExplorers/FLEXObjectExplorer.h
+@@ -7,6 +7,17 @@
+ //
+ 
+ #import "FLEXRuntime+UIKitHelpers.h"
++
++/// 贴吧的详情页兼容模式：只读取元数据，不自动执行宿主代码或解引用 ivar。
++/// 限定宿主，其他 App 保持现有探索能力；不用用户偏好覆盖这一安全边界。
++static inline BOOL FLEXPatchPassiveInspection(void) {
++    static BOOL passive;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        passive = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.baidu.tieba"];
++    });
++    return passive;
++}
+ 
+ /// Carries state about the current user defaults settings
+ @interface FLEXObjectExplorerDefaults : NSObject
+--- a/Classes/ObjectExplorers/FLEXObjectExplorer.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorer.m
+@@ -73,6 +73,8 @@
+ }
+ 
+ - (id<FLEXMirror>)mirrorForClass:(Class)cls {
++    // @catch 无法接住 Reflex 的原生内存错误 / abort，兼容模式必须在 Swift 检测前退出。
++    if (FLEXPatchPassiveInspection()) return [FLEXMirror reflect:cls];
+     static Class FLEXSwiftMirror = nil;
+     
+     // Should we use Reflex?
+@@ -124,11 +126,22 @@
+     // it is cached every time shortcuts are requeted and not
+     // just once at as shortcuts are initially registered
+     for (id<FLEXObjectExplorerItem> metadata in items) {
+-        metadata.defaults = metadata.isEditable ? mutable : immutable;
++        if (FLEXPatchPassiveInspection()) {
++            // 不调用 isEditable：它还会进入类型解析 / 属性 setter 检测。
++            metadata.defaults = [FLEXObjectExplorerDefaults canEdit:NO wantsPreviews:NO];
++        } else {
++            metadata.defaults = metadata.isEditable ? mutable : immutable;
++        }
+     }
+ }
+ 
+ - (NSString *)objectDescription {
++    if (FLEXPatchPassiveInspection()) {
++        // 不给被探索对象发 description/debugDescription/class 消息。
++        Class cls = self.objectIsInstance ? object_getClass(self.object) : (Class)self.object;
++        return [NSString stringWithFormat:@"<%s: %p>\n兼容模式：仅展示元数据，不自动读取属性或变量值。",
++                class_getName(cls) ?: "Unknown", (__bridge void *)self.object];
++    }
+     if (!_objectDescription) {
+         // Hard-code UIColor description
+         if ([FLEXRuntimeUtility safeObject:self.object isKindOfClass:[UIColor class]]) {
+@@ -387,22 +400,22 @@
+             // potentially skip ivars and methods associated with properties
+             switch (kind) {
+                 case FLEXMetadataKindProperties:
+-                    if ([superclass instancesRespondToSelector:[obj likelyGetter]]) {
++                    if ((superclass && class_getInstanceMethod(superclass, [obj likelyGetter]) != NULL)) {
+                         return NO;
+                     }
+                     break;
+                 case FLEXMetadataKindClassProperties:
+-                    if ([superclass respondsToSelector:[obj likelyGetter]]) {
++                    if ((superclass && class_getClassMethod(superclass, [obj likelyGetter]) != NULL)) {
+                         return NO;
+                     }
+                     break;
+                 case FLEXMetadataKindMethods:
+-                    if ([superclass instancesRespondToSelector:NSSelectorFromString(name)]) {
++                    if ((superclass && class_getInstanceMethod(superclass, NSSelectorFromString(name)) != NULL)) {
+                         return NO;
+                     }
+                     break;
+                 case FLEXMetadataKindClassMethods:
+-                    if ([superclass respondsToSelector:NSSelectorFromString(name)]) {
++                    if ((superclass && class_getClassMethod(superclass, NSSelectorFromString(name)) != NULL)) {
+                         return NO;
+                     }
+                     break;
+@@ -426,9 +439,18 @@
+ #pragma mark - Superclasses
+ 
+ - (void)reloadClassHierarchy {
+-    // The class hierarchy will never contain metaclass objects by this logic;
+-    // it is always the same for a given class and instances of it
+-    _classHierarchyClasses = [[self.object class] flex_classHierarchy];
++    // 只用 runtime C API，避免宿主重写 -class、KVO 隐藏真实类或动态类 +initialize。
++    Class cls = self.objectIsInstance ? object_getClass(self.object) : (Class)self.object;
++    NSMutableArray<Class> *hierarchy = [NSMutableArray array];
++    while (cls && hierarchy.count < 128) {
++        BOOL repeated = NO;
++        for (Class seen in hierarchy) if (seen == cls) { repeated = YES; break; }
++        if (repeated) break;
++        [hierarchy addObject:cls];
++        cls = class_getSuperclass(cls);
++    }
++    _classHierarchyClasses = hierarchy.copy;
++    if (_classScope < 0 || (NSUInteger)_classScope >= hierarchy.count) _classScope = 0;
+ }
+ 
+ @end
+--- a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m
+@@ -59,11 +59,14 @@
+ #pragma mark - Initialization
+ 
+ + (instancetype)exploringObject:(id)target {
++    // Shortcuts 在 initWithObject 之前就执行；viewDidLoad 的 @catch 覆盖不到这里。
++    // 贴吧只展示静态元数据，跳过可能主动调用 KVC/getter 的全部快捷项构造。
++    if (FLEXPatchPassiveInspection()) return [self exploringObject:target customSections:@[]];
+     return [self exploringObject:target customSection:[FLEXShortcutsSection forObject:target]];
+ }
+ 
+ + (instancetype)exploringObject:(id)target customSection:(FLEXTableViewSection *)section {
+-    return [self exploringObject:target customSections:@[section]];
++    return [self exploringObject:target customSections:section ? @[section] : @[]];
+ }
+ 
+ + (instancetype)exploringObject:(id)target customSections:(NSArray *)customSections {
+@@ -109,7 +112,9 @@
+ 
+     // Use [object class] here rather than object_getClass
+     // to avoid the KVO prefix for observed objects
+-    self.title = [FLEXRuntimeUtility safeClassNameForObject:self.object];
++    Class inspectedClass = self.explorer.objectIsInstance ? object_getClass(self.object) : (Class)self.object;
++    self.title = [NSString stringWithUTF8String:class_getName(inspectedClass) ?: "Unknown"];
++    if (FLEXPatchPassiveInspection()) self.navigationItem.prompt = @"兼容模式：元数据只读";
+ 
+     // Search
+     self.showsSearchBar = YES;
+--- a/Classes/ObjectExplorers/Sections/FLEXMetadataSection.m
++++ b/Classes/ObjectExplorers/Sections/FLEXMetadataSection.m
+@@ -188,9 +188,18 @@
+ }
+ 
+ - (void)configureCell:(__kindof FLEXTableViewCell *)cell forRow:(NSInteger)row {
+-    cell.titleLabel.text = [self titleForRow:row];
+-    cell.subtitleLabel.text = [self subtitleForRow:row];
+-    cell.accessoryType = [self accessoryTypeForRow:row];
++    if (row < 0 || (NSUInteger)row >= self.metadata.count) return;
++    @try {
++        cell.titleLabel.text = [self titleForRow:row];
++        cell.subtitleLabel.text = [self subtitleForRow:row];
++        cell.accessoryType = [self accessoryTypeForRow:row];
++    } @catch (NSException *exception) {
++        // 单行展示失败只降级这一行，不要吞掉整个 viewDidLoad 留下半初始化页面。
++        cell.titleLabel.text = self.metadata[row].name ?: @"Unavailable metadata";
++        cell.subtitleLabel.text = @"该条目无法安全展示";
++        cell.accessoryType = UITableViewCellAccessoryNone;
++        NSLog(@"[FlexPatch] 元数据行展示异常 %@: %@", exception.name, exception.reason);
++    }
+ }
+ 
+ - (NSString *)menuSubtitleForRow:(NSInteger)row {
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXMirror.m
+@@ -14,6 +14,19 @@
+ #import "FLEXProtocol.h"
+ #import "FLEXUtility.h"
+ 
++
++// 单个坏条目不能使整条继承链初始化失败；nil 会被 flex_forEachUpTo:map: 丢弃。
++static id FLEXPatchReadMetadata(id (^read)(void)) {
++    @try {
++        return read();
++    } @catch (NSException *exception) {
++        static volatile int reported = 0;
++        if (__sync_fetch_and_add(&reported, 1) < 16) {
++            NSLog(@"[FlexPatch] 跳过异常元数据 %@: %@", exception.name, exception.reason);
++        }
++        return nil;
++    }
++}
+ 
+ #pragma mark FLEXMirror
+ 
+@@ -68,25 +81,25 @@
+     Protocol *__unsafe_unretained *protos = class_copyProtocolList(cls, &pccount);
+     
+     _ivars = [NSArray flex_forEachUpTo:ivcount map:^id(NSUInteger i) {
+-        return [FLEXIvar ivar:objcIvars[i]];
++        return FLEXPatchReadMetadata(^id { return [FLEXIvar ivar:objcIvars[i]]; });
+     }];
+     
+     _methods = [NSArray flex_forEachUpTo:mcount map:^id(NSUInteger i) {
+-        return [FLEXMethod method:objcMethods[i] isInstanceMethod:YES];
++        return FLEXPatchReadMetadata(^id { return [FLEXMethod method:objcMethods[i] isInstanceMethod:YES]; });
+     }];
+     _classMethods = [NSArray flex_forEachUpTo:cmcount map:^id(NSUInteger i) {
+-        return [FLEXMethod method:objcClsMethods[i] isInstanceMethod:NO];
++        return FLEXPatchReadMetadata(^id { return [FLEXMethod method:objcClsMethods[i] isInstanceMethod:NO]; });
+     }];
+     
+     _properties = [NSArray flex_forEachUpTo:pcount map:^id(NSUInteger i) {
+-        return [FLEXProperty property:objcProperties[i] onClass:cls];
++        return FLEXPatchReadMetadata(^id { return [FLEXProperty property:objcProperties[i] onClass:cls]; });
+     }];
+     _classProperties = [NSArray flex_forEachUpTo:cpcount map:^id(NSUInteger i) {
+-        return [FLEXProperty property:objcClsProperties[i] onClass:meta];
++        return FLEXPatchReadMetadata(^id { return [FLEXProperty property:objcClsProperties[i] onClass:meta]; });
+     }];
+     
+     _protocols = [NSArray flex_forEachUpTo:pccount map:^id(NSUInteger i) {
+-        return [FLEXProtocol protocol:protos[i]];
++        return FLEXPatchReadMetadata(^id { return [FLEXProtocol protocol:protos[i]]; });
+     }];
+     
+     // Cleanup
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXMethod.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXMethod.m
+@@ -12,6 +12,7 @@
+ #import "FLEXTypeEncodingParser.h"
+ #import "FLEXRuntimeUtility.h"
+ #include <dlfcn.h>
++#import "FLEXObjectExplorer.h"
+ 
+ @implementation FLEXMethod
+ @synthesize imagePath = _imagePath;
+@@ -72,7 +73,8 @@
+         _signatureString = @(method_getTypeEncoding(method) ?: "?@:");
+         
+         NSString *cleanSig = nil;
+-        if ([FLEXTypeEncodingParser methodTypeEncodingSupported:_signatureString cleaned:&cleanSig]) {
++        if (!FLEXPatchPassiveInspection() &&
++            [FLEXTypeEncodingParser methodTypeEncodingSupported:_signatureString cleaned:&cleanSig]) {
+             // FlexPatch：即便 FLEX 的解析器认为编码可清理，NSMethodSignature 仍可能对
+             // 宿主里的 C++ / 联合体 / oneway 编码抛 NSInvalidArgumentException。
+             // 类详情页会一次构造整个继承链的 FLEXMethod，任何一条抛异常都会闪退。
+@@ -110,6 +112,9 @@
+ }
+ 
+ - (NSString *)prettyName {
++    if (FLEXPatchPassiveInspection()) {
++        return [NSString stringWithFormat:@"%@ %@", self.isInstanceMethod ? @"-" : @"+", self.selectorString ?: @""];
++    }
+     NSString *methodTypeString = self.isInstanceMethod ? @"-" : @"+";
+     NSString *readableReturnType = [FLEXRuntimeUtility readableTypeForEncoding:@(self.signature.methodReturnType ?: "")];
+     
+@@ -138,7 +143,7 @@
+     for (NSUInteger argIndex = 2; argIndex < numberOfArguments; argIndex++) {
+         // FlexPatch：Release 下 assert 是空操作，若签名参数个数小于方法参数个数，
+         // getArgumentTypeAtIndex: 会越界抛异常；直接放弃美化，退回 selectorString。
+-        if (argIndex >= self.signature.numberOfArguments) return nil;
++        if (argIndex >= self.signature.numberOfArguments || argIndex - 2 >= selectorComponents.count) return nil;
+         
+         const char *argType = [self.signature getArgumentTypeAtIndex:argIndex] ?: "?";
+         NSString *readableArgType = [FLEXRuntimeUtility readableTypeForEncoding:@(argType)];
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXIvar.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXIvar.m
+@@ -14,6 +14,7 @@
+ #import "NSString+FLEX.h"
+ #include "FLEXObjcInternal.h"
+ #include <dlfcn.h>
++#import "FLEXObjectExplorer.h"
+ 
+ @interface FLEXIvar () {
+     NSString *_flex_description;
+@@ -49,6 +50,9 @@
+ #pragma mark Other
+ 
+ - (NSString *)description {
++    if (FLEXPatchPassiveInspection()) {
++        return [NSString stringWithFormat:@"%@  %@", self.name ?: @"", self.typeEncoding ?: @""];
++    }
+     if (!_flex_description) {
+         NSString *readableType = [FLEXRuntimeUtility readableTypeForEncoding:self.typeEncoding];
+         _flex_description = [FLEXRuntimeUtility appendName:self.name toType:readableType];
+@@ -71,8 +75,13 @@
+     NSString *sizeForDetails = nil;
+     if (_typeEncoding.length) {
+         _type = (FLEXTypeEncoding)[_typeEncoding characterAtIndex:0];
+-        FLEXGetSizeAndAlignment(_typeEncoding.UTF8String, &_size, nil);
+-        sizeForDetails = [@(_size).stringValue stringByAppendingString:@" bytes"];
++        if (FLEXPatchPassiveInspection()) {
++            _size = 0; // 只展示原始类型和偏移，不解析 C++ 类型尺寸。
++            sizeForDetails = @"size not evaluated";
++        } else {
++            FLEXGetSizeAndAlignment(_typeEncoding.UTF8String, &_size, nil);
++            sizeForDetails = [@(_size).stringValue stringByAppendingString:@" bytes"];
++        }
+     } else {
+         _type = FLEXTypeEncodingNull;
+         typeForDetails = @"no type info";
+@@ -91,6 +100,7 @@
+ }
+ 
+ - (id)getValue:(id)target {
++    if (FLEXPatchPassiveInspection()) return nil; // 禁止解引用宿主 ivar，包括悬空 __unsafe_unretained 指针。
+     id value = nil;
+     if (!FLEXIvarIsSafe(_objc_ivar) ||
+         _type == FLEXTypeEncodingNull ||
+@@ -150,6 +160,7 @@
+ }
+ 
+ - (id)getPotentiallyUnboxedValue:(id)target {
++    if (FLEXPatchPassiveInspection()) return nil;
+     NSString *type = self.typeEncoding;
+     if (type.flex_typeIsNonObjcPointer && type.flex_pointeeType != FLEXTypeEncodingVoid) {
+         return [self getValue:target];
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m
+@@ -12,6 +12,7 @@
+ #import "FLEXMethodBase.h"
+ #import "FLEXRuntimeUtility.h"
+ #include <dlfcn.h>
++#import "FLEXObjectExplorer.h"
+ 
+ 
+ @interface FLEXProperty () {
+@@ -28,10 +29,11 @@
+ // （App 及内嵌第三方库）里的实现。非注入场景（如独立 FLEX App）行为完全不变。
+ static BOOL FLEXPatchShouldBlockHostGetter(id object, SEL getter) {
+     if (!getter) return NO;
++    if (FLEXPatchPassiveInspection()) return YES;
+     if (NSClassFromString(@"FLEXingRuleBridge") == Nil) return NO;
+ 
+     BOOL isClassTarget = object_isClass(object);
+-    Class cls = isClassTarget ? (Class)object : [object class];
++    Class cls = isClassTarget ? (Class)object : object_getClass(object);
+     Method method = isClassTarget
+         ? class_getClassMethod(cls, getter)
+         : class_getInstanceMethod(cls, getter);
+@@ -130,7 +132,7 @@
+     Class cls = _cls;
+     SEL (^selectorIfValid)(SEL) = ^SEL(SEL sel) {
+         if (!sel || !cls) return nil;
+-        return [cls instancesRespondToSelector:sel] ? sel : nil;
++        return class_getInstanceMethod(cls, sel) ? sel : NULL;
+     };
+ 
+     SEL customGetter = self.attributes.customGetter;
+@@ -165,6 +167,9 @@
+ #pragma mark Overrides
+ 
+ - (NSString *)description {
++    if (FLEXPatchPassiveInspection()) {
++        return [NSString stringWithFormat:@"%@  %@", self.name ?: @"", self.attributes.typeEncoding ?: @""];
++    }
+     if (!_flex_description) {
+         NSString *readableType = [FLEXRuntimeUtility readableTypeForEncoding:self.attributes.typeEncoding];
+         _flex_description = [FLEXRuntimeUtility appendName:self.name toType:readableType];
+@@ -280,6 +285,7 @@
+ }
+ 
+ - (id)getValue:(id)target {
++    if (FLEXPatchPassiveInspection()) return nil;
+     if (!target) return nil;
+     
+     // We don't care about checking dynamically whether the getter
+@@ -303,6 +309,7 @@
+ }
+ 
+ - (id)getPotentiallyUnboxedValue:(id)target {
++    if (FLEXPatchPassiveInspection()) return nil;
+     if (!target) return nil;
+ 
+     return [FLEXRuntimeUtility
+--- a/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
++++ b/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
+@@ -18,6 +18,7 @@
+ #import "FLEXUtility.h"
+ #import "NSArray+FLEX.h"
+ #import "NSString+FLEX.h"
++#import "FLEXObjectExplorer.h"
+ 
+ #define FLEXObjectExplorerDefaultsImpl \
+ - (FLEXObjectExplorerDefaults *)defaults { \
+@@ -76,6 +77,7 @@
+ }
+ 
+ - (NSString *)previewWithTarget:(id)object {
++    if (FLEXPatchPassiveInspection()) return self.attributes.typeEncoding;
+     if (object_isClass(object) && !self.isClassProperty) {
+         return self.attributes.fullDeclaration;
+     } else if (self.defaults.wantsDynamicPreviews) {
+@@ -100,6 +102,7 @@
+ }
+ 
+ - (UITableViewCellAccessoryType)suggestedAccessoryTypeWithTarget:(id)object {
++    if (FLEXPatchPassiveInspection()) return UITableViewCellAccessoryNone;
+     id targetForValueCheck = [self appropriateTargetForPropertyType:object];
+     if (!targetForValueCheck) {
+         // Instance property with a class object
+@@ -239,6 +242,7 @@
+ }
+ 
+ - (NSString *)previewWithTarget:(id)object {
++    if (FLEXPatchPassiveInspection()) return self.details;
+     if (object_isClass(object)) {
+         return self.details;
+     } else if (self.defaults.wantsDynamicPreviews) {
+@@ -264,6 +268,7 @@
+ }
+ 
+ - (UITableViewCellAccessoryType)suggestedAccessoryTypeWithTarget:(id)object {
++    if (FLEXPatchPassiveInspection()) return UITableViewCellAccessoryNone;
+     if (object_isClass(object)) {
+         return UITableViewCellAccessoryNone;
+     }
+@@ -420,6 +425,7 @@
+ }
+ 
+ - (UITableViewCellAccessoryType)suggestedAccessoryTypeWithTarget:(id)object {
++    if (FLEXPatchPassiveInspection() || !self.signature) return UITableViewCellAccessoryNone;
+     if (self.isInstanceMethod) {
+         if (object_isClass(object)) {
+             // Instance method from class, can't call
+--- a/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorerFactory.m
+@@ -22,12 +22,18 @@
+ #import "FLEXNSDataShortcuts.h"
+ #import "FLEXBlockShortcuts.h"
+ #import "FLEXUtility.h"
++#import "FLEXObjectExplorer.h"
+ 
+ @implementation FLEXObjectExplorerFactory
+ static NSMutableDictionary<id<NSCopying>, Class> *classesToRegisteredSections = nil;
+ 
+ + (void)initialize {
+     if (self == [FLEXObjectExplorerFactory class]) {
++        if (FLEXPatchPassiveInspection()) {
++            // +initialize 先于任何工厂入口执行；兼容模式不构造自定义快捷项注册表。
++            classesToRegisteredSections = [NSMutableDictionary dictionary];
++            return;
++        }
+         // DO NOT USE STRING KEYS HERE
+         // We NEED to use the class as a key, because we CANNOT
+         // differentiate a class's name from the metaclass's name.
+@@ -68,6 +74,11 @@
+     // Can't explore nil
+     if (!object) {
+         return nil;
++    }
++
++    // 所有入口（view、类、继承链、元数据）都先走统一安全分支，必须在快捷项构造之前。
++    if (FLEXPatchPassiveInspection()) {
++        return [FLEXObjectExplorerViewController exploringObject:object customSections:@[]];
+     }
+ 
+     // If we're given an object, this will look up it's class hierarchy

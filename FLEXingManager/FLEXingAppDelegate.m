@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import "FLEXingTabBarController.h"
+#import "FLEXingAppIconLoader.h"
 #import "FLEXingCIContextGuard.h"
 #import "FLEXingNetworkSubscriptionManager.h"
 #import "FLEXingNetworkPermission.h"
@@ -192,6 +193,7 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     NSSetUncaughtExceptionHandler(&FLEXingManagerUncaughtExceptionHandler);
+    [FLEXingAppIconLoader startManagingSelectedApplicationIcons];
 
     // 分享面板「更多」闪退的定点修复：本进程拿不到 Metal 设备（IOServiceOpen
     // 开 IOAccelDevice 返回 kIOReturnNotPermitted → CoreImage 回退 EAGL →

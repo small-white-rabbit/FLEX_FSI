@@ -7,6 +7,73 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#include <math.h>
+#import "../Shared/FLEXingAppEnumerator.h"
+#import "../Shared/FLEXingConfig.h"
+#import "../Patches/FLEXingRuleStore.h"
+#import "../Patches/FLEXingRuleModel.h"
+
+// 请求/生命周期状态只在主线程访问；磁盘 I/O 独立于最多 2 路的系统接口读取。
+static NSCache<NSString *, UIImage *> *FLEXingIconSources;
+static NSCache<NSString *, UIImage *> *FLEXingIconRenders;
+static NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *FLEXingIconRenderKeys;
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *FLEXingIconRequests;
+static NSMutableDictionary<NSString *, NSNumber *> *FLEXingIconFailures;
+static NSSet<NSString *> *FLEXingIconRetainedBundles;
+static dispatch_queue_t FLEXingIconDiskQueue;
+static NSOperationQueue *FLEXingIconSystemQueue;
+static NSUInteger FLEXingIconRequestSeed;
+static NSUInteger FLEXingIconSyncGeneration;
+
+static void FLEXingInitializeIconCache(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        FLEXingIconSources = [NSCache new];
+        FLEXingIconSources.totalCostLimit = 16 * 1024 * 1024;
+        FLEXingIconRenders = [NSCache new];
+        FLEXingIconRenders.totalCostLimit = 8 * 1024 * 1024;
+        FLEXingIconRenderKeys = [NSMutableDictionary dictionary];
+        FLEXingIconRequests = [NSMutableDictionary dictionary];
+        FLEXingIconFailures = [NSMutableDictionary dictionary];
+        FLEXingIconRetainedBundles = [NSSet set];
+        FLEXingIconDiskQueue = dispatch_queue_create("com.roothide.flexpatch.icons.disk", DISPATCH_QUEUE_SERIAL);
+        FLEXingIconSystemQueue = [NSOperationQueue new];
+        FLEXingIconSystemQueue.name = @"com.roothide.flexpatch.icons.system";
+        FLEXingIconSystemQueue.maxConcurrentOperationCount = 2;
+        FLEXingIconSystemQueue.qualityOfService = NSQualityOfServiceUserInitiated;
+    });
+}
+
+static NSString *FLEXingIconCacheDirectory(void) {
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    return [caches stringByAppendingPathComponent:@"FlexPatchAppIcons-v1"];
+}
+
+// Bundle ID 编成 UTF-8 十六进制：路径永远是本缓存目录的单个文件，不接受路径分隔符。
+static NSString *FLEXingIconDiskPath(NSString *bundleID) {
+    NSData *bytes = [bundleID dataUsingEncoding:NSUTF8StringEncoding];
+    const unsigned char *ptr = bytes.bytes;
+    NSMutableString *name = [NSMutableString stringWithCapacity:bytes.length * 2];
+    for (NSUInteger i = 0; i < bytes.length; i++) [name appendFormat:@"%02x", ptr[i]];
+    return [FLEXingIconCacheDirectory() stringByAppendingPathComponent:[name stringByAppendingString:@".png"]];
+}
+
+// 仅在 disk queue 读写此清单，删除只针对清单登记的本应用生成的 PNG。
+static NSMutableDictionary *FLEXingIconDiskManifest(void) {
+    NSString *path = [FLEXingIconCacheDirectory() stringByAppendingPathComponent:@"manifest.plist"];
+    return [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy] ?: [NSMutableDictionary dictionary];
+}
+
+static void FLEXingWriteIconManifest(NSDictionary *manifest) {
+    [manifest writeToFile:[FLEXingIconCacheDirectory() stringByAppendingPathComponent:@"manifest.plist"] atomically:YES];
+}
+
+static void FLEXingRemoveIconMemory(NSString *bundleID) {
+    [FLEXingIconSources removeObjectForKey:bundleID];
+    for (NSString *key in FLEXingIconRenderKeys[bundleID]) [FLEXingIconRenders removeObjectForKey:key];
+    [FLEXingIconRenderKeys removeObjectForKey:bundleID];
+    [FLEXingIconFailures removeObjectForKey:bundleID];
+}
 
 /// 从 .app 目录里的传统 PNG 图标文件读图；资源目录（Assets.car）型应用会读不到。
 static UIImage *FLEXingIconFromBundlePath(NSString *bundlePath) {
@@ -174,12 +241,210 @@ static UIImage *FLEXingRoundedIcon(UIImage *image, CGFloat side) {
     }];
 }
 
+static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void *observer,
+                                            CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    [FLEXingAppIconLoader synchronizeSelectedApplicationIcons];
+}
+
 @implementation FLEXingAppIconLoader
+
++ (UIImage *)cachedIconForBundleIdentifier:(NSString *)bundleIdentifier side:(CGFloat)side {
+    FLEXingInitializeIconCache();
+    if (bundleIdentifier.length == 0 || side <= 0 || !isfinite(side)) return nil;
+    NSString *key = [NSString stringWithFormat:@"%@|%.2f|%.1f", bundleIdentifier, side, UIScreen.mainScreen.scale];
+    UIImage *rendered = [FLEXingIconRenders objectForKey:key];
+    if (rendered) return rendered;
+    UIImage *source = [FLEXingIconSources objectForKey:bundleIdentifier];
+    if (!source) return nil;
+    rendered = FLEXingRoundedIcon(source, side);
+    if (rendered) {
+        [FLEXingIconRenders setObject:rendered forKey:key cost:(NSUInteger)(rendered.size.width * rendered.size.height * rendered.scale * rendered.scale * 4)];
+        // 仅管理器的主线程路径登记渲染 key；原同步 API 可以由后台旧调用方使用。
+        if (NSThread.isMainThread) {
+            if (!FLEXingIconRenderKeys[bundleIdentifier]) FLEXingIconRenderKeys[bundleIdentifier] = [NSMutableSet set];
+            [FLEXingIconRenderKeys[bundleIdentifier] addObject:key];
+        }
+    }
+    return rendered;
+}
+
++ (void)_persistSelectedIcon:(UIImage *)image bundleIdentifier:(NSString *)bundleID {
+    if (!image || ![FLEXingIconRetainedBundles containsObject:bundleID]) return;
+    // 主线程确认选择状态，然后串行落盘；取消动作同队列随后删除，旧请求不会复活缓存。
+    dispatch_async(FLEXingIconDiskQueue, ^{
+        @autoreleasepool {
+            NSData *png = UIImagePNGRepresentation(image);
+            if (!png.length) return;
+            [[NSFileManager defaultManager] createDirectoryAtPath:FLEXingIconCacheDirectory()
+                                     withIntermediateDirectories:YES attributes:nil error:nil];
+            if ([png writeToFile:FLEXingIconDiskPath(bundleID) options:NSDataWritingAtomic error:nil]) {
+                NSMutableDictionary *manifest = FLEXingIconDiskManifest();
+                manifest[bundleID] = @YES;
+                FLEXingWriteIconManifest(manifest);
+            }
+        }
+    });
+}
+
++ (void)_finishIconRequest:(NSString *)bundleID token:(NSUInteger)token image:(UIImage *)image {
+    NSMutableDictionary *request = FLEXingIconRequests[bundleID];
+    if (!request || [request[@"token"] unsignedIntegerValue] != token) return;
+    NSArray *callbacks = [request[@"callbacks"] copy];
+    [FLEXingIconRequests removeObjectForKey:bundleID];
+    if (image) {
+        [FLEXingIconFailures removeObjectForKey:bundleID];
+        [FLEXingIconSources setObject:image forKey:bundleID cost:(NSUInteger)(image.size.width * image.size.height * image.scale * image.scale * 4)];
+        if (!FLEXingIconRenderKeys[bundleID]) FLEXingIconRenderKeys[bundleID] = [NSMutableSet set];
+        [self _persistSelectedIcon:image bundleIdentifier:bundleID];
+    } else {
+        FLEXingIconFailures[bundleID] = @(CFAbsoluteTimeGetCurrent());
+    }
+    for (void (^callback)(UIImage *) in callbacks) callback(image);
+}
+
++ (void)requestIconForBundleIdentifier:(NSString *)bundleIdentifier bundlePath:(NSString *)bundlePath
+                                side:(CGFloat)side completion:(void (^)(UIImage *))completion {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self requestIconForBundleIdentifier:bundleIdentifier bundlePath:bundlePath side:side completion:completion];
+        });
+        return;
+    }
+    FLEXingInitializeIconCache();
+    if (bundleIdentifier.length == 0 || side <= 0 || !isfinite(side)) { if (completion) completion(nil); return; }
+    UIImage *cached = [self cachedIconForBundleIdentifier:bundleIdentifier side:side];
+    if (cached) { if (completion) completion(cached); return; }
+    NSNumber *failedAt = FLEXingIconFailures[bundleIdentifier];
+    if (failedAt && CFAbsoluteTimeGetCurrent() - failedAt.doubleValue < 0.75) {
+        if (completion) completion(nil);
+        return;
+    }
+    void (^callback)(UIImage *) = ^(UIImage *image) {
+        if (completion) completion(image ? [self cachedIconForBundleIdentifier:bundleIdentifier side:side] : nil);
+    };
+    NSMutableDictionary *existing = FLEXingIconRequests[bundleIdentifier];
+    if (existing) {
+        if (completion) [existing[@"callbacks"] addObject:[callback copy]];
+        return;
+    }
+    NSUInteger token = ++FLEXingIconRequestSeed;
+    NSMutableArray *callbacks = completion ? [NSMutableArray arrayWithObject:[callback copy]] : [NSMutableArray array];
+    FLEXingIconRequests[bundleIdentifier] = [@{@"token": @(token), @"callbacks": callbacks} mutableCopy];
+    dispatch_async(FLEXingIconDiskQueue, ^{
+        @autoreleasepool {
+            // 已缓存应用只需读取一个小 PNG，不被慢系统图标服务占用工作槽拖住。
+            UIImage *diskImage = [UIImage imageWithContentsOfFile:FLEXingIconDiskPath(bundleIdentifier)];
+            if (diskImage) diskImage = FLEXingRoundedIcon(diskImage, 72.0); // 后台解码，主线程只取已就绪图片。
+            if (diskImage) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [self _finishIconRequest:bundleIdentifier token:token image:diskImage]; });
+                return;
+            }
+            [FLEXingIconSystemQueue addOperationWithBlock:^{
+                @autoreleasepool {
+                    UIImage *image = nil;
+                    @try {
+                        NSString *path = bundlePath.length ? bundlePath : [FLEXingAppEnumerator bundlePathForBundleIdentifier:bundleIdentifier];
+                        image = [self iconForBundleIdentifier:bundleIdentifier bundlePath:path side:72.0];
+                    } @catch (NSException *exception) {
+                        NSLog(@"[FlexPatch] 图标读取失败 %@: %@", bundleIdentifier, exception.reason);
+                    }
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self _finishIconRequest:bundleIdentifier token:token image:image]; });
+                }
+            }];
+        }
+    });
+}
+
++ (void)startManagingSelectedApplicationIcons {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
+                                         FLEXingIconConfigurationChanged, (__bridge CFStringRef)FLEXingRulesChangedNotification,
+                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), (__bridge const void *)self,
+                                         FLEXingIconConfigurationChanged, (__bridge CFStringRef)FLEXingPreferencesChangedNotification,
+                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_selectedIconsChanged:)
+                                                    name:FLEXingManagerRulesDidSyncNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_selectedIconsChanged:)
+                                                    name:UIApplicationDidBecomeActiveNotification object:nil];
+    });
+    [self synchronizeSelectedApplicationIcons];
+}
+
++ (void)_selectedIconsChanged:(NSNotification *)notification {
+    [self synchronizeSelectedApplicationIcons];
+}
+
++ (void)synchronizeSelectedApplicationIcons {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self synchronizeSelectedApplicationIcons]; });
+        return;
+    }
+    FLEXingInitializeIconCache();
+    NSUInteger generation = ++FLEXingIconSyncGeneration;
+    NSMutableSet<NSString *> *ruleBundles = [NSMutableSet set];
+    for (FLEXingRule *rule in [[FLEXingRuleStore sharedStore] allLocalRules]) {
+        if (rule.bundleIdentifier.length) [ruleBundles addObject:rule.bundleIdentifier];
+    }
+    dispatch_async(FLEXingIconDiskQueue, ^{
+        NSMutableSet<NSString *> *retained = [ruleBundles mutableCopy];
+        NSDictionary *preferences = FLEXingLoadPreferences();
+        id applications = preferences[@"Applications"];
+        if ([applications isKindOfClass:NSDictionary.class]) {
+            for (id bundleID in applications) {
+                id settings = applications[bundleID];
+                if (![bundleID isKindOfClass:NSString.class] || ![bundleID length] || ![settings isKindOfClass:NSDictionary.class]) continue;
+                id enabled = settings[@"Enabled"];
+                if ([enabled respondsToSelector:@selector(boolValue)] && [enabled boolValue]) [retained addObject:bundleID];
+            }
+        }
+        NSSet<NSString *> *active = retained.copy;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != FLEXingIconSyncGeneration) return;
+            NSMutableSet<NSString *> *added = [active mutableCopy];
+            [added minusSet:FLEXingIconRetainedBundles];
+            NSMutableSet<NSString *> *removed = [FLEXingIconRetainedBundles mutableCopy];
+            [removed addObjectsFromArray:FLEXingIconRenderKeys.allKeys];
+            [removed addObjectsFromArray:FLEXingIconRequests.allKeys];
+            [removed minusSet:active];
+            FLEXingIconRetainedBundles = active;
+            for (NSString *bundleID in removed) {
+                FLEXingRemoveIconMemory(bundleID);
+                // 使旧任务失效，并回调 nil 解除页面的 loading 标记。
+                NSArray *callbacks = [FLEXingIconRequests[bundleID][@"callbacks"] copy];
+                [FLEXingIconRequests removeObjectForKey:bundleID];
+                for (void (^callback)(UIImage *) in callbacks) callback(nil);
+            }
+            dispatch_async(FLEXingIconDiskQueue, ^{
+                NSMutableDictionary *manifest = FLEXingIconDiskManifest();
+                for (NSString *bundleID in [manifest.allKeys copy]) {
+                    if ([active containsObject:bundleID]) continue;
+                    if ([[NSFileManager defaultManager] removeItemAtPath:FLEXingIconDiskPath(bundleID) error:nil] ||
+                        ![[NSFileManager defaultManager] fileExistsAtPath:FLEXingIconDiskPath(bundleID)]) {
+                        [manifest removeObjectForKey:bundleID];
+                    }
+                }
+                FLEXingWriteIconManifest(manifest);
+            });
+            // 启动、添加规则、选择加载时主动预热；不等到该行进入屏幕才开始取图。
+            for (NSString *bundleID in active) {
+                // 先前可能在测试台只读到内存，此次刚被选择时也要补落盘。
+                if ([added containsObject:bundleID]) {
+                    [self _persistSelectedIcon:[FLEXingIconSources objectForKey:bundleID] bundleIdentifier:bundleID];
+                }
+                [self requestIconForBundleIdentifier:bundleID bundlePath:nil side:36.0 completion:nil];
+            }
+        });
+    });
+}
 
 + (nullable UIImage *)iconForBundleIdentifier:(NSString *)bundleIdentifier
                                   bundlePath:(nullable NSString *)bundlePath
                                         side:(CGFloat)side {
-    if (bundleIdentifier.length == 0) return nil;
+    if (bundleIdentifier.length == 0 || side <= 0 || !isfinite(side)) return nil;
+    UIImage *cached = [self cachedIconForBundleIdentifier:bundleIdentifier side:side];
+    if (cached) return cached;
 
     UIImage *icon = FLEXingIconFromBundlePath(bundlePath);
     if (!icon) icon = FLEXingIconFromBundleAssets(bundlePath);

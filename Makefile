@@ -80,6 +80,14 @@ ifneq ($(wildcard $(FLEX_CLASS_DETAIL_SAFETY_PATCH)),)
 $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_CLASS_DETAIL_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_CLASS_DETAIL_SAFETY_PATCH) >/dev/null 2>&1 || true)
 endif
 
+# 贴吧任意类详情：初始化前绕开快捷项 / Swift 反射 / 自动取值，使用元数据只读模式。
+# 该补丁依赖前面的批量添加与详情安全补丁；无法应用且不是已应用时必须中止，不能静默漏修。
+FLEX_PASSIVE_INSPECTION_PATCH := $(CURDIR)/tools/flex-passive-inspection.patch
+FLEX_PASSIVE_INSPECTION_STATUS := $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_PASSIVE_INSPECTION_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_PASSIVE_INSPECTION_PATCH) >/dev/null 2>&1 && echo applied || (git -C $(CURDIR)/libflex/FLEX apply --reverse --check $(FLEX_PASSIVE_INSPECTION_PATCH) >/dev/null 2>&1 && echo present))
+ifeq ($(strip $(FLEX_PASSIVE_INSPECTION_STATUS)),)
+$(error FLEX passive inspection patch failed; check preceding FLEX patches and submodule checkout)
+endif
+
 # 只保留 plist 生成脚本：其余历史兼容脚本的效果已固化进源码，
 # 构建期不再对 Tweak.xm / Shared 做文本注入（1.7.29 清理）。
 ifneq ($(wildcard tools/flex4-autoflex-option-a.py),)

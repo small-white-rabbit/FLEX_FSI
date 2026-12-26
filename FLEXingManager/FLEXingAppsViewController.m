@@ -5,6 +5,7 @@
 
 #import "FLEXingAppsViewController.h"
 #import "FLEXingDesignSystem.h"
+#import "FLEXingAppIconLoader.h"
 #import "FLEXingAppSettingsViewController.h"
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Shared/FLEXingAppEnumerator.h"
@@ -224,6 +225,7 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
             strongSelf.preferencesSnapshot = fresh.count ? fresh : snapshot;
+            if (saved) [FLEXingAppIconLoader synchronizeSelectedApplicationIcons];
             if (!saved) [strongSelf showSaveFailureNotice];
         });
     });

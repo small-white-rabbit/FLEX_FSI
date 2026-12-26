@@ -19,6 +19,20 @@ NS_ASSUME_NONNULL_BEGIN
                                   bundlePath:(nullable NSString *)bundlePath
                                         side:(CGFloat)side;
 
+/// 只读共享内存缓存，不访问磁盘或系统图标服务，适合 cellForRow 的即时显示。
++ (nullable UIImage *)cachedIconForBundleIdentifier:(NSString *)bundleIdentifier side:(CGFloat)side;
+
+/// 异步：共享内存 → 持久 PNG → 系统图标读取；同 App 合并请求，completion 总在主线程。
++ (void)requestIconForBundleIdentifier:(NSString *)bundleIdentifier
+                          bundlePath:(nullable NSString *)bundlePath
+                                side:(CGFloat)side
+                          completion:(void (^ _Nullable)(UIImage * _Nullable icon))completion;
+
+/// 开始监听规则变化，启动预热「有规则 ∪ 已选择加载」的应用。
++ (void)startManagingSelectedApplicationIcons;
+/// 配置保存后 / 回前台重新对齐：仍有规则时即使关总开关也保留，完全取消才删除。
++ (void)synchronizeSelectedApplicationIcons;
+
 /// 图标取不到时的中性灰底首字占位图（永远返回非 nil）。
 + (UIImage *)placeholderIconForDisplayName:(nullable NSString *)displayName
                                       side:(CGFloat)side;

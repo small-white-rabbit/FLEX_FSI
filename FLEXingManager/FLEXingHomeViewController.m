@@ -446,6 +446,15 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     }
 
     self.appBundleIdentifiers = orderedBundles;
+    // 清掉取消选择且没有规则的页面内副本；不能让共享磁盘缓存已删但首页仍持有旧图。
+    for (NSString *bundleID in [self.iconCache.allKeys copy]) {
+        if (![orderedBundles containsObject:bundleID]) [self.iconCache removeObjectForKey:bundleID];
+    }
+    for (NSString *bundleID in [self.iconLoadTokens.allKeys copy]) {
+        if (![orderedBundles containsObject:bundleID]) [self.iconLoadTokens removeObjectForKey:bundleID];
+    }
+    [FLEXingAppIconLoader synchronizeSelectedApplicationIcons];
+    for (NSString *bundleID in orderedBundles) [self _startIconLoadForBundleIdentifier:bundleID];
     self.ruleCountsByBundle = counts;
     self.enabledRuleCountsByBundle = enabledCounts;
 
@@ -521,8 +530,12 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 /// 避免在 cellForRow 同步读 .app 图标资源 / 调 SpringBoard 图标接口卡住主线程。
 - (UIImage *)appIconForBundleIdentifier:(NSString *)bundleIdentifier {
     if (bundleIdentifier.length == 0) return nil;
-    UIImage *cached = self.iconCache[bundleIdentifier];
-    if (cached) return cached;
+    UIImage *cached = self.iconCache[bundleIdentifier]
+        ?: [FLEXingAppIconLoader cachedIconForBundleIdentifier:bundleIdentifier side:36.0];
+    if (cached) {
+        self.iconCache[bundleIdentifier] = cached;
+        return cached;
+    }
 
     NSString *name = self.appInfoByBundle[bundleIdentifier].displayName
         ?: FLEXingHomeAppDisplayName(bundleIdentifier);
@@ -543,12 +556,15 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
         if (indexPath.row >= (NSInteger)self.appBundleIdentifiers.count) continue;
         if (![self.appBundleIdentifiers[(NSUInteger)indexPath.row] isEqualToString:bundleIdentifier]) continue;
         UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:indexPath];
-        if (cell) cell.imageView.image = icon;
+        if (cell) {
+            cell.imageView.image = icon;
+            [cell setNeedsLayout];
+        }
     }
 }
 
 - (void)_startIconLoadForBundleIdentifier:(NSString *)bundleIdentifier {
-    if (bundleIdentifier.length == 0) return;
+    if (bundleIdentifier.length == 0 || ![self.appBundleIdentifiers containsObject:bundleIdentifier]) return;
     if (self.iconCache[bundleIdentifier]) return;
     if (self.iconLoadTokens[bundleIdentifier]) return;
 
@@ -560,49 +576,33 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     self.iconLoadTokens[bundleIdentifier] = @(token);
 
     __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSString *resolvedPath = bundlePath;
-        if (resolvedPath.length == 0) {
-            resolvedPath = [FLEXingAppEnumerator bundlePathForBundleIdentifier:bundleIdentifier];
+    [FLEXingAppIconLoader requestIconForBundleIdentifier:bundleIdentifier bundlePath:bundlePath
+                                                  side:36.0 completion:^(UIImage *icon) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSNumber *currentToken = strongSelf.iconLoadTokens[bundleIdentifier];
+        if (!currentToken || currentToken.unsignedIntegerValue != token) return;
+        [strongSelf.iconLoadTokens removeObjectForKey:bundleIdentifier];
+        if (![strongSelf.appBundleIdentifiers containsObject:bundleIdentifier]) return;
+        if (icon) {
+            strongSelf.iconCache[bundleIdentifier] = icon;
+            [strongSelf.iconRetryCounts removeObjectForKey:bundleIdentifier];
+            [strongSelf _applyIcon:icon toVisibleCellsForBundleIdentifier:bundleIdentifier];
+            return;
         }
-        UIImage *icon = [FLEXingAppIconLoader iconForBundleIdentifier:bundleIdentifier
-                                                          bundlePath:resolvedPath
-                                                                side:36.0];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf) return;
-            NSNumber *currentToken = strongSelf.iconLoadTokens[bundleIdentifier];
-            if (!currentToken || currentToken.unsignedIntegerValue != token) return; // 已被新请求取代
-            [strongSelf.iconLoadTokens removeObjectForKey:bundleIdentifier];
-            if (icon) {
-                strongSelf.iconCache[bundleIdentifier] = icon;
-                [strongSelf.iconRetryCounts removeObjectForKey:bundleIdentifier];
-                [strongSelf _applyIcon:icon toVisibleCellsForBundleIdentifier:bundleIdentifier];
-                return;
-            }
 
-            // 这次用的路径不对（应用信息刚扫描完 / 之前没拿到路径）：用最新路径立刻重试。
-            NSString *latestPath = strongSelf.appInfoByBundle[bundleIdentifier].bundlePath;
-            if (latestPath.length > 0 && ![latestPath isEqualToString:resolvedPath]) {
-                [strongSelf _startIconLoadForBundleIdentifier:bundleIdentifier];
-                return;
-            }
-
-            // 图标接口 / 系统图标缓存偶尔晚就绪：最多自动补试 2 次，仍失败才保持首字占位。
-            NSUInteger retries = [strongSelf.iconRetryCounts[bundleIdentifier] unsignedIntegerValue];
-            if (retries >= 2 || ![strongSelf.appBundleIdentifiers containsObject:bundleIdentifier]) return;
-            strongSelf.iconRetryCounts[bundleIdentifier] = @(retries + 1);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                __strong typeof(weakSelf) strongSelf2 = weakSelf;
-                if (!strongSelf2) return;
-                if (strongSelf2.iconCache[bundleIdentifier]) return;
-                if (strongSelf2.iconLoadTokens[bundleIdentifier]) return;
-                if (![strongSelf2.appBundleIdentifiers containsObject:bundleIdentifier]) return;
-                [strongSelf2 _startIconLoadForBundleIdentifier:bundleIdentifier];
-            });
+        // 图标接口偶尔晚就绪：最多补试 2 次；共享加载器同时限制失败后的请求频率。
+        NSUInteger retries = [strongSelf.iconRetryCounts[bundleIdentifier] unsignedIntegerValue];
+        if (retries >= 2) return;
+        strongSelf.iconRetryCounts[bundleIdentifier] = @(retries + 1);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf2 = weakSelf;
+            if (!strongSelf2 || strongSelf2.iconCache[bundleIdentifier] || strongSelf2.iconLoadTokens[bundleIdentifier]) return;
+            if (![strongSelf2.appBundleIdentifiers containsObject:bundleIdentifier]) return;
+            [strongSelf2 _startIconLoadForBundleIdentifier:bundleIdentifier];
         });
-    });
+    }];
 }
 
 #pragma mark - 应用开关

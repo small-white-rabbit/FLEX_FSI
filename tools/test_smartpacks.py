@@ -161,6 +161,92 @@ def assert_no_free_of_runtime_owned_strings(path: Path) -> None:
         check(bad is None, f"{path.name}: 不得 free class_getImageName 返回的镜像字符串 {name}")
 
 
+def assert_detail_and_icon_safety() -> None:
+    """源码接线与缓存状态模型回归；不代替 iOS 真机崩溃测试。"""
+    patch = (ROOT / "tools/flex-passive-inspection.patch").read_text(encoding="utf-8")
+    make = (ROOT / "Makefile").read_text(encoding="utf-8")
+    added = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+    for file in ("FLEXObjectExplorerFactory.m", "FLEXObjectExplorerViewController.m", "FLEXObjectExplorer.h",
+                 "FLEXObjectExplorer.m", "FLEXMirror.m", "FLEXMethod.m", "FLEXProperty.m", "FLEXIvar.m",
+                 "FLEXRuntime+UIKitHelpers.m", "FLEXMetadataSection.m"):
+        check(f"+++ b/" in patch and file in patch, f"贴吧兼容补丁缺失 {file}")
+    check('isEqualToString:@"com.baidu.tieba"' in added, "只读兼容模式必须限定贴吧宿主")
+    check("customSections:@[]" in added, "详情工厂必须在快捷项构造前走只读分支")
+    check("if (FLEXPatchPassiveInspection()) return [FLEXMirror reflect:cls];" in added,
+          "兼容模式必须在 Swift 元数据检测前退出")
+    check("!FLEXPatchPassiveInspection() &&" in added and "canEdit:NO wantsPreviews:NO" in added,
+          "兼容模式必须绕开签名解析与自动可编辑性检查")
+    check("if (FLEXPatchPassiveInspection()) return nil;" in added and "size not evaluated" in added,
+          "兼容模式必须绕开 ivar 解引用与 C++ 尺寸解析")
+    check("FLEXPatchReadMetadata" in added and "class_getSuperclass(cls)" in added,
+          "必须逐条隔离元数据异常并使用 C runtime 枚举继承链")
+    check("FLEX_PASSIVE_INSPECTION_STATUS" in make and "$(error FLEX passive inspection patch failed" in make,
+          "关键补丁不得静默漏修")
+
+    loader = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
+    home = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")
+    app = (ROOT / "FLEXingManager/FLEXingAppDelegate.m").read_text(encoding="utf-8")
+    apps = (ROOT / "FLEXingManager/FLEXingAppsViewController.m").read_text(encoding="utf-8")
+    for token in ("NSCache", "NSCachesDirectory", "FlexPatchAppIcons-v1", "manifest.plist", "NSDataWritingAtomic",
+                  "maxConcurrentOperationCount = 2", "FLEXingIconDiskQueue", "FLEXingIconRetainedBundles",
+                  "FLEXingPreferencesChangedNotification", "FLEXingManagerRulesDidSyncNotification"):
+        check(token in loader, f"共享图标缓存缺少 {token}")
+    check("[existing[@\"callbacks\"] addObject:" in loader and "[request[@\"token\"] unsignedIntegerValue] != token" in loader,
+          "图标必须合并同 App 请求并拒绝过期结果")
+    check("for (NSString *bundleID in [manifest.allKeys copy])" in loader and "FLEXingIconDiskPath(bundleID)" in loader,
+          "只能清理本应用图标清单登记的 PNG")
+    check("cachedIconForBundleIdentifier:" in home and "requestIconForBundleIdentifier:" in home,
+          "首页必须走共享缓存，而非每次单独调用慢图标接口")
+    check("startManagingSelectedApplicationIcons" in app and "if (saved) [FLEXingAppIconLoader synchronizeSelectedApplicationIcons]" in apps,
+          "启动与选择配置成功保存后必须自动预热")
+
+    # 生命周期模型：有规则 OR 已选保留；总开关状态不影响规则存在；旧请求不能复活缓存。
+    retained = set()
+    memory, disk, requests = {}, {}, {}
+    seed = 0
+    def sync(rule_ids, enabled_ids):
+        nonlocal retained
+        active = set(rule_ids) | set(enabled_ids)
+        for bid in retained - active:
+            memory.pop(bid, None)
+            requests.pop(bid, None)
+        for bid in set(disk) - active:
+            disk.pop(bid, None)
+        retained = active
+    def begin(bid):
+        nonlocal seed
+        if bid in requests:
+            return requests[bid]
+        seed += 1
+        requests[bid] = seed
+        return seed
+    def finish(bid, token):
+        if requests.get(bid) != token:
+            return
+        requests.pop(bid)
+        memory[bid] = "image"
+        if bid in retained:
+            disk[bid] = "png"
+    sync({"tieba"}, {"ithome"})
+    token = begin("tieba")
+    check(token == begin("tieba"), "同 App 预热与首页请求必须合并")
+    finish("tieba", token)
+    sync({"tieba"}, set())
+    check("tieba" in disk, "取消加载但仍有规则必须保留图标")
+    old = begin("tieba")
+    sync(set(), set())
+    finish("tieba", old)
+    check("tieba" not in disk and "tieba" not in memory, "取消后旧结果不得恢复图标")
+    sync(set(), {"tieba"})
+    new = begin("tieba")
+    finish("tieba", old)
+    check("tieba" not in memory and new != old, "取消后重新选择，旧 token 不能覆盖新请求")
+    finish("tieba", new)
+    check("tieba" in disk, "重新选择后新结果必须落盘")
+    sync(set(), set())
+    check(not memory and not disk, "最后规则删除且未加载时必须清理缓存")
+
+
 def assert_balanced(path: Path) -> None:
     txt = strip_comments_and_strings(path.read_text(encoding="utf-8"))
     pairs = {"}": "{", ")": "(", "]": "["}
@@ -1933,7 +2019,14 @@ def main() -> int:
     check(len(sources_in_lists) > 50, f"Makefile 源文件列表解析异常（只匹配到 {len(sources_in_lists)} 个源文件）")
     check(not missing_sources, f"Makefile 引用了不存在的源文件：{missing_sources}")
 
+    assert_detail_and_icon_safety()
     objc_files = [
+        "FLEXingManager/FLEXingAppIconLoader.h",
+        "FLEXingManager/FLEXingAppIconLoader.m",
+        "FLEXingManager/FLEXingAppDelegate.m",
+        "FLEXingManager/FLEXingHomeViewController.m",
+        "FLEXingManager/FLEXingAppsViewController.m",
+        "FLEXingManager/FLEXingPatchListViewController.m",
         "Shared/FLEXingPackManager.h",
         "Shared/FLEXingPackManager.m",
         "FLEXingManager/FLEXingPackViewController.h",
