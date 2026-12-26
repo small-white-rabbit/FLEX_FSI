@@ -256,7 +256,7 @@
            @"· 摇一摇还是会跳转：确认单 App 的「摇一摇 / 传感器跳转屏蔽」已开启（ADS 页右上按钮应显示「摇一摇:开」）；它只在本 App 生效，且不会拦截广告展示本身。\n"
            @"· 找不到「自定义域名拦截」：该入口已下线，网页广告请用 CSS 选择器隐藏，规则动作里的域名拦截只为兼容旧规则保留。\n"
            @"· 分享面板点「更多」闪退：已定位（本进程拿不到 GPU，系统画 App 图标时在 CoreImage 里调空指针），已自动接管成软件渲染，无需设置；也可以用「存储到『文件』App」绕开系统面板。\n"
-           @"· 「用 FLEXing 打开」列表里没有 FLEXing / 打开后没反应：先重装或刷新桌面（uicache -p /Applications/FLEXingManager.app && killall lsd SpringBoard）；部分 App 会按 UTI 过滤「打开方式」，先把文件存到「文件」App 再分享；仍不通就用「文件 → 存储到文件 → On My iPhone → FLEXing → Import」后打开 FLEXing。启动 trace 里搜 manager.import.probe.* / manager.import.received / manager.import.drain 可定位是系统没投递还是读取/界面就绪问题。\n"
+           @"· 「用 FLEXing 打开」列表里没有 FLEXing / 打开后没反应：越狱下 LaunchServices 常沿用旧记录，先注销再重注册（uicache -u /Applications/FLEXingManager.app && uicache -p /Applications/FLEXingManager.app && killall lsd SpringBoard；roothide 路径不对时用 $JBROOT/Applications/FLEXingManager.app 或 uicache -a -f，uicache -i com.github.devnoname120.flexing.manager 可核验）；部分 App 会按 UTI 过滤「打开方式」，先把文件存到「文件」App 再分享；仍不通就用「文件 → 存储到文件 → On My iPhone → FLEXing → Import」后打开 FLEXing。启动 trace 里搜 manager.import.probe.* / manager.import.received / manager.import.drain 可定位是系统没投递还是读取/界面就绪问题。\n"
            @"· 需要完整日志或判定证据：目标 App 的 FLEX → Globals →「FlexPatch — 识别诊断」导出判定证据；规则检查看注入状态与效果证据，并可用右上角「清理」自动处理无效规则。\n\n",
            bodyFont, secondary, 14);
 

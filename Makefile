@@ -253,7 +253,8 @@ before-package::
 	plist="$(THEOS_STAGING_DIR)/Applications/FLEXingManager.app/Info.plist"; \
 	if [ -n "$$version" ] && [ -f "$$plist" ]; then \
 		python3 -c "import plistlib,sys; d=plistlib.loads(open(sys.argv[1],'rb').read().lstrip(b'\xef\xbb\xbf')); d['CFBundleShortVersionString']=sys.argv[2]; d['CFBundleVersion']=sys.argv[2]; plistlib.dump(d,open(sys.argv[1],'wb'))" "$$plist" "$$version" \
-			&& echo "OK: Info.plist version -> $$version"; \
+			&& chmod 644 "$$plist" \
+			&& echo "OK: Info.plist version -> $$version (chmod 644)"; \
 	fi
 
 # 版本号防漂移：README 顶部版本徽章是 shields.io 静态徽章，不会自动跟随 control，
