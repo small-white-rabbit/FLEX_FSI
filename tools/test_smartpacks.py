@@ -234,6 +234,12 @@ def assert_detail_and_icon_safety() -> None:
     check("NSThread.currentThread.callStackSymbols" not in config
           and "NSThread.callStackSymbols" in config,
           "callStackSymbols 是 NSThread 类属性，不能通过 currentThread 实例访问")
+    check("bundle=%s | proc=%s | %s | " in config and "gFLEXingCrashBundle" in config,
+          "崩溃行必须补齐 bundle/proc 字段，否则会被诊断页解析器过滤掉")
+    check("SIGTRAP" in config and "crash.signal.frame" in config,
+          "崩溃信号必须覆盖 SIGTRAP，且逐帧输出带 trace 前缀的符号行")
+    check("detail.property.getter_done" in trace_added and "detail.shortcuts.accessory_done" in trace_added,
+          "属性 getter 与 accessory 返回后必须有诊断面包屑")
 
     loader = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
     home = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")

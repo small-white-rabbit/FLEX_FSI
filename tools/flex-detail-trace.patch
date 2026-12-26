@@ -314,18 +314,23 @@ diff --git a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m b
  #pragma mark Private
  
  @interface FLEXShortcutsSection ()
-@@ -121,6 +123,10 @@
+@@ -121,7 +123,14 @@
  
  - (UITableViewCellAccessoryType)accessoryTypeForRow:(NSInteger)row {
      if (_allShortcuts) {
+-        return [self.shortcuts[row] accessoryTypeWith:self.object];
 +        if (row >= 0 && (NSUInteger)row < self.titles.count) {
 +            FLEXPatchDetailTrace(@"detail.shortcuts.accessory_begin",
 +                [NSString stringWithFormat:@"row=%ld title=%@", (long)row, self.titles[row]]);
 +        }
-         return [self.shortcuts[row] accessoryTypeWith:self.object];
++        UITableViewCellAccessoryType type = [self.shortcuts[row] accessoryTypeWith:self.object];
++        FLEXPatchDetailTrace(@"detail.shortcuts.accessory_done",
++            [NSString stringWithFormat:@"row=%ld type=%ld", (long)row, (long)type]);
++        return type;
      }
      
-@@ -164,6 +170,10 @@
+     return UITableViewCellAccessoryNone;
+@@ -164,6 +173,10 @@
  }
  
  - (void)reloadData {
@@ -336,7 +341,7 @@ diff --git a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXShortcutsSection.m b
      [FLEXObjectExplorer configureDefaultsForItems:self.allShortcuts];
      
      // Generate all (sub)titles from shortcuts
-@@ -178,6 +188,7 @@
+@@ -178,6 +191,7 @@
  
      // Re-generate filtered (sub)titles and shortcuts
      self.filterText = self.filterText;
@@ -404,7 +409,7 @@ diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m b/Classes/Ut
  
  
  @interface FLEXProperty () {
-@@ -292,9 +294,16 @@
+@@ -292,10 +294,21 @@
          BOOL classAndClassProperty = objectIsClass && self.isClassProperty;
  
          if (instanceAndInstanceProperty || classAndClassProperty) {
@@ -416,11 +421,17 @@ diff --git a/Classes/Utility/Runtime/Objc/Reflection/FLEXProperty.m b/Classes/Ut
 +                    [NSString stringWithFormat:@"%@ -%@", targetClass, self.likelyGetterString]);
                  return nil;
              }
+-            return [FLEXRuntimeUtility performSelector:self.likelyGetter onObject:target];
 +            FLEXPatchDetailTrace(@"detail.property.getter_begin",
 +                [NSString stringWithFormat:@"%@ -%@", targetClass, self.likelyGetterString]);
-             return [FLEXRuntimeUtility performSelector:self.likelyGetter onObject:target];
++            id value = [FLEXRuntimeUtility performSelector:self.likelyGetter onObject:target];
++            FLEXPatchDetailTrace(@"detail.property.getter_done",
++                [NSString stringWithFormat:@"%@ -%@ value=%@", targetClass, self.likelyGetterString,
++                    value ? NSStringFromClass(object_getClass(value)) : @"nil"]);
++            return value;
          }
      }
+ 
 diff --git a/Classes/Utility/Runtime/FLEXRuntimeUtility.m b/Classes/Utility/Runtime/FLEXRuntimeUtility.m
 --- a/Classes/Utility/Runtime/FLEXRuntimeUtility.m
 +++ b/Classes/Utility/Runtime/FLEXRuntimeUtility.m
