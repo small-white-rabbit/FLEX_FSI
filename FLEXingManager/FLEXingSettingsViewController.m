@@ -8,6 +8,7 @@
 #import "FLEXingUsageViewController.h"
 #import "FLEXingInjectionDiagnosticsViewController.h"
 #import "FLEXingNetworkPermission.h"
+#import "FLEXingImportPresenter.h"
 #import "../Patches/FLEXingRuleModel.h"
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingAppConfig.h"
@@ -42,6 +43,7 @@ static NSString *FLEXingBuildDateString(void) {
 
 @interface FLEXingSettingsViewController ()
 @property (nonatomic, strong) UISwitch *systemAppsSwitch;
+@property (nonatomic, strong) UISwitch *autoImportSwitch;
 @end
 
 @implementation FLEXingSettingsViewController
@@ -149,6 +151,10 @@ static NSString *FLEXingBuildDateString(void) {
 
 - (void)systemAppsSwitchChanged:(UISwitch *)sender {
     [NSUserDefaults.standardUserDefaults setBool:sender.isOn forKey:@"FLEXingPrefsShowSystemApps"];
+}
+
+- (void)autoImportSwitchChanged:(UISwitch *)sender {
+    [FLEXingImportPresenter setExternalImportAutoCommit:sender.isOn];
 }
 
 - (void)persistPreferences:(NSMutableDictionary *)preferences {
@@ -266,7 +272,7 @@ static NSString *FLEXingBuildDateString(void) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case 0: return 2;   // Hook 引擎策略 / FLEX UI 加载时机
+        case 0: return 3;   // Hook 引擎策略 / FLEX UI 加载时机 / 外部打开直接导入
         case 1: return 3;   // 显示系统应用 / 添加应用 / 全部关闭
         case 2: return 2;   // 权限状态 / 刷新网络权限
         case 3: return 4;   // 本地规则文件 / 偏好设置文件 / 规则检查 / 注入诊断
@@ -300,6 +306,19 @@ static NSString *FLEXingBuildDateString(void) {
             cell.textLabel.text = @"FLEX UI 加载时机";
             cell.accessoryView = [self dropdownButtonWithTitle:FLEXingExplorerLoadTriggerShortName(FLEXingGetDefaultExplorerLoadTrigger())
                                                        actions:[self loadTriggerActions]];
+        } else if (indexPath.row == 2) {
+            cell.textLabel.text = @"用 FLEXing 打开直接导入";
+            cell.detailTextLabel.text = @"关闭后外部打开先进入预览逐条确认；新规则默认停用";
+            cell.detailTextLabel.numberOfLines = 2;
+            cell.detailTextLabel.lineBreakMode = NSLineBreakByWordWrapping;
+            if (!self.autoImportSwitch) {
+                self.autoImportSwitch = [[UISwitch alloc] init];
+                [self.autoImportSwitch addTarget:self
+                                          action:@selector(autoImportSwitchChanged:)
+                                forControlEvents:UIControlEventValueChanged];
+            }
+            self.autoImportSwitch.on = [FLEXingImportPresenter externalImportAutoCommit];
+            cell.accessoryView = self.autoImportSwitch;
         }
         return cell;
     }

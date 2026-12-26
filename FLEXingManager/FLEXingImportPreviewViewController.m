@@ -5,6 +5,7 @@
 
 #import "FLEXingImportPreviewViewController.h"
 #import "FLEXingDesignSystem.h"
+#import "FLEXingImportPresenter.h"
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Shared/FLEXingUIStyle.h"
 #import "../Shared/FLEXingNoticePanel.h"
@@ -59,7 +60,17 @@ static NSString * const FLEXingImportPreviewCellIdentifier = @"FLEXingImportPrev
                                                           style:UIBarButtonItemStylePlain
                                                          target:self
                                                          action:@selector(toggleSelectAll)];
-    self.navigationItem.leftBarButtonItem = self.selectAllItem;
+    if (self.onDismiss) {
+        // 模态呈现时左上角留给「取消」，全选放到右上角导入按钮左侧。
+        self.navigationItem.leftBarButtonItem =
+            [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+                                                          target:self
+                                                          action:@selector(cancelTapped)];
+        self.navigationItem.rightBarButtonItems = @[self.importItem, self.selectAllItem];
+    } else {
+        self.navigationItem.leftBarButtonItem = self.selectAllItem;
+        self.navigationItem.rightBarButtonItem = self.importItem;
+    }
 
     [self updateActionItems];
     // 与注入侧 FLEX 面板保持同一套字体/颜色（全选 / 导入）。
@@ -184,38 +195,29 @@ static NSString * const FLEXingImportPreviewCellIdentifier = @"FLEXingImportPrev
 
 #pragma mark - Import
 
+- (void)cancelTapped {
+    if (self.onDismiss) {
+        self.onDismiss();
+    } else {
+        [self.navigationController popViewControllerAnimated:YES];
+    }
+}
+
 - (void)importTapped {
     NSArray<FLEXingRule *> *selected = [self selectedRules];
     if (selected.count == 0) return;
 
-    NSMutableArray<FLEXingRule *> *merged =
-        [[[FLEXingRuleStore sharedStore] allLocalRules] mutableCopy] ?: [NSMutableArray array];
-    NSUInteger added = 0;
-    NSUInteger updated = 0;
-
-    for (FLEXingRule *rule in selected) {
-        NSInteger existingIndex = FLEXingIndexOfMatchingRule(rule, merged);
-        if (existingIndex >= 0) {
-            FLEXingRule *existing = merged[(NSUInteger)existingIndex];
-            // 同 UUID 或同目标视为更新：保留原 UUID、名称，以及本地的启停 / 置顶状态，
-            // 避免导入把用户已经调好的开关和排序覆盖掉。
-            rule.ruleUUID = existing.ruleUUID;
-            if (rule.name.length == 0) rule.name = existing.name;
-            rule.enabled = existing.enabled;
-            rule.pinned = existing.pinned;
-            merged[(NSUInteger)existingIndex] = rule;
-            updated += 1;
-        } else {
-            [merged addObject:rule];
-            added += 1;
-        }
-    }
-
+    // 与自动导入共用同一份合并口径；预览模式按导入原样保留启用状态。
     NSError *saveError = nil;
-    if (![[FLEXingRuleStore sharedStore] saveLocalRules:merged error:&saveError]) {
+    NSDictionary *result = [FLEXingImportPresenter commitMethodRules:selected
+                                                     disableNewRules:NO
+                                                               error:&saveError];
+    if (!result) {
         [self showAlert:@"导入失败" message:saveError.localizedDescription ?: @"规则文件写入失败。"];
         return;
     }
+    NSUInteger added = [result[@"added"] unsignedIntegerValue];
+    NSUInteger updated = [result[@"updated"] unsignedIntegerValue];
 
     NSString *skippedPart = self.skippedCount > 0
         ? [NSString stringWithFormat:@"，跳过 %lu 条", (unsigned long)self.skippedCount] : @"";
@@ -234,7 +236,7 @@ static NSString * const FLEXingImportPreviewCellIdentifier = @"FLEXingImportPrev
 
     __weak typeof(self) weakSelf = self;
     FLEXingShowConfirm(@"导入完成", message, @"好", nil, NO, ^{
-        [weakSelf.navigationController popViewControllerAnimated:YES];
+        [weakSelf cancelTapped];
     });
 }
 
