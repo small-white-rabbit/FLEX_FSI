@@ -2429,6 +2429,10 @@ def main() -> int:
           "handleFlexingURL:" in coord_h and "scanFallbackInboxes" in coord_h and
           "noteUIReady" in coord_h and "FLEXingImportPathAllowed" in coord_m,
           "FLEXingImportCoordinator 缺少去重、队列、UI 就绪门控、兜底扫描或路径白名单")
+    # C 函数不能包在 ObjC 方括号里当语句调用（Ubuntu clang 11 会报 expected identifier）
+    check("FLEXingImportInboxEnsureDirectory(&error);" in coord_m and
+          "[FLEXingImportInboxEnsureDirectory(&error)]" not in coord_m,
+          "FLEXingImportCoordinator.m 把 C 函数误写成 ObjC 方括号调用")
     check("UIApplicationLaunchOptionsURLKey" in appdel_m and
           "manager.import.probe.launch" in appdel_m and "manager.import.probe.openurl" in appdel_m and
           "enqueueFileURL:" in appdel_m and "handleFlexingURL:" in appdel_m and

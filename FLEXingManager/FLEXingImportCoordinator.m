@@ -78,7 +78,7 @@ static BOOL FLEXingImportPathAllowed(NSString *path) {
 
 - (void)prepareImportDirectories {
     NSError *error = nil;
-    [FLEXingImportInboxEnsureDirectory(&error)];
+    FLEXingImportInboxEnsureDirectory(&error);
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     if (docs.length == 0) return;
     NSString *importDir = [docs stringByAppendingPathComponent:@"Import"];
