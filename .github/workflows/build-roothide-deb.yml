@@ -81,6 +81,8 @@ jobs:
       # 只改文件名与标题，deb 内部控制字段（Package/Version/Architecture）保持不变。
       TEST_PREFIX: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST' || '' }}
       TEST_TITLE_PREFIX: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST ' || '' }}
+      # 注入 App 的 CFBundleShortVersionString，让「关于 → 版本」显示 3.10.0-TEST
+      FLEXING_VERSION_LABEL: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && '-TEST' || '' }}
     timeout-minutes: 45
 
     steps:

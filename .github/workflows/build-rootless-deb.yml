@@ -25,6 +25,8 @@ jobs:
       # test 分支产物与正式发布区分：deb 文件名加 TEST 前缀，Release 标题加 "TEST "。
       TEST_PREFIX: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST' || '' }}
       TEST_TITLE_PREFIX: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST ' || '' }}
+      # 注入 App 的 CFBundleShortVersionString，让「关于 → 版本」显示 3.10.0-TEST
+      FLEXING_VERSION_LABEL: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && '-TEST' || '' }}
 
     steps:
       - name: Checkout

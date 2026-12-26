@@ -2461,10 +2461,11 @@ def main() -> int:
     wf_rootless = (ROOT / ".github/workflows/build-rootless-deb.yml").read_text(encoding="utf-8")
     for wf, label in ((wf_root, "roothide"), (wf_rootless, "rootless")):
         check("TEST_PREFIX" in wf and "TEST_TITLE_PREFIX" in wf and
+              "FLEXING_VERSION_LABEL" in wf and "'-TEST'" in wf and
               "github.ref == 'refs/heads/test'" in wf and
               '${TEST_PREFIX}$(basename "$deb")' in wf and
               "name: ${{ env.TEST_TITLE_PREFIX }}" in wf,
-              f"{label} 工作流缺少 test 分支的 TEST 包名前缀或 Release 标题前缀")
+              f"{label} 工作流缺少 test 分支的 TEST 包名前缀、Release 标题前缀或关于页版本标识")
     check("      - test\n" in wf_root,
           "roothide 工作流 push 分支未包含 test")
     check("FLEXING_VERSION_LABEL" in mk and "CFBundleShortVersionString" in mk and
