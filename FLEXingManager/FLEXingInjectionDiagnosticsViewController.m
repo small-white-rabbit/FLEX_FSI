@@ -13,58 +13,74 @@
 #import "FLEXingInjectionDiagnosticsViewController.h"
 #import "FLEXingDesignSystem.h"
 #import "../Shared/FLEXingConfig.h"
+#import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import <UIKit/UIKit.h>
+#import <stdio.h>
+#import <string.h>
+#import <time.h>
 
 static NSString * const FLEXingDiagCategorySuccess = @"success";
 static NSString * const FLEXingDiagCategorySkipped = @"skipped";
 static NSString * const FLEXingDiagCategoryInterrupted = @"interrupted";
 
+/// 上次成功解析的会话列表：再次进入诊断页时先立即展示，后台刷新完成后再替换。
+static NSArray<NSDictionary *> *gFLEXingDiagCachedSessions = nil;
+
 #pragma mark - 时间与格式
 
-static NSDateFormatter *FLEXingDiagTraceDateFormatter(void) {
+/// trace 的时间只有「月-日 时:分:秒.毫秒」（没有年份）。补上当前年份：
+/// 补完后若比现在晚超过一天（跨年时读到 12-31 的旧记录），回退一年。
+/// 直接 C 解析 + mktime：每行都建 NSDateFormatter / NSCalendar 会让几千行 trace 解析明显变慢。
+static NSDate *FLEXingDiagParseTraceDate(NSString *timeText) {
+    if (timeText.length == 0) return nil;
+    int month = 0, day = 0, hour = 0, minute = 0, second = 0, millisecond = 0;
+    if (sscanf(timeText.UTF8String ?: "", "%d-%d %d:%d:%d.%d",
+               &month, &day, &hour, &minute, &second, &millisecond) != 6) {
+        return nil;
+    }
+    if (month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
+        return nil;
+    }
+    time_t now = time(NULL);
+    struct tm nowParts;
+    localtime_r(&now, &nowParts);
+    struct tm parts;
+    memset(&parts, 0, sizeof(parts));
+    parts.tm_year = nowParts.tm_year;
+    parts.tm_mon = month - 1;
+    parts.tm_mday = day;
+    parts.tm_hour = hour;
+    parts.tm_min = minute;
+    parts.tm_sec = second;
+    parts.tm_isdst = -1;
+    time_t timestamp = mktime(&parts);
+    if (timestamp == (time_t)-1) return nil;
+    if ((double)timestamp - (double)now > 24 * 60 * 60) {
+        parts.tm_year = nowParts.tm_year - 1;
+        parts.tm_isdst = -1;
+        time_t previousYear = mktime(&parts);
+        if (previousYear != (time_t)-1) timestamp = previousYear;
+    }
+    return [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)timestamp + millisecond / 1000.0];
+}
+
+static NSDateFormatter *FLEXingDiagClockFormatter(void) {
     static NSDateFormatter *formatter = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         formatter = [NSDateFormatter new];
         formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-        formatter.dateFormat = @"MM-dd HH:mm:ss.SSS";
+        formatter.dateFormat = @"HH:mm:ss";
     });
     return formatter;
-}
-
-/// trace 的时间只有「月-日 时:分:秒.毫秒」（没有年份）。补上当前年份：
-/// 补完后若比现在晚超过一天（跨年时读到 12-31 的旧记录），回退一年。
-static NSDate *FLEXingDiagParseTraceDate(NSString *timeText) {
-    if (timeText.length == 0) return nil;
-    NSDate *raw = [FLEXingDiagTraceDateFormatter() dateFromString:timeText];
-    if (!raw) return nil;
-    NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
-    calendar.timeZone = [NSTimeZone localTimeZone];
-    NSDateComponents *nowYear = [calendar components:NSCalendarUnitYear fromDate:[NSDate date]];
-    NSDateComponents *parts = [calendar components:(NSCalendarUnitMonth | NSCalendarUnitDay |
-                                                    NSCalendarUnitHour | NSCalendarUnitMinute |
-                                                    NSCalendarUnitSecond)
-                                         fromDate:raw];
-    parts.year = nowYear.year;
-    parts.timeZone = [NSTimeZone localTimeZone];
-    NSDate *fixed = [calendar dateFromComponents:parts];
-    if (!fixed) return raw;
-    if ([fixed timeIntervalSinceNow] > 24 * 60 * 60) {
-        parts.year = nowYear.year - 1;
-        NSDate *previousYear = [calendar dateFromComponents:parts];
-        if (previousYear) fixed = previousYear;
-    }
-    return fixed;
 }
 
 /// 2.3.64：列表时间精确到秒（HH:mm:ss），trace 本身带毫秒但列表只展示到秒。
 static NSString *FLEXingDiagClockLabel(NSDate *date) {
     if (![date isKindOfClass:NSDate.class]) return @"--:--:--";
-    NSDateFormatter *formatter = [NSDateFormatter new];
-    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    formatter.dateFormat = @"HH:mm:ss";
-    return [formatter stringFromDate:date] ?: @"--:--:--";
+    return [FLEXingDiagClockFormatter() stringFromDate:date] ?: @"--:--:--";
 }
 
 static NSString *FLEXingDiagDayTitle(NSDate *date) {
@@ -74,10 +90,32 @@ static NSString *FLEXingDiagDayTitle(NSDate *date) {
     if ([calendar isDateInYesterday:date]) return @"昨天";
     NSDateComponents *nowYear = [calendar components:NSCalendarUnitYear fromDate:[NSDate date]];
     NSDateComponents *dateYear = [calendar components:NSCalendarUnitYear fromDate:date];
-    NSDateFormatter *formatter = [NSDateFormatter new];
-    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    static NSDateFormatter *formatter = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        formatter = [NSDateFormatter new];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    });
     formatter.dateFormat = (nowYear.year == dateYear.year) ? @"MM-dd" : @"yyyy-MM-dd";
     return [formatter stringFromDate:date] ?: @"更早";
+}
+
+/// 用管理端已经枚举并缓存的 App 列表取显示名，避免每个 bundle 都调一次
+/// LSApplicationProxy（首次打开诊断页时逐个跨进程查询很慢）。
+static NSDictionary<NSString *, NSString *> *FLEXingDiagAppNameMap(void) {
+    static NSDictionary<NSString *, NSString *> *map = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
+        NSArray<FLEXingAppInfo *> *apps = [FLEXingAppEnumerator installedApplications] ?: @[];
+        for (FLEXingAppInfo *info in apps) {
+            if (info.bundleIdentifier.length && info.displayName.length) {
+                names[info.bundleIdentifier] = info.displayName;
+            }
+        }
+        map = [names copy];
+    });
+    return map;
 }
 
 static NSString *FLEXingDiagAppNameForBundle(NSString *bundleIdentifier) {
@@ -152,6 +190,8 @@ static NSDictionary *FLEXingDiagParseTraceLine(NSString *line) {
 
 static NSString *FLEXingDiagExtractToken(NSString *detail, NSString *prefix) {
     if (detail.length == 0 || prefix.length == 0) return nil;
+    // 绝大多数 trace 行没有 launch=，先做子串判断避免每行都拆分数组。
+    if ([detail rangeOfString:prefix].location == NSNotFound) return nil;
     NSArray<NSString *> *tokens = [detail componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     for (NSString *token in tokens) {
         if ([token hasPrefix:prefix]) {
@@ -417,7 +457,8 @@ static NSArray<NSDictionary *> *FLEXingDiagFinalizeSessions(NSArray<NSDictionary
         NSMutableDictionary *session = [raw mutableCopy];
         FLEXingDiagClassifySession(session);
         NSString *bundle = session[@"bundle"] ?: @"";
-        NSString *appName = FLEXingDiagAppNameForBundle(bundle);
+        NSString *mappedName = FLEXingDiagAppNameMap()[bundle];
+        NSString *appName = mappedName.length ? mappedName : FLEXingDiagAppNameForBundle(bundle);
         if (([appName isEqualToString:bundle] || appName.length == 0) &&
             [session[@"proc"] isKindOfClass:NSString.class] && [session[@"proc"] length] > 0 &&
             ![session[@"proc"] isEqualToString:@"(none)"]) {
@@ -941,6 +982,11 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
         [_tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
 
+    if (gFLEXingDiagCachedSessions.count > 0) {
+        _sessions = gFLEXingDiagCachedSessions;
+        [self rebuildSections];
+        [_tableView reloadData];
+    }
     [self reloadData];
 }
 
@@ -972,6 +1018,7 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
             if (!strongSelf) return;
             strongSelf->_loading = NO;
             strongSelf->_sessions = recent;
+            gFLEXingDiagCachedSessions = recent;
             [strongSelf rebuildSections];
             [strongSelf->_tableView reloadData];
         });
@@ -1102,8 +1149,11 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
     }
 
     if ([self showingPlaceholder]) {
-        cell.textLabel.text = @"暂无启动记录";
-        cell.detailTextLabel.text = @"启动 trace 恒开，无需开关。彻底退出目标 App 后重新打开，再回本页刷新；并确认目标 App 已在「应用加载」里授权。页面底部「排查」可看各容器是否有 trace 文件与写入路径自检。";
+        BOOL loading = _loading;
+        cell.textLabel.text = loading ? @"正在读取启动记录…" : @"暂无启动记录";
+        cell.detailTextLabel.text = loading
+            ? @"正在扫描各 App 容器里的启动 trace"
+            : @"启动 trace 恒开，无需开关。彻底退出目标 App 后重新打开，再回本页刷新；并确认目标 App 已在「应用加载」里授权。页面底部「排查」可看各容器是否有 trace 文件与写入路径自检。";
         cell.detailTextLabel.numberOfLines = 0;
         return cell;
     }
@@ -1166,6 +1216,8 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             FLEXingClearLaunchTrace();
             dispatch_async(dispatch_get_main_queue(), ^{
+                gFLEXingDiagCachedSessions = nil;
+                strongSelf->_sessions = nil;
                 FLEXingShowNotice(@"已清空", @"请从后台彻底退出目标 App，重新打开后回到本页刷新。");
                 [strongSelf reloadData];
             });

@@ -396,7 +396,8 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_selectedIconsChanged:)
                                                     name:UIApplicationDidBecomeActiveNotification object:nil];
     });
-    [self synchronizeSelectedApplicationIcons];
+    // 首轮同步交给首页刷新（后台读完规则后统一执行），避免启动阶段主线程提前触发
+    // 规则存储初始化；这里只负责注册通知，后续规则变化由通知驱动同步。
 }
 
 + (void)_selectedIconsChanged:(NSNotification *)notification {

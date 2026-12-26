@@ -144,9 +144,13 @@ static NSString *FLEXingSubscriptionUserAgent(void) {
 - (void)start {
     if (self.started) return;
     self.started = YES;
-    // 蜂窝数据 / WLAN 权限：确保系统已经为 FLEXing 建立数据允许策略记录并开始监听权限状态。
-    [[FLEXingNetworkPermission sharedPermission] startMonitoring];
-    [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
+    // 蜂窝数据 / WLAN 权限：登记策略会同步走 CommCenter XPC，不能卡在启动首帧前。
+    // 推迟到首帧之后再开始监听并登记（AppDelegate 的授权询问在更晚时间触发）。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [[FLEXingNetworkPermission sharedPermission] startMonitoring];
+        [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
+    });
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(applicationDidBecomeActive:)
                                                  name:UIApplicationDidBecomeActiveNotification

@@ -264,11 +264,6 @@ static NSString *FLEXingBuildDateString(void) {
     }
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section != 2) return nil;
-    return @"FLEXing 是用 dpkg 安装的越狱 App，不走 App Store 安装流程时系统可能不会自动在「设置 → 蜂窝网络 / WLAN → 使用 WLAN 与蜂窝网络的 App」里登记它，蜂窝数据请求也会被拒绝（报 A data connection is not currently allowed.）。点「刷新网络权限」会以系统设置同款通道让 CommCenter 为 FLEXing 建立数据允许策略记录并触发「允许 FLEXing 使用数据？」询问；之后系统设置列表里应能看到 FLEXing 并切换 WLAN / 蜂窝数据。";
-}
-
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 2;   // Hook 引擎策略 / FLEX UI 加载时机

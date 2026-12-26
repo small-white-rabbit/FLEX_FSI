@@ -7,6 +7,7 @@
 #import "Shared/FLEXingConfig.h"
 #import "Shared/FLEXingNetworkRuleStore.h"
 #import <sys/stat.h>
+#import <string.h>
 #import <unistd.h>
 #import <errno.h>
 #import <stdio.h>
@@ -74,6 +75,15 @@ NSString * const FLEXingRuleStoreDidReloadNotification = @"com.roothide.flexpatc
 @property (nonatomic, strong) NSDate *outcomeIndexMTime;
 /// 扫描批次内节流：1 秒内复用索引，避免每个候选都 stat 全部容器路径（ads 卡顿成因）。
 @property (nonatomic) NSTimeInterval outcomeIndexCheckedAt;
+/// 管理端最近一次从磁盘加载的规则文件身份（路径 + dev/ino/size/mtime）。
+/// 文件未变化且没有待落盘启停改动时，重复 reloadFromDisk 直接跳过 JSON 解析。
+@property (nonatomic, copy) NSString *lastLoadedRuleFilePath;
+@property (nonatomic, assign) BOOL hasLoadedRuleFileIdentity;
+@property (nonatomic, assign) unsigned long long lastLoadedRuleFileDev;
+@property (nonatomic, assign) unsigned long long lastLoadedRuleFileIno;
+@property (nonatomic, assign) unsigned long long lastLoadedRuleFileSize;
+@property (nonatomic, assign) long long lastLoadedRuleFileMtimeSec;
+@property (nonatomic, assign) long long lastLoadedRuleFileMtimeNsec;
 + (NSString *)processLocalRulesPath;
 + (NSString *)processDiagnosticPath;
 + (NSString *)processOutcomeHistoryPath;
@@ -85,6 +95,7 @@ NSString * const FLEXingRuleStoreDidReloadNotification = @"com.roothide.flexpatc
 - (NSMutableArray<FLEXingRule *> *)_loadRulesFromPath:(NSString *)path
                                           readError:(NSError *__autoreleasing *)readError;
 - (NSMutableArray<FLEXingRule *> *)_loadNewestRulesFromCandidates:(NSArray<NSString *> *)candidates;
+- (NSString *)_newestRulesPathFromCandidates:(NSArray<NSString *> *)candidates;
 + (NSDate *)_newestModificationDateForCandidates:(NSArray<NSString *> *)candidates;
 /// 把内存里「还没落盘的启停值」覆盖到另一份规则列表上（按 UUID 对齐，只覆盖 enabled）。
 /// 磁盘重载与容器导入都要经过这一步，避免旧快照把用户刚点的启停改回去。
@@ -679,6 +690,30 @@ static NSString * const FLEXingContainerRulesRelativePath =
     NSRecursiveLock *ioLock = FLEXingRuleIOLock();
     [ioLock lock];
 
+#ifdef FLEXING_MANAGER_APP
+    // 管理端只读共享文件一份数据源：文件身份（路径 + dev/ino/size/mtime）没变、
+    // 且没有待落盘的启停改动时，直接复用内存快照，跳过重复的 2.7MB JSON 解析。
+    if ([FLEXingRuleStore processLocalRulesPath].length == 0 && !_hasPendingEnabledChanges) {
+        NSString *newestPath = [self _newestRulesPathFromCandidates:[FLEXingRuleStore localRulesPathCandidates]];
+        struct stat st;
+        memset(&st, 0, sizeof(st));
+        BOOL statOK = newestPath.length > 0 && stat(newestPath.fileSystemRepresentation, &st) == 0;
+        BOOL absent = newestPath.length == 0;
+        if (_hasLoadedRuleFileIdentity &&
+            ((absent && _lastLoadedRuleFilePath.length == 0) ||
+             (statOK &&
+              [newestPath isEqualToString:_lastLoadedRuleFilePath] &&
+              _lastLoadedRuleFileDev == (unsigned long long)st.st_dev &&
+              _lastLoadedRuleFileIno == (unsigned long long)st.st_ino &&
+              _lastLoadedRuleFileSize == (unsigned long long)st.st_size &&
+              _lastLoadedRuleFileMtimeSec == (long long)st.st_mtimespec.tv_sec &&
+              _lastLoadedRuleFileMtimeNsec == (long long)st.st_mtimespec.tv_nsec))) {
+            [ioLock unlock];
+            return;
+        }
+    }
+#endif
+
     NSMutableArray<FLEXingRule *> *reloaded =
         [self _loadRulesFromCandidates:[FLEXingRuleStore localRulesPathCandidates]
                              localPath:[FLEXingRuleStore processLocalRulesPath]];
@@ -712,6 +747,31 @@ static NSString * const FLEXingContainerRulesRelativePath =
     }
     [self _replaceLocalRulesPreservingPendingEnabled:reloaded];
     [_lock unlock];
+#endif
+
+#ifdef FLEXING_MANAGER_APP
+    if ([FLEXingRuleStore processLocalRulesPath].length == 0) {
+        NSString *newestPath = [self _newestRulesPathFromCandidates:[FLEXingRuleStore localRulesPathCandidates]];
+        struct stat st;
+        memset(&st, 0, sizeof(st));
+        if (newestPath.length == 0) {
+            _hasLoadedRuleFileIdentity = YES;
+            _lastLoadedRuleFilePath = @"";
+            _lastLoadedRuleFileDev = 0;
+            _lastLoadedRuleFileIno = 0;
+            _lastLoadedRuleFileSize = 0;
+            _lastLoadedRuleFileMtimeSec = 0;
+            _lastLoadedRuleFileMtimeNsec = 0;
+        } else if (stat(newestPath.fileSystemRepresentation, &st) == 0) {
+            _hasLoadedRuleFileIdentity = YES;
+            _lastLoadedRuleFilePath = [newestPath copy];
+            _lastLoadedRuleFileDev = (unsigned long long)st.st_dev;
+            _lastLoadedRuleFileIno = (unsigned long long)st.st_ino;
+            _lastLoadedRuleFileSize = (unsigned long long)st.st_size;
+            _lastLoadedRuleFileMtimeSec = (long long)st.st_mtimespec.tv_sec;
+            _lastLoadedRuleFileMtimeNsec = (long long)st.st_mtimespec.tv_nsec;
+        }
+    }
 #endif
 
     [ioLock unlock];
@@ -818,9 +878,7 @@ static NSString * const FLEXingContainerRulesRelativePath =
     return result;
 }
 
-// 多个候选同时存在时（历史遗留的 jbroot 副本 + 新写入的真实路径副本），
-// 取修改时间最新的那份，保证 App 与注入侧读到同一份规则。
-- (NSMutableArray<FLEXingRule *> *)_loadNewestRulesFromCandidates:(NSArray<NSString *> *)candidates {
+- (NSString *)_newestRulesPathFromCandidates:(NSArray<NSString *> *)candidates {
     NSFileManager *fileManager = [NSFileManager defaultManager];
     NSString *newestPath = nil;
     NSDate *newestDate = nil;
@@ -834,7 +892,13 @@ static NSString * const FLEXingContainerRulesRelativePath =
             newestDate = modified;
         }
     }
+    return newestPath;
+}
 
+// 多个候选同时存在时（历史遗留的 jbroot 副本 + 新写入的真实路径副本），
+// 取修改时间最新的那份，保证 App 与注入侧读到同一份规则。
+- (NSMutableArray<FLEXingRule *> *)_loadNewestRulesFromCandidates:(NSArray<NSString *> *)candidates {
+    NSString *newestPath = [self _newestRulesPathFromCandidates:candidates];
     if (newestPath.length == 0) {
         return [NSMutableArray array];
     }

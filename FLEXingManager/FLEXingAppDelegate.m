@@ -25,6 +25,9 @@
 // 本进程写盘 → Darwin 通知 → 再次导入，会形成自激回路：导入读到的容器镜像比刚写的
 // 共享文件旧，容易把启停改回旧值。用一个短时间窗识别「自己写的回声」。
 static BOOL FLEXingManagerSyncDeferred = NO;
+/// 首帧后的启动重任务是否已经启动：applicationDidBecomeActive 启动时会先于它触发，
+/// 用它避免把规则导入 / 网络同步 / 权限登记在首帧前重复执行一遍。
+static BOOL FLEXingManagerLaunchTasksCompleted = NO;
 
 static void FLEXingManagerSyncRulesFromContainers(void) {
     [FLEXingRuleStore syncRulesInBackgroundWithCompletion:^(NSUInteger imported) {
@@ -193,7 +196,6 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     NSSetUncaughtExceptionHandler(&FLEXingManagerUncaughtExceptionHandler);
-    [FLEXingAppIconLoader startManagingSelectedApplicationIcons];
 
     // 分享面板「更多」闪退的定点修复：本进程拿不到 Metal 设备（IOServiceOpen
     // 开 IOAccelDevice 返回 kIOReturnNotPermitted → CoreImage 回退 EAGL →
@@ -215,20 +217,6 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     self.window.rootViewController = [[FLEXingTabBarController alloc] init];
     [self.window makeKeyAndVisible];
 
-    // 独立网络规则订阅：启动到期检查定时器并监听回前台（手动更新入口在订阅管理页）。
-    [[FLEXingManagerNetworkSubscriptionManager sharedManager] start];
-
-    // 蜂窝数据 / WLAN 权限（越狱 App 专用补全）：dpkg 安装的 App 不走 App Store 流程，
-    // 系统可能不会自动在「设置 → 蜂窝网络 / WLAN」里登记 FLEXing，蜂窝下订阅更新会报
-    // “A data connection is not currently allowed.”。启动时监听授权状态、主动让
-    // CommCenter 建立数据允许策略记录，并在首帧后触发一次系统授权询问。
-    [[FLEXingNetworkPermission sharedPermission] startMonitoring];
-    [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [FLEXingNetworkPermission requestSystemAuthorizationPrompt];
-    });
-
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                     (__bridge const void *)(self),
                                     FLEXingManagerRulesChangedCallback,
@@ -248,45 +236,39 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     }
 
     // 先建立共享规则文件：目标 App 容器受沙盒保护读不了，只能靠这份文件同步。
+    // 候选路径已按进程缓存，这里只剩几次 stat，开销可忽略。
     [FLEXingRuleStore prepareSharedRuleStorage];
-    // 内置智能扩展包自动安装 / 对齐版本（免手动导入，后台执行不拖慢首屏）。
-    FLEXingManagerAutoSyncBuiltInPacks();
 
-    // 启动即 dump，便于和注入侧日志对比定位规则落点。
-    // 容器导入与诊断 dump 都可能扫全部 App 容器，放到首帧之后的后台执行，避免拖慢启动。
-    void (^registerRuleBundles)(void) = ^{
-        NSArray<FLEXingRule *> *localRules = [[FLEXingRuleStore sharedStore] allLocalRules] ?: @[];
-        NSMutableArray<NSString *> *ruleBundles = [NSMutableArray array];
-        for (FLEXingRule *rule in localRules) {
-            NSString *bundleID = rule.bundleIdentifier ?: @"";
-            if (bundleID.length && ![ruleBundles containsObject:bundleID]) {
-                [ruleBundles addObject:bundleID];
-            }
-        }
-        FLEXingRegisterBundlesForPatches(ruleBundles);
-    };
-
-    // 1.7.28：注入侧从「默认放行」改成「必须显式授权」。这里做一次性兼容迁移，
-    // 把「有规则但 Applications 里没有条目」的 App 补登记为显式授权，
-    // 保证升级后用户已有的规则不会突然失效。只补不覆盖，首页另有兜底。
-    registerRuleBundles();
-    [FLEXingRuleStore syncRulesInBackgroundWithCompletion:^(NSUInteger imported) {
-        if (imported > 0) registerRuleBundles();
-        CFNotificationCenterPostNotification(CFNotificationCenterGetLocalCenter(),
-                                             (__bridge CFStringRef)FLEXingManagerRulesDidSyncNotification,
-                                             NULL, NULL, YES);
-    }];
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        [FLEXingRuleStore diagnosticDump];
-    });
-    // 启动时把各 App 容器里由 FLEX 面板添加的网络规则镜像并入共享文件。
-    FLEXingManagerSyncNetworkRulesFromContainers();
-    FLEXingManagerSyncAdMemoryPublicLibrary();
-
-    // 应用枚举要遍历多个 bundle 目录，首次较慢。启动后在后台预热缓存，
-    // 用户点「+」进入应用列表时通常已可直接命中，不再等待扫描。
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        [FLEXingAppEnumerator installedApplications];
+    // 首帧之后再做重任务：蜂窝权限的同步 XPC、规则导入 / 诊断 dump、内置包对齐、
+    // 网络规则与记忆同步、应用枚举都会占用主线程或磁盘 IO，放在首帧前会直接拉长
+    // 开屏白屏。推迟到首帧渲染完成后再统一启动。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        FLEXingManagerLaunchTasksCompleted = YES;
+        // 只注册图标变化通知；首轮图标同步由首页刷新统一完成，避免主线程提前读规则。
+        [FLEXingAppIconLoader startManagingSelectedApplicationIcons];
+        // 独立网络规则订阅：启动到期检查定时器并监听回前台（手动更新入口在订阅管理页）。
+        // start 内部会把蜂窝权限登记再推迟到首帧之后，避免主线程同步 XPC。
+        [[FLEXingManagerNetworkSubscriptionManager sharedManager] start];
+        // 内置智能扩展包自动安装 / 对齐版本（免手动导入，后台执行不拖慢首屏）。
+        FLEXingManagerAutoSyncBuiltInPacks();
+        // 容器导入 / 诊断 dump 都可能扫全部 App 容器，后台执行。
+        FLEXingManagerSyncRulesFromContainers();
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            [FLEXingRuleStore diagnosticDump];
+        });
+        // 启动时把各 App 容器里由 FLEX 面板添加的网络规则镜像并入共享文件。
+        FLEXingManagerSyncNetworkRulesFromContainers();
+        FLEXingManagerSyncAdMemoryPublicLibrary();
+        // 应用枚举要遍历多个 bundle 目录，首次较慢；后台预热缓存，用户点「+」时通常已命中。
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            [FLEXingAppEnumerator installedApplications];
+        });
+        // 蜂窝数据 / WLAN 权限（越狱 App 专用补全）：等权限登记完成后再触发系统授权询问。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [FLEXingNetworkPermission requestSystemAuthorizationPrompt];
+        });
     });
 
     // flexing:// 路由冷启动：URL 从 launchOptions 进来（此时不会回调
@@ -304,12 +286,19 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
 #pragma mark - flexing:// 路由
 
 - (void)applicationDidBecomeActive:(UIApplication *)application {
+    // 冷启动时本回调早于首帧后的启动任务触发：同步与权限登记都交给启动任务统一做，
+    // 避免首帧前重复扫描容器 / 同步 XPC。
+    if (!FLEXingManagerLaunchTasksCompleted) return;
     // 目标 App 在后台学习的新记忆，回到管理 App 时汇总进公共资料库。
     FLEXingManagerSyncAdMemoryPublicLibrary();
     // 目标 App 里 FLEX 面板添加的网络规则可能落在后台期间，回前台补一次导入。
     FLEXingManagerSyncNetworkRulesFromContainers();
-    // 回前台顺手刷新一次蜂窝数据策略记录（用户在系统设置里改过权限后能及时同步）。
-    [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
+    // 回前台刷新蜂窝数据策略记录（用户在系统设置里改过权限后能及时同步）。
+    // 推迟到转场之后再执行，避免主线程同步 XPC 卡住界面。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
+    });
 }
 
 - (BOOL)application:(UIApplication *)application

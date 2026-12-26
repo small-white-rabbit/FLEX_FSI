@@ -281,6 +281,34 @@ def assert_detail_and_icon_safety() -> None:
           "磁盘图标预热必须复用共享渲染缓存")
     check("startManagingSelectedApplicationIcons" in app and "if (saved) [FLEXingAppIconLoader synchronizeSelectedApplicationIcons]" in apps,
           "启动与选择配置成功保存后必须自动预热")
+    settings = (ROOT / "FLEXingManager/FLEXingSettingsViewController.m").read_text(encoding="utf-8")
+    check("titleForFooterInSection" not in settings and "是用 dpkg 安装的越狱 App" not in settings,
+          "网络权限下方不得再展示大段 dpkg/WLAN 说明文字")
+    check("FLEXingManagerLaunchTasksCompleted" in app and "0.25 * NSEC_PER_SEC" in app
+          and app.count("registerAppForCellularUsagePolicy") == 1,
+          "启动重任务与蜂窝权限登记必须推迟到首帧之后，且不得在首帧前重复调用")
+    check("refreshInFlight" in home and "applyCachedHomeSummaryIfAvailable" in home
+          and "saveHomeSummaryCacheWithOrderedBundles" in home,
+          "首页必须用摘要缓存铺首帧，并把规则解析放后台且合并并发刷新")
+    config = (ROOT / "Shared/FLEXingConfig.m").read_text(encoding="utf-8")
+    check("cachedPrefixes" in config and "FLEXingRootPrefixCandidates" in config,
+          "jbroot 候选路径必须按进程缓存，避免反复扫容器目录")
+    rule_store = (ROOT / "Patches/FLEXingRuleStore.m").read_text(encoding="utf-8")
+    check("_newestRulesPathFromCandidates" in rule_store and "lastLoadedRuleFileIno" in rule_store
+          and "st_mtimespec" in rule_store,
+          "规则文件未变化时必须跳过重复 JSON 解析")
+    trace_candidates = config.split("FLEXingLaunchTraceCandidatePaths(void)")[-1].split("FLEXingLaunchTraceContents(void)")[0]
+    check("FLEXingAppContainerPreferencePaths" not in trace_candidates
+          and "defaultWorkspace" not in trace_candidates
+          and "contentsOfDirectoryAtPath:root" in trace_candidates,
+          "启动 trace 候选发现不得调用 LSApplicationWorkspace 枚举全部应用")
+    snippets = config.split("FLEXingLaunchTraceFileSnippets(void)")[-1].split("FLEXingClearLaunchTrace(void)")[0]
+    check("st_mtime" in snippets and "seenInodes" in snippets and "S_ISREG" in snippets,
+          "trace 读取必须跳过过期文件并按 inode 去重")
+    diag = (ROOT / "FLEXingManager/FLEXingInjectionDiagnosticsViewController.m").read_text(encoding="utf-8")
+    check("gFLEXingDiagCachedSessions" in diag and "FLEXingDiagAppNameMap" in diag
+          and "sscanf" in diag and "mktime" in diag and "FLEXingDiagTraceDateFormatter" not in diag,
+          "注入诊断页必须缓存会话、复用 App 名映射并用 C 解析 trace 时间")
 
     # 生命周期模型：有规则 OR 已选保留；总开关状态不影响规则存在；旧请求不能复活缓存。
     retained = set()

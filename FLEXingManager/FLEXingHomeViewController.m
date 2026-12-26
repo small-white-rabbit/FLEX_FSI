@@ -305,6 +305,9 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 @property (nonatomic, strong) UIView *reorderSnapshot;
 @property (nonatomic, strong) NSIndexPath *reorderSourceIndexPath;
 @property (nonatomic, assign) BOOL homeOrderChangedDuringReorder;
+/// 首屏异步刷新状态：后台读规则 / 网络规则，主线程应用结果；并发刷新合并成一次补跑。
+@property (nonatomic, assign) BOOL refreshInFlight;
+@property (nonatomic, assign) BOOL refreshPending;
 @end
 
 @implementation FLEXingHomeViewController
@@ -333,7 +336,9 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     self.reorderGesture.delegate = self;
     [self.tableView addGestureRecognizer:self.reorderGesture];
 
-    [self refreshData];
+    // 首帧先用上次摘要快速铺出列表与状态卡；真正的规则 / 网络规则读取放到后台，
+    // 由 viewWillAppear 的异步刷新完成后热更新，避免首帧前同步解析大 JSON 拉长白屏。
+    [self applyCachedHomeSummaryIfAvailable];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(rulesDidSync:)
@@ -373,12 +378,35 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     // 已安装应用信息用于显示真实名称和图标；后台扫描，避免首屏被枚举阻塞。
     [self loadApplicationInfoIfNeeded];
 
-    // 规则导入已由 AppDelegate 的 Darwin 通知统一处理，这里只重读共享文件，
-    // 不再每次都扫描所有 App 容器（Tab 切换会频繁触发本方法）。
-    FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
-    [store reloadFromDisk];
+    // 规则文件 / 网络规则文件解析放后台，主线程只做轻量统计和 UI 更新。
+    // 刷新期间再有通知进来只记 pending，本轮结束后补跑一次，避免并发重复解析。
+    if (self.refreshInFlight) {
+        self.refreshPending = YES;
+        return;
+    }
+    self.refreshInFlight = YES;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_USER_INITIATED, 0), ^{
+        FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
+        [store reloadFromDisk];
+        NSArray<FLEXingRule *> *localRules = [store allLocalRules] ?: @[];
+        FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
+        [networkStore reloadFromDisk];
+        NSArray<FLEXingNetworkRule *> *networkLocal = [networkStore localRules] ?: @[];
+        NSArray<FLEXingNetworkSubscription *> *subscriptions = [networkStore subscriptions] ?: @[];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.refreshInFlight = NO;
+            [self applyLocalRules:localRules networkRules:networkLocal subscriptions:subscriptions];
+            if (self.refreshPending) {
+                self.refreshPending = NO;
+                [self refreshData];
+            }
+        });
+    });
+}
 
-    NSArray<FLEXingRule *> *localRules = [store allLocalRules] ?: @[];
+- (void)applyLocalRules:(NSArray<FLEXingRule *> *)localRules
+           networkRules:(NSArray<FLEXingNetworkRule *> *)networkLocal
+          subscriptions:(NSArray<FLEXingNetworkSubscription *> *)subscriptions {
 
     // 按首次出现顺序收集「有规则」的应用，同时统计规则数 / 启用数。
     NSMutableArray<NSString *> *ruleBundles = [NSMutableArray array];
@@ -399,9 +427,8 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
         }
     }
 
-    // 1.7.28 兼容迁移兜底：注入侧改成「必须显式授权」后，历史上「有规则但
-    // Applications 里没条目」的 App 会失去授权。AppDelegate 启动时已做一次，
-    // 这里再兜一次（首页刷新频繁，函数本身幂等、无新增时不写盘）。
+    // 1.7.28 兼容迁移：注入侧改成「必须显式授权」后，历史上「有规则但
+    // Applications 里没条目」的 App 会失去授权。这里统一补登记（幂等、无新增时不写盘）。
     FLEXingRegisterBundlesForPatches(ruleBundles);
 
     // 「已添加应用」= 应用加载里勾选的（Enabled=YES，按 Updated 首次添加顺序）
@@ -460,11 +487,7 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     self.ruleCountsByBundle = counts;
     self.enabledRuleCountsByBundle = enabledCounts;
 
-    // 独立网络规则 / 订阅源状态
-    FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
-    [networkStore reloadFromDisk];
-    NSArray<FLEXingNetworkRule *> *networkLocal = [networkStore localRules] ?: @[];
-    NSArray<FLEXingNetworkSubscription *> *subscriptions = [networkStore subscriptions] ?: @[];
+    // 独立网络规则 / 订阅源状态（已由后台刷新读入，这里只做统计）
     NSUInteger networkTotal = networkLocal.count;
     NSUInteger networkEnabled = 0;
     for (FLEXingNetworkRule *rule in networkLocal) if (rule.enabled) networkEnabled++;
@@ -482,7 +505,78 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
                                            hasRules:networkTotal > 0
                                  subscriptionCount:subscriptions.count
                                subscriptionErrors:subscriptionErrors];
+    [self saveHomeSummaryCacheWithOrderedBundles:orderedBundles
+                                          counts:counts
+                                   enabledCounts:enabledCounts
+                             enabledApplications:enabledApplications
+                                    enabledRules:enabledRules
+                                  networkEnabled:networkEnabled
+                                    networkTotal:networkTotal
+                               subscriptionCount:subscriptions.count
+                              subscriptionErrors:subscriptionErrors];
     [self.tableView reloadData];
+}
+
+#pragma mark - 首页摘要缓存
+
+- (NSString *)homeSummaryCachePath {
+    NSString *caches = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject];
+    return caches.length ? [caches stringByAppendingPathComponent:@"FLEXingHomeSummary.plist"] : nil;
+}
+
+/// 首帧前先用上次刷新落盘的小摘要渲染列表与状态卡：规则文件解析放后台，
+/// 打开 App 立刻看到上次的应用列表和磁盘图标，不再白屏或先闪「还没有添加应用」。
+- (void)applyCachedHomeSummaryIfAvailable {
+    NSString *path = [self homeSummaryCachePath];
+    NSDictionary *summary = path.length ? [NSDictionary dictionaryWithContentsOfFile:path] : nil;
+    if (![summary isKindOfClass:NSDictionary.class]) return;
+    NSArray<NSString *> *bundles = summary[@"appBundleIdentifiers"];
+    if (![bundles isKindOfClass:NSArray.class]) return;
+
+    self.appBundleIdentifiers = bundles;
+    self.ruleCountsByBundle = [summary[@"ruleCountsByBundle"] isKindOfClass:NSDictionary.class]
+        ? summary[@"ruleCountsByBundle"] : @{};
+    self.enabledRuleCountsByBundle = [summary[@"enabledRuleCountsByBundle"] isKindOfClass:NSDictionary.class]
+        ? summary[@"enabledRuleCountsByBundle"] : @{};
+
+    [FLEXingAppIconLoader preloadDiskCachedIconsForBundleIdentifiers:bundles side:36.0];
+    for (NSString *bundleID in bundles) [self _startIconLoadForBundleIdentifier:bundleID];
+
+    [self.statusView updateWithApplicationCount:[summary[@"enabledApplications"] unsignedIntegerValue]
+                       enabledMethodRuleCount:[summary[@"enabledRules"] unsignedIntegerValue]
+                      enabledNetworkRuleCount:[summary[@"networkEnabled"] unsignedIntegerValue]];
+    [self.statusView updateNetworkStatusWithEnabled:[summary[@"networkEnabled"] unsignedIntegerValue]
+                                           hasRules:[summary[@"networkTotal"] unsignedIntegerValue] > 0
+                                 subscriptionCount:[summary[@"subscriptionCount"] unsignedIntegerValue]
+                               subscriptionErrors:[summary[@"subscriptionErrors"] unsignedIntegerValue]];
+    [self.tableView reloadData];
+}
+
+- (void)saveHomeSummaryCacheWithOrderedBundles:(NSArray<NSString *> *)orderedBundles
+                                        counts:(NSDictionary<NSString *, NSNumber *> *)counts
+                                 enabledCounts:(NSDictionary<NSString *, NSNumber *> *)enabledCounts
+                           enabledApplications:(NSUInteger)enabledApplications
+                                  enabledRules:(NSUInteger)enabledRules
+                                networkEnabled:(NSUInteger)networkEnabled
+                                  networkTotal:(NSUInteger)networkTotal
+                             subscriptionCount:(NSUInteger)subscriptionCount
+                            subscriptionErrors:(NSUInteger)subscriptionErrors {
+    NSString *path = [self homeSummaryCachePath];
+    if (path.length == 0) return;
+    NSDictionary *summary = @{
+        @"appBundleIdentifiers": orderedBundles ?: @[],
+        @"ruleCountsByBundle": counts ?: @{},
+        @"enabledRuleCountsByBundle": enabledCounts ?: @{},
+        @"enabledApplications": @(enabledApplications),
+        @"enabledRules": @(enabledRules),
+        @"networkEnabled": @(networkEnabled),
+        @"networkTotal": @(networkTotal),
+        @"subscriptionCount": @(subscriptionCount),
+        @"subscriptionErrors": @(subscriptionErrors),
+    };
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
+        [summary writeToFile:path atomically:YES];
+    });
 }
 
 - (void)loadApplicationInfoIfNeeded {

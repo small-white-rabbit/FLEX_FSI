@@ -734,8 +734,12 @@ void FLEXingInstallCrashStackRecorder(void) {
 
 static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
     void (^add)(NSString *) = ^(NSString *path) {
-        if (path.length && ![paths containsObject:path]) [paths addObject:path];
+        if (path.length && ![seen containsObject:path]) {
+            [seen addObject:path];
+            [paths addObject:path];
+        }
     };
     add(FLEXingLaunchTracePath());
     add(FLEXingLaunchTraceContainerPath());
@@ -747,28 +751,33 @@ static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
         add([prefix stringByAppendingString:relative]);
     }
     // 注入进程写不了共享目录，trace 基本都落在各 App 自己的数据容器里
-    // （Library/Preferences，极少数兜底到容器 tmp）。这里复用 FLEXingRuleStore
-    // 已验证的容器发现逻辑：LSApplicationWorkspace 的 dataContainerURL 为主、
-    // 目录扫描兜底。roothide 下只硬编码 /var/mobile/Containers/Data/Application
-    // 枚举会失败（或挂载前缀不一致），导致目标 App 写了 trace 但管理 App 一条都读不到，
-    // 页面只剩管理 App 自检探针写进共享目录的假记录。
-    for (NSString *prefPath in FLEXingAppContainerPreferencePaths(FLEXingLaunchTraceFileName)) {
-        NSFileManager *fm = [NSFileManager defaultManager];
-        if (FLEXingPathExists(prefPath)) add(prefPath);
-        // 倒推出容器根：<container>/Library/Preferences/<file>
-        NSString *preferencesDir = [prefPath stringByDeletingLastPathComponent];
-        NSString *libraryDir = [preferencesDir stringByDeletingLastPathComponent];
-        NSString *container = [libraryDir stringByDeletingLastPathComponent];
-        if (container.length > 0) {
-            NSString *tmpCandidate = [[container stringByAppendingPathComponent:@"tmp"]
-                                      stringByAppendingPathComponent:FLEXingLaunchTraceFileName];
-            if (FLEXingPathExists(tmpCandidate)) add(tmpCandidate);
-        }
+    // （Library/Preferences，极少数兜底到容器 tmp）。
+    // 这里不再调用 LSApplicationWorkspace allInstalledApplications 逐个 proxy 取
+    // dataContainerURL（每个 App 一次跨进程调用，诊断页打开会卡好几秒），
+    // 改为一次枚举容器根目录，同时检查 Preferences 与 tmp。
+    NSMutableArray<NSString *> *containerRoots = [NSMutableArray array];
+    NSString *home = NSHomeDirectory();
+    NSString *parent = [home stringByDeletingLastPathComponent];
+    if (parent.length && [parent.lastPathComponent isEqualToString:@"Application"]) {
+        [containerRoots addObject:parent];
     }
+    [containerRoots addObject:@"/var/mobile/Containers/Data/Application"];
+    [containerRoots addObject:@"/private/var/mobile/Containers/Data/Application"];
     // roothide 的 jbroot 下也可能存在容器根（不同版本前缀不一致），补一层前缀扫描。
-    NSFileManager *fileManager = [NSFileManager defaultManager];
     for (NSString *prefix in FLEXingRootPrefixCandidates()) {
         NSString *root = [prefix stringByAppendingString:@"/var/mobile/Containers/Data/Application"];
+        if (root.length && ![containerRoots containsObject:root]) [containerRoots addObject:root];
+    }
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSMutableSet<NSString *> *seenRoots = [NSMutableSet set];
+    for (NSString *root in containerRoots) {
+        // /var 与 /private/var 是同一目录的符号链接，按 dev:ino 去重避免扫两遍。
+        struct stat rootStat;
+        if (stat(root.fileSystemRepresentation, &rootStat) != 0 || !S_ISDIR(rootStat.st_mode)) continue;
+        NSString *rootKey = [NSString stringWithFormat:@"%llu:%llu",
+                             (unsigned long long)rootStat.st_dev, (unsigned long long)rootStat.st_ino];
+        if ([seenRoots containsObject:rootKey]) continue;
+        [seenRoots addObject:rootKey];
         NSArray<NSString *> *children = [fileManager contentsOfDirectoryAtPath:root error:nil];
         for (NSString *child in children) {
             NSString *container = [root stringByAppendingPathComponent:child];
@@ -801,12 +810,25 @@ NSString *FLEXingLaunchTraceContents(void) {
 
 NSArray<NSString *> *FLEXingLaunchTraceFileSnippets(void) {
     NSMutableArray<NSString *> *snippets = [NSMutableArray array];
-    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSMutableSet<NSString *> *seenInodes = [NSMutableSet set];
     const NSUInteger maxBytesPerFile = 64 * 1024;
+    // 页面只展示最近 7 天；修改时间早于 8 天的文件不可能含近期会话，直接跳过读取。
+    long long staleCutoff = (long long)[[NSDate dateWithTimeIntervalSinceNow:-8 * 24 * 60 * 60]
+                                        timeIntervalSince1970];
     for (NSString *path in FLEXingLaunchTraceCandidatePaths()) {
-        if (!FLEXingPathExists(path)) continue;
-        NSDictionary *attributes = [fileManager attributesOfItemAtPath:path error:nil];
-        unsigned long long fileSize = [attributes[NSFileSize] unsignedLongLongValue];
+        const char *fsPath = path.fileSystemRepresentation;
+        if (!fsPath) continue;
+        struct stat st;
+        if (stat(fsPath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if ((long long)st.st_mtime < staleCutoff) continue;
+        // 同一容器的 Preferences / tmp 可能经不同挂载前缀重复命中同一个 inode，读一次即可。
+        NSString *inodeKey = [NSString stringWithFormat:@"%llu:%llu",
+                              (unsigned long long)st.st_dev, (unsigned long long)st.st_ino];
+        if ([seenInodes containsObject:inodeKey]) continue;
+        [seenInodes addObject:inodeKey];
+
+        unsigned long long fileSize = (unsigned long long)st.st_size;
+        if (fileSize == 0) continue;
         NSData *data = nil;
         if (fileSize > maxBytesPerFile) {
             // 只读文件尾部：先按字节定位到尾部 64KB，再丢弃第一行半行，保证从整行开始。
@@ -1263,7 +1285,13 @@ NSString *FLEXingBundleJBRootPath(void) {
 }
 
 NSArray<NSString *> *FLEXingRootPrefixCandidates(void) {
-    NSMutableArray<NSString *> *prefixes = [NSMutableArray array];
+    // jbroot 候选路径在进程生命周期内不会变化；每次调用都枚举
+    // /var/containers/Bundle/Application 会反复扫目录，启动阶段会被调用几十次，
+    // 这里按进程缓存一次，后续只做 O(1) 返回。
+    static NSArray<NSString *> *cachedPrefixes;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSMutableArray<NSString *> *prefixes = [NSMutableArray array];
     void (^addPrefix)(NSString *) = ^(NSString *path) {
         if (path.length == 0) return;
         NSString *normalized = [path hasSuffix:@"/"] ? [path substringToIndex:path.length - 1] : path;
@@ -1293,8 +1321,10 @@ NSArray<NSString *> *FLEXingRootPrefixCandidates(void) {
         }
     }
 
-    // rootless 布局。
-    if (FLEXingPathExists(@"/var/jb/usr/lib")) addPrefix(@"/var/jb");
-    return prefixes;
+        // rootless 布局。
+        if (FLEXingPathExists(@"/var/jb/usr/lib")) addPrefix(@"/var/jb");
+        cachedPrefixes = [prefixes copy];
+    });
+    return cachedPrefixes;
 }
 #endif
