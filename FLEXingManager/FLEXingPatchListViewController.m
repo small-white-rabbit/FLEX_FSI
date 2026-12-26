@@ -1709,8 +1709,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         [self configureMenuForHeader:header
                             bundleID:bundleID
                              appName:group[FLEXingAppNameKey]
-                               rules:rules
-                           collapsed:collapsed];
+                               rules:rules];
     }
 }
 
@@ -2357,8 +2356,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     [self configureMenuForHeader:header
                         bundleID:bundleID
                        appName:group[FLEXingAppNameKey]
-                         rules:rules
-                     collapsed:collapsed];
+                         rules:rules];
 
     // 整行可点，右侧箭头只作视觉提示；比单独点小箭头更容易命中
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
@@ -2371,18 +2369,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 - (void)configureMenuForHeader:(FLEXingRuleSectionHeaderView *)header
                       bundleID:(NSString *)bundleID
                        appName:(NSString *)appName
-                         rules:(NSArray<FLEXingRule *> *)rules
-                     collapsed:(BOOL)collapsed {
+                         rules:(NSArray<FLEXingRule *> *)rules {
     __weak typeof(self) weakSelf = self;
 
     // 恢复系统原生 UIMenu：字体 / 行高 / 图标大小由系统统一渲染，与其它系统菜单观感一致。
-    UIAction *toggle = [UIAction actionWithTitle:(collapsed ? @"展开该应用" : @"收起该应用")
-                                          image:[UIImage systemImageNamed:(collapsed ? @"chevron.down" : @"chevron.up")]
-                                     identifier:nil
-                                        handler:^(UIAction *action) {
-        [weakSelf toggleCollapseForBundleID:bundleID];
-    }];
-
     // 倒序：非置顶规则按添加倒序显示（最新加的排最前），勾选态即当前开关。
     UIAction *reverseOrder = [UIAction
         actionWithTitle:@"倒序"
@@ -2437,7 +2427,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
     // 「停用无效规则」仅在后台检测到重复 / 装不上时出现，点它直接把这两类规则停用。
     NSMutableArray<UIMenuElement *> *children = [NSMutableArray arrayWithObjects:
-        toggle, reverseOrder, enableAll, disableAll, bisectRules, nil];
+        reverseOrder, enableAll, disableAll, bisectRules, nil];
     NSUInteger invalidDuplicate = 0, invalidFailed = 0;
     NSArray<NSString *> *invalidUUIDs =
         [self invalidRuleUUIDsForRules:rules
