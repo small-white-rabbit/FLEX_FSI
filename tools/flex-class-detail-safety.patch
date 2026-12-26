@@ -1,0 +1,208 @@
+# FLEX 类详情安全加固：宿主 KVO / 畸形 C++ 类型编码 / 非常规属性不把宿主带崩
+--- a/Classes/Utility/Runtime/Objc/FLEXTypeEncodingParser.m
++++ b/Classes/Utility/Runtime/Objc/FLEXTypeEncodingParser.m
+@@ -217,6 +217,9 @@
+ 
+ - (char)nextChar {
+     NSScanner *scan = self.scan;
++    // FlexPatch：宿主 App 的运行时里存在畸形的 C++/Swift 类型编码，扫描游标
++    // 可能已到串尾；原实现直接 characterAtIndex: 会抛 NSRangeException 把宿主带崩。
++    if (scan.scanLocation >= scan.string.length) return '\0';
+     return [scan.string characterAtIndex:scan.scanLocation];
+ }
+ 
+@@ -534,6 +537,11 @@
+ - (BOOL)canScanString:(NSString *)str {
+     NSScanner *scan = self.scan;
+     NSUInteger len = str.length;
++    // FlexPatch：尾部剩余字符不足 len 时 getCharacters:range: 会越界抛异常。
++    if (len == 0 || scan.scanLocation > scan.string.length ||
++        len > scan.string.length - scan.scanLocation) {
++        return NO;
++    }
+     unichar buff1[len], buff2[len];
+     
+     [str getCharacters:buff1];
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXMethod.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXMethod.m
+@@ -73,7 +73,14 @@
+         
+         NSString *cleanSig = nil;
+         if ([FLEXTypeEncodingParser methodTypeEncodingSupported:_signatureString cleaned:&cleanSig]) {
+-            _signature = [NSMethodSignature signatureWithObjCTypes:cleanSig.UTF8String];
++            // FlexPatch：即便 FLEX 的解析器认为编码可清理，NSMethodSignature 仍可能对
++            // 宿主里的 C++ / 联合体 / oneway 编码抛 NSInvalidArgumentException。
++            // 类详情页会一次构造整个继承链的 FLEXMethod，任何一条抛异常都会闪退。
++            @try {
++                _signature = [NSMethodSignature signatureWithObjCTypes:cleanSig.UTF8String];
++            } @catch (NSException *exception) {
++                _signature = nil;
++            }
+         }
+ 
+         [self examine];
+@@ -129,7 +136,9 @@
+     NSUInteger numberOfArguments = self.numberOfArguments;
+     
+     for (NSUInteger argIndex = 2; argIndex < numberOfArguments; argIndex++) {
+-        assert(argIndex < self.signature.numberOfArguments);
++        // FlexPatch：Release 下 assert 是空操作，若签名参数个数小于方法参数个数，
++        // getArgumentTypeAtIndex: 会越界抛异常；直接放弃美化，退回 selectorString。
++        if (argIndex >= self.signature.numberOfArguments) return nil;
+         
+         const char *argType = [self.signature getArgumentTypeAtIndex:argIndex] ?: "?";
+         NSString *readableArgType = [FLEXRuntimeUtility readableTypeForEncoding:@(argType)];
+--- a/Classes/ObjectExplorers/Sections/Shortcuts/FLEXViewShortcuts.m
++++ b/Classes/ObjectExplorers/Sections/Shortcuts/FLEXViewShortcuts.m
+@@ -27,7 +27,14 @@
+ + (UIViewController *)viewControllerForView:(UIView *)view {
+     NSString *viewDelegate = @"viewDelegate";
+     if ([view respondsToSelector:NSSelectorFromString(viewDelegate)]) {
+-        return [view valueForKey:viewDelegate];
++        // FlexPatch：KVO 子类（NSKVONotifying_*）上做 valueForKey: 可能触发
++        // 宿主自定义的 getter / KVO 通知并抛异常，不能让它带崩类详情。
++        @try {
++            id value = [view valueForKey:viewDelegate];
++            return [value isKindOfClass:[UIViewController class]] ? value : nil;
++        } @catch (NSException *exception) {
++            return nil;
++        }
+     }
+ 
+     return nil;
+@@ -36,7 +43,12 @@
+ + (UIViewController *)viewControllerForAncestralView:(UIView *)view {
+     NSString *_viewControllerForAncestor = @"_viewControllerForAncestor";
+     if ([view respondsToSelector:NSSelectorFromString(_viewControllerForAncestor)]) {
+-        return [view valueForKey:_viewControllerForAncestor];
++        @try {
++            id value = [view valueForKey:_viewControllerForAncestor];
++            return [value isKindOfClass:[UIViewController class]] ? value : nil;
++        } @catch (NSException *exception) {
++            return nil;
++        }
+     }
+ 
+     return nil;
+--- a/Classes/ObjectExplorers/FLEXObjectExplorer.m
++++ b/Classes/ObjectExplorers/FLEXObjectExplorer.m
+@@ -81,8 +81,15 @@
+         if (!FLEXSwiftMirror) {
+             FLEXSwiftMirror = NSClassFromString(@"FLEXSwiftMirror");            
+         }
+-        
+-        return [(id<FLEXMirror>)[FLEXSwiftMirror alloc] initWithSubject:cls];
++        // FlexPatch：宿主 Swift 元数据（泛型 / opaque / @_opaqueReturnTypeOf 等）
++        // 可能让 Reflex 抛异常；退回纯 ObjC 反射，至少保证类详情页不闪退。
++        if (FLEXSwiftMirror) {
++            @try {
++                return [(id<FLEXMirror>)[FLEXSwiftMirror alloc] initWithSubject:cls];
++            } @catch (NSException *exception) {
++                return [FLEXMirror reflect:cls];
++            }
++        }
+     }
+     
+     // No; not swift object, or Reflex unavailable
+@@ -125,14 +132,20 @@
+     if (!_objectDescription) {
+         // Hard-code UIColor description
+         if ([FLEXRuntimeUtility safeObject:self.object isKindOfClass:[UIColor class]]) {
+-            CGFloat h, s, l, r, g, b, a;
+-            [self.object getRed:&r green:&g blue:&b alpha:&a];
+-            [self.object getHue:&h saturation:&s brightness:&l alpha:nil];
+-
+-            return [NSString stringWithFormat:
+-                @"HSL: (%.3f, %.3f, %.3f)\nRGB: (%.3f, %.3f, %.3f)\nAlpha: %.3f",
+-                h, s, l, r, g, b, a
+-            ];
++            // FlexPatch：宿主可能重写 isKindOfClass: 或提供非标准 UIColor 子类，
++            // 直接调用 getRed:/getHue: 会抛异常；失败时回退通用 description。
++            @try {
++                CGFloat h = 0, s = 0, l = 0, r = 0, g = 0, b = 0, a = 0;
++                [self.object getRed:&r green:&g blue:&b alpha:&a];
++                [self.object getHue:&h saturation:&s brightness:&l alpha:nil];
++
++                return [NSString stringWithFormat:
++                    @"HSL: (%.3f, %.3f, %.3f)\nRGB: (%.3f, %.3f, %.3f)\nAlpha: %.3f",
++                    h, s, l, r, g, b, a
++                ];
++            } @catch (NSException *exception) {
++                // Fall through to safeDescriptionForObject
++            }
+         }
+ 
+         NSString *description = [FLEXRuntimeUtility safeDescriptionForObject:self.object];
+--- a/Classes/Utility/Runtime/Objc/Reflection/FLEXIvar.m
++++ b/Classes/Utility/Runtime/Objc/Reflection/FLEXIvar.m
+@@ -98,20 +98,26 @@
+         return nil;
+     }
+ 
++    // FlexPatch：个别宿主类的 ivar 编码非常规（C++ / 联合体 / 位域），
++    // valueForPrimitivePointer: 可能抛异常；类详情列表渲染期绝不能因此闪退。
++    @try {
+ #ifdef __arm64__
+-    // See http://www.sealiesoftware.com/blog/archive/2013/09/24/objc_explain_Non-pointer_isa.html
+-    if (self.type == FLEXTypeEncodingObjcClass && [self.name isEqualToString:@"isa"]) {
+-        value = object_getClass(target);
+-    } else
++        // See http://www.sealiesoftware.com/blog/archive/2013/09/24/objc_explain_Non-pointer_isa.html
++        if (self.type == FLEXTypeEncodingObjcClass && [self.name isEqualToString:@"isa"]) {
++            value = object_getClass(target);
++        } else
+ #endif
+-    if (self.type == FLEXTypeEncodingObjcObject || self.type == FLEXTypeEncodingObjcClass) {
+-        value = object_getIvar(target, self.objc_ivar);
+-    } else {
+-        void *pointer = (__bridge void *)target + self.offset;
+-        value = [FLEXRuntimeUtility
+-            valueForPrimitivePointer:pointer
+-            objCType:self.typeEncoding.UTF8String
+-        ];
++        if (self.type == FLEXTypeEncodingObjcObject || self.type == FLEXTypeEncodingObjcClass) {
++            value = object_getIvar(target, self.objc_ivar);
++        } else {
++            void *pointer = (__bridge void *)target + self.offset;
++            value = [FLEXRuntimeUtility
++                valueForPrimitivePointer:pointer
++                objCType:self.typeEncoding.UTF8String
++            ];
++        }
++    } @catch (NSException *exception) {
++        value = nil;
+     }
+ 
+     return value;
+--- a/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
++++ b/Classes/Utility/Categories/FLEXRuntime+UIKitHelpers.m
+@@ -108,7 +108,13 @@
+ 
+     // We use .tag to store the cached value of .isEditable that is
+     // initialized by FLEXObjectExplorer in -reloadMetada
+-    if ([self getPotentiallyUnboxedValue:targetForValueCheck]) {
++    BOOL hasValue = NO;
++    @try {
++        hasValue = [self getPotentiallyUnboxedValue:targetForValueCheck] != nil;
++    } @catch (NSException *exception) {
++        hasValue = NO;
++    }
++    if (hasValue) {
+         if (self.defaults.isEditable) {
+             // Editable non-nil value, both
+             return UITableViewCellAccessoryDetailDisclosureButton;
+@@ -263,7 +269,13 @@
+     }
+ 
+     // Could use .isEditable here, but we use .tag for speed since it is cached
+-    if ([self getPotentiallyUnboxedValue:object]) {
++    BOOL hasValue = NO;
++    @try {
++        hasValue = [self getPotentiallyUnboxedValue:object] != nil;
++    } @catch (NSException *exception) {
++        hasValue = NO;
++    }
++    if (hasValue) {
+         if (self.defaults.isEditable) {
+             // Editable non-nil value, both
+             return UITableViewCellAccessoryDetailDisclosureButton;

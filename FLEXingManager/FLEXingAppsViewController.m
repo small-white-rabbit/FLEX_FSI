@@ -405,6 +405,8 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 
     NSMutableDictionary<NSString *, NSNumber *> *enabledByIdentifier = [NSMutableDictionary dictionaryWithCapacity:filtered.count];
     NSMutableDictionary<NSString *, NSNumber *> *updatedByIdentifier = [NSMutableDictionary dictionaryWithCapacity:filtered.count];
+    NSMutableDictionary<NSString *, NSNumber *> *scoreByIdentifier = tokens.count > 0
+        ? [NSMutableDictionary dictionaryWithCapacity:filtered.count] : nil;
     for (FLEXingAppInfo *application in filtered) {
         NSString *identifier = application.bundleIdentifier ?: @"";
         NSDictionary *settings = [self settingsForBundle:identifier];
@@ -414,11 +416,28 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
         // 排序按“已选择”而不是“已启用 FLEX”：有规则的应用同样算已选择。
         enabledByIdentifier[identifier] = @(isEnabled || [bundlesWithRules containsObject:identifier]);
         updatedByIdentifier[identifier] = @([updated respondsToSelector:@selector(doubleValue)] ? updated.doubleValue : 0.0);
+        if (scoreByIdentifier) {
+            NSInteger score = [FLEXingPathSearch scoreForTokens:tokens levels:@[
+                application.displayName ?: @"",
+                identifier,
+                application.executableName ?: @"",
+            ]];
+            NSInteger nameScore = [FLEXingPathSearch scoreForTokens:tokens levels:@[application.displayName ?: @""]];
+            if (nameScore != NSIntegerMin) score += nameScore * 2;
+            scoreByIdentifier[identifier] = @(score);
+        }
     }
 
     self.visibleApplications = [filtered sortedArrayUsingComparator:^NSComparisonResult(FLEXingAppInfo *left, FLEXingAppInfo *right) {
         NSString *leftID = left.bundleIdentifier ?: @"";
         NSString *rightID = right.bundleIdentifier ?: @"";
+        // 有关键词时先按「应用名 / Bundle ID 与词的相关度」排，避免刚更新过的
+        // 无关应用压在精确命中前面；无关键词时完全保持原有已选 + 更新时间口径。
+        if (scoreByIdentifier) {
+            NSInteger ls = [scoreByIdentifier[leftID] integerValue];
+            NSInteger rs = [scoreByIdentifier[rightID] integerValue];
+            if (ls != rs) return ls > rs ? NSOrderedAscending : NSOrderedDescending;
+        }
         BOOL leftEnabled = [enabledByIdentifier[leftID] boolValue];
         BOOL rightEnabled = [enabledByIdentifier[rightID] boolValue];
         if (leftEnabled != rightEnabled) return leftEnabled ? NSOrderedAscending : NSOrderedDescending;

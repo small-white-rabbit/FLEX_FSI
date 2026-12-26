@@ -83,6 +83,92 @@
     return YES;
 }
 
+#pragma mark - 相关度评分
+
+static inline BOOL FLEXingPathIsASCIIUpper(unichar c) { return c >= 'A' && c <= 'Z'; }
+static inline BOOL FLEXingPathIsASCIILower(unichar c) { return c >= 'a' && c <= 'z'; }
+static inline BOOL FLEXingPathIsASCIIDigit(unichar c) { return c >= '0' && c <= '9'; }
+
+/// 单次命中的质量分：整层相等 > 层首前缀 > 词边界 > 任意子串；
+/// 同时轻微惩罚「在很长的字符串里碰巧命中」。
+static NSInteger FLEXingPathMatchQuality(NSString *level, NSRange range, NSString *token) {
+    BOOL atStart = (range.location == 0);
+    BOOL atEnd = (NSMaxRange(range) == level.length);
+    NSInteger base = 0;
+    if (atStart && atEnd && range.length == level.length) {
+        base = 1000;
+    } else if (atStart) {
+        base = 700;
+    } else {
+        BOOL boundary = NO;
+        unichar prev = [level characterAtIndex:range.location - 1];
+        unichar first = [token characterAtIndex:0];
+        // 非字母数字（_ . > / - 空格等）后的命中是词边界。
+        if (!FLEXingPathIsASCIILower(prev) && !FLEXingPathIsASCIIUpper(prev) &&
+            !FLEXingPathIsASCIIDigit(prev)) {
+            boundary = YES;
+        } else if (FLEXingPathIsASCIIUpper(first) &&
+                   (FLEXingPathIsASCIILower(prev) || FLEXingPathIsASCIIDigit(prev))) {
+            // CamelCase 边界：TBC|FeedBase、Home|Feed 等。
+            boundary = YES;
+        } else if (FLEXingPathIsASCIIUpper(prev) && FLEXingPathIsASCIIUpper(first) &&
+                   range.location >= 2 &&
+                   FLEXingPathIsASCIILower([level characterAtIndex:range.location - 2])) {
+            // 连续大写缩写后的词边界：XML|Parser。
+            boundary = YES;
+        }
+        base = boundary ? 450 : 150;
+    }
+    NSInteger extra = (NSInteger)level.length - (NSInteger)token.length;
+    if (extra < 0) extra = 0;
+    if (extra > 90) extra = 90;
+    return base - extra;
+}
+
++ (NSInteger)scoreForQuery:(NSString *)query levels:(NSArray<NSString *> *)levels {
+    return [self scoreForTokens:[self tokensForQuery:query] levels:levels];
+}
+
++ (NSInteger)scoreForTokens:(NSArray<NSString *> *)tokens levels:(NSArray<NSString *> *)levels {
+    if (tokens.count == 0) return 0;
+    if (levels.count == 0) return NSIntegerMin;
+
+    NSUInteger levelIndex = 0;
+    NSUInteger scanLocation = 0;
+    NSInteger total = 0;
+
+    for (NSString *token in tokens) {
+        if (token.length == 0) continue;
+        BOOL found = NO;
+        while (levelIndex < levels.count) {
+            id rawLevel = levels[levelIndex];
+            NSString *level = [rawLevel isKindOfClass:NSString.class] ? (NSString *)rawLevel : @"";
+            NSUInteger length = level.length;
+            NSUInteger start = scanLocation < length ? scanLocation : length;
+            NSRange range = NSMakeRange(NSNotFound, 0);
+            if (start < length) {
+                range = [level rangeOfString:token
+                                    options:NSCaseInsensitiveSearch
+                                      range:NSMakeRange(start, length - start)];
+            }
+            if (range.location != NSNotFound) {
+                // 越靠内的层（通常是自身类名 / 方法名）越能代表「用户搜的就是它」，
+                // 而不只是祖先链里碰巧带这个词。
+                NSInteger depthBonus = (NSInteger)levelIndex * 8;
+                if (depthBonus > 80) depthBonus = 80;
+                total += FLEXingPathMatchQuality(level, range, token) + depthBonus;
+                scanLocation = NSMaxRange(range);
+                found = YES;
+                break;
+            }
+            levelIndex += 1;
+            scanLocation = 0;
+        }
+        if (!found) return NSIntegerMin;
+    }
+    return total;
+}
+
 #pragma mark - 并列字段兜底
 
 + (BOOL)matchesQueryAnyOrder:(NSString *)query levels:(NSArray<NSString *> *)levels {

@@ -32,6 +32,15 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)matchesQuery:(NSString * _Nullable)query levels:(NSArray<NSString *> *)levels;
 + (BOOL)matchesTokens:(NSArray<NSString *> *)tokens levels:(NSArray<NSString *> *)levels;
 
+/// 相关度评分（只用于排序，不改变 matchesTokens 的命中口径）。
+/// 与 matchesTokens 同样的层级顺序扫描；每个词按命中强度给分：
+///   整层相等 > 层首前缀 > 驼峰/分隔符词边界 > 任意子串，长度越接近关键词越高。
+/// 不匹配返回 NSIntegerMin。多个词时按命中层级加权，越靠后的层（通常是
+/// 自身类名 / 方法名，而不是祖先）权重越高，避免「搜 feedbase 最优命中却是
+/// 出现次数最多的 UIView」这类与关键词无关的结果。
++ (NSInteger)scoreForQuery:(NSString * _Nullable)query levels:(NSArray<NSString *> *)levels;
++ (NSInteger)scoreForTokens:(NSArray<NSString *> *)tokens levels:(NSArray<NSString *> *)levels;
+
 /// 并列字段兜底：所有词都要在任一层命中，但不要求层级顺序。
 /// 用于「多个并列展示字段」这类没有天然层级的候选（如 SDK / 推荐理由 / 分组名）。
 + (BOOL)matchesQueryAnyOrder:(NSString * _Nullable)query levels:(NSArray<NSString *> *)levels;

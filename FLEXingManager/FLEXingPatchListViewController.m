@@ -1881,15 +1881,48 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
     // 规则默认按添加顺序（1→9）显示；仅把「置顶」的规则整体提到最前面。
     // 切到 9→1 时非置顶部分按添加倒序排列，最新加的规则排最前，方便马上调整。
+    // 有搜索词时，在「置顶优先」的前提下按相关度排序：自身类名 / 方法名直接命中
+    // 要比祖先链或备注里碰巧带词更靠前，相同分值再回落到原来的添加顺序口径。
     NSMutableArray<FLEXingRule *> *ordered = [NSMutableArray arrayWithCapacity:matching.count];
-    for (FLEXingRule *rule in matching) if (rule.pinned) [ordered addObject:rule];
-    if (self.sortDescending) {
-        for (NSUInteger i = matching.count; i > 0; i--) {
-            FLEXingRule *rule = matching[(NSUInteger)(i - 1)];
-            if (!rule.pinned) [ordered addObject:rule];
+    if (tokens.count > 0 && matching.count > 1) {
+        NSMutableArray<NSNumber *> *scores = [NSMutableArray arrayWithCapacity:matching.count];
+        for (FLEXingRule *rule in matching) {
+            NSInteger score = [FLEXingPathSearch scoreForTokens:tokens
+                                                         levels:[FLEXingPathSearch levelsForRule:rule appName:nil]];
+            NSInteger selfScore = [FLEXingPathSearch scoreForTokens:tokens
+                                                             levels:@[rule.className ?: @"", rule.selector ?: @""]];
+            if (selfScore != NSIntegerMin) score += selfScore * 2;
+            [scores addObject:@(score)];
         }
+        NSMutableArray<NSNumber *> *indices = [NSMutableArray arrayWithCapacity:matching.count];
+        for (NSUInteger i = 0; i < matching.count; i++) [indices addObject:@(i)];
+        [indices sortUsingComparator:^NSComparisonResult(NSNumber *li, NSNumber *ri) {
+            NSUInteger l = li.unsignedIntegerValue;
+            NSUInteger r = ri.unsignedIntegerValue;
+            FLEXingRule *left = matching[l];
+            FLEXingRule *right = matching[r];
+            if (left.pinned != right.pinned) return left.pinned ? NSOrderedAscending : NSOrderedDescending;
+            NSInteger ls = [scores[l] integerValue];
+            NSInteger rs = [scores[r] integerValue];
+            if (ls != rs) return ls > rs ? NSOrderedAscending : NSOrderedDescending;
+            if (l != r) {
+                return self.sortDescending
+                    ? (l > r ? NSOrderedAscending : NSOrderedDescending)
+                    : (l < r ? NSOrderedAscending : NSOrderedDescending);
+            }
+            return NSOrderedSame;
+        }];
+        for (NSNumber *index in indices) [ordered addObject:matching[index.unsignedIntegerValue]];
     } else {
-        for (FLEXingRule *rule in matching) if (!rule.pinned) [ordered addObject:rule];
+        for (FLEXingRule *rule in matching) if (rule.pinned) [ordered addObject:rule];
+        if (self.sortDescending) {
+            for (NSUInteger i = matching.count; i > 0; i--) {
+                FLEXingRule *rule = matching[(NSUInteger)(i - 1)];
+                if (!rule.pinned) [ordered addObject:rule];
+            }
+        } else {
+            for (FLEXingRule *rule in matching) if (!rule.pinned) [ordered addObject:rule];
+        }
     }
 
     NSMutableArray<NSDictionary *> *sections = [NSMutableArray array];

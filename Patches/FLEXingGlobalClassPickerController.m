@@ -586,11 +586,9 @@ shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
 
 // ─── 搜索 ────────────────────────────────────────────────────────────────────
 
-- (BOOL)_candidate:(FLEXingMethodCandidate *)candidate matchesQuery:(NSString *)query {
-    NSArray<NSString *> *tokens = [FLEXingPathSearch tokensForQuery:query];
-    if (tokens.count == 0) return YES;
-
-    // 由外到内排层级：所属类 → 类 → 方法 → SDK → 分组 → 说明文本 → 命中关键词。
+/// 由外到内排层级：所属类 → 类 → 方法 → SDK → 分组 → 说明文本 → 命中关键词，
+/// 末尾补「类 + 方法」整串供 "Owner.selector" 式搜索。匹配与评分共用这一份层级。
+- (NSArray<NSString *> *)_levelsForCandidate:(FLEXingMethodCandidate *)candidate {
     NSMutableArray<NSString *> *levels = [NSMutableArray arrayWithCapacity:16];
     void (^add)(NSString * _Nullable) = ^(NSString * _Nullable value) {
         if (value.length > 0) [levels addObject:value];
@@ -617,9 +615,16 @@ shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
     if (candidate.sdkName.length > 0 && selector.length > 0) {
         [levels addObject:[NSString stringWithFormat:@"%@.%@", candidate.sdkName, selector]];
     }
+    return levels;
+}
+
+- (BOOL)_candidate:(FLEXingMethodCandidate *)candidate matchesQuery:(NSString *)query {
+    NSArray<NSString *> *tokens = [FLEXingPathSearch tokensForQuery:query];
+    if (tokens.count == 0) return YES;
 
     // 先按层级顺序匹配（"a b" = 一级 a、二级 b）；这些字段本质上是并列展示信息，
     // 再给一次「不限顺序的 AND」兜底，避免用户按界面文字顺序输入时被字段排列卡住。
+    NSArray<NSString *> *levels = [self _levelsForCandidate:candidate];
     if ([FLEXingPathSearch matchesTokens:tokens levels:levels]) return YES;
     return [FLEXingPathSearch matchesTokensAnyOrder:tokens levels:levels];
 }
@@ -630,9 +635,46 @@ shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
     if (query.length == 0) {
         self.filteredCandidates = self.allCandidates;
     } else {
+        NSArray<NSString *> *tokens = [FLEXingPathSearch tokensForQuery:query];
         NSMutableArray<FLEXingMethodCandidate *> *filtered = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *rankKeys = [NSMutableArray array];
         for (FLEXingMethodCandidate *candidate in self.allCandidates) {
-            if ([self _candidate:candidate matchesQuery:query]) [filtered addObject:candidate];
+            if (![self _candidate:candidate matchesQuery:query]) continue;
+            [filtered addObject:candidate];
+
+            // 类名 / 方法名直接命中的排最前；只命中 SDK / 说明文本的退居其次；
+            // 同一相关度档位仍按智能分析自身评分（0~100）排序。
+            NSInteger selfScore = [FLEXingPathSearch scoreForTokens:tokens
+                                                             levels:@[candidate.className ?: @"",
+                                                                      candidate.selector ?: @""]];
+            NSInteger rank = NSIntegerMin;
+            if (selfScore != NSIntegerMin) {
+                rank = selfScore * 2 + (NSInteger)candidate.score;
+            } else {
+                NSInteger levelScore = [FLEXingPathSearch scoreForTokens:tokens
+                                                                 levels:[self _levelsForCandidate:candidate]];
+                rank = (levelScore == NSIntegerMin ? 0 : levelScore) - 2000 + (NSInteger)candidate.score;
+            }
+            [rankKeys addObject:@(rank)];
+        }
+        if (filtered.count > 1) {
+            NSMutableArray<NSNumber *> *indices = [NSMutableArray arrayWithCapacity:filtered.count];
+            for (NSUInteger i = 0; i < filtered.count; i++) [indices addObject:@(i)];
+            [indices sortUsingComparator:^NSComparisonResult(NSNumber *li, NSNumber *ri) {
+                NSUInteger l = li.unsignedIntegerValue;
+                NSUInteger r = ri.unsignedIntegerValue;
+                NSInteger lr = [rankKeys[l] integerValue];
+                NSInteger rr = [rankKeys[r] integerValue];
+                if (lr != rr) return lr > rr ? NSOrderedAscending : NSOrderedDescending;
+                FLEXingMethodCandidate *left = filtered[l];
+                FLEXingMethodCandidate *right = filtered[r];
+                NSComparisonResult byClass = [left.className compare:right.className];
+                if (byClass != NSOrderedSame) return byClass;
+                return [left.selector compare:right.selector];
+            }];
+            NSMutableArray<FLEXingMethodCandidate *> *sorted = [NSMutableArray arrayWithCapacity:filtered.count];
+            for (NSNumber *index in indices) [sorted addObject:filtered[index.unsignedIntegerValue]];
+            filtered = sorted;
         }
         self.filteredCandidates = filtered;
     }

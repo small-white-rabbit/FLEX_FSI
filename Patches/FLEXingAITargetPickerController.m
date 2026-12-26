@@ -185,12 +185,36 @@ static NSString *FLEXingAITargetAncestorSignature(UIView *view) {
 
 #pragma mark - 筛选
 
+/// 相关度排序：命中词在「自身类名」上的权重高于仅在祖先链上出现，
+/// 词边界 / 前缀 / 整词命中高于裸子串，并轻罚 KVO 动态子类。
+/// 这样搜 "feedbase" 时 TBCFeedBaseCell 本身排在最前，而不是出现次数最多的
+/// UIView / UILabel（它们只是 TBCFeedBaseCell 的后代，靠祖先链命中）。
+static NSInteger FLEXingAITargetRowScore(NSDictionary *row, NSArray<NSString *> *tokens) {
+    if (tokens.count == 0) return 0;
+    NSString *className = row[@"className"] ?: @"";
+    NSString *ancestor = row[@"ancestor"] ?: @"";
+    NSMutableArray<NSString *> *levels = [NSMutableArray array];
+    [levels addObjectsFromArray:[FLEXingPathSearch levelsFromPath:ancestor]];
+    [levels addObject:className];
+    NSString *imageName = row[@"imageName"] ?: @"";
+    if (imageName.length > 0) [levels addObject:imageName];
+
+    NSInteger score = [FLEXingPathSearch scoreForTokens:tokens levels:levels];
+    if (score == NSIntegerMin) return NSIntegerMin;
+    NSInteger selfScore = [FLEXingPathSearch scoreForTokens:tokens levels:@[className]];
+    if (selfScore != NSIntegerMin) {
+        // 自身类名命中是最强信号：给 2 倍权重，确保「类本身」压过「类的子视图」。
+        score += selfScore * 2;
+    }
+    if ([className hasPrefix:@"NSKVONotifying_"]) score -= 120;
+    return score;
+}
+
 - (void)applyFilter {
     NSArray<NSString *> *tokens = [FLEXingPathSearch tokensForQuery:self.query];
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
     if (self.mode == 0) {
         for (NSDictionary *row in self.uiRows) {
-            if (rows.count >= kFLEXingAITargetSearchLimit) break;
             NSString *className = row[@"className"] ?: @"";
             NSString *ancestor = row[@"ancestor"] ?: @"";
             // 视图树天然层级：祖先链 "A>B>C" 逐级展开，当前类作为最深一级。
@@ -207,7 +231,7 @@ static NSString *FLEXingAITargetAncestorSignature(UIView *view) {
     } else {
         NSUInteger limit = tokens.count > 0 ? kFLEXingAITargetSearchLimit : kFLEXingAITargetDefaultClassLimit;
         for (NSString *name in self.allClassNames) {
-            if (rows.count >= limit) break;
+            if (tokens.count == 0 && rows.count >= limit) break;
             if (tokens.count > 0 && ![FLEXingPathSearch matchesTokens:tokens levels:@[name]]) continue;
             [rows addObject:@{@"className": name,
                               @"count": @0,
@@ -215,6 +239,33 @@ static NSString *FLEXingAITargetAncestorSignature(UIView *view) {
                               @"isView": @NO,
                               @"imageName": @""}];
         }
+    }
+    // 有关键词时按相关度排序后再截断，避免「按字母/出现次数前 300 条」把真正
+    // 精确命中的类挤掉；无关键词时保持原有「出现次数 / 字母序」。
+    if (tokens.count > 0 && rows.count > 1) {
+        NSMutableArray<NSNumber *> *scores = [NSMutableArray arrayWithCapacity:rows.count];
+        for (NSDictionary *row in rows) {
+            [scores addObject:@(FLEXingAITargetRowScore(row, tokens))];
+        }
+        NSMutableArray<NSNumber *> *indices = [NSMutableArray arrayWithCapacity:rows.count];
+        for (NSUInteger i = 0; i < rows.count; i++) [indices addObject:@(i)];
+        [indices sortUsingComparator:^NSComparisonResult(NSNumber *li, NSNumber *ri) {
+            NSUInteger l = li.unsignedIntegerValue;
+            NSUInteger r = ri.unsignedIntegerValue;
+            NSInteger ls = [scores[l] integerValue];
+            NSInteger rs = [scores[r] integerValue];
+            if (ls != rs) return ls > rs ? NSOrderedAscending : NSOrderedDescending;
+            NSDictionary *left = rows[l];
+            NSDictionary *right = rows[r];
+            NSUInteger lc = [left[@"count"] unsignedIntegerValue];
+            NSUInteger rc = [right[@"count"] unsignedIntegerValue];
+            if (lc != rc) return lc > rc ? NSOrderedAscending : NSOrderedDescending;
+            return [left[@"className"] compare:right[@"className"]];
+        }];
+        NSMutableArray<NSDictionary *> *sorted = [NSMutableArray arrayWithCapacity:rows.count];
+        for (NSNumber *index in indices) [sorted addObject:rows[index.unsignedIntegerValue]];
+        rows = [NSMutableArray arrayWithArray:[sorted subarrayWithRange:
+            NSMakeRange(0, MIN(sorted.count, kFLEXingAITargetSearchLimit))]];
     }
     self.filteredRows = rows;
     [self.tableView reloadData];

@@ -1208,8 +1208,15 @@ static NSArray *FLEXingExplorerFilteredSections(id explorer, NSArray *sections) 
 }
 
 static NSArray *FLEXingExplorerMakeSectionsHook(id self, SEL _cmd) {
-    NSArray *sections = gFLEXingOrigExplorerMakeSections
-        ? ((NSArray *(*)(id, SEL))gFLEXingOrigExplorerMakeSections)(self, _cmd) : @[];
+    NSArray *sections = @[];
+    @try {
+        sections = gFLEXingOrigExplorerMakeSections
+            ? ((NSArray *(*)(id, SEL))gFLEXingOrigExplorerMakeSections)(self, _cmd) : @[];
+    } @catch (NSException *exception) {
+        // 宿主类元数据异常不能把 FLEX 类详情页带崩。
+        HBLogInfo(@"[FlexPatch] 类详情分区构建异常：%@：%@", exception.name, exception.reason);
+        return @[];
+    }
     return FLEXingExplorerFilteredSections(self, sections);
 }
 
@@ -1221,7 +1228,14 @@ static void FLEXingExplorerApplyFilterMode(id explorer, NSInteger mode) {
     if (![explorer respondsToSelector:sel]) return;
     IMP imp = class_getMethodImplementation([explorer class], sel);
     if (!imp) return;
-    NSArray *sections = ((NSArray *(*)(id, SEL))imp)(explorer, sel);
+    NSArray *sections = nil;
+    @try {
+        sections = ((NSArray *(*)(id, SEL))imp)(explorer, sel);
+    } @catch (NSException *exception) {
+        HBLogInfo(@"[FlexPatch] 类详情筛选重建分区异常：%@：%@", exception.name, exception.reason);
+        return;
+    }
+    if (![sections isKindOfClass:[NSArray class]]) return;
     @try {
         [explorer setValue:sections forKey:@"allSections"];
     } @catch (__unused NSException *exception) {
@@ -1255,7 +1269,11 @@ static void FLEXingExplorerApplyFilterMode(id explorer, NSInteger mode) {
 
 static void FLEXingExplorerViewDidLoadHook(id self, SEL _cmd) {
     if (gFLEXingOrigExplorerViewDidLoad) {
-        ((void (*)(id, SEL))gFLEXingOrigExplorerViewDidLoad)(self, _cmd);
+        @try {
+            ((void (*)(id, SEL))gFLEXingOrigExplorerViewDidLoad)(self, _cmd);
+        } @catch (NSException *exception) {
+            HBLogInfo(@"[FlexPatch] 类详情页 viewDidLoad 异常：%@：%@", exception.name, exception.reason);
+        }
     }
 
     if (![self isKindOfClass:[UIViewController class]]) return;

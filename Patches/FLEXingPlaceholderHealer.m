@@ -80,7 +80,10 @@ static const NSUInteger   kHealerFastTickCount    = 6;
 // 加上重排的 0.35s 延后，实测用户看到约 2s 的空白。判定口径一概不动（仍然 3 次），
 // 只是把观察间隔压短，所以不会多收一行，也不会缩短「不够稳定」的判断。
 static const NSTimeInterval kHealerBurstTickInterval = 0.15;
-static const NSUInteger   kHealerBurstTickCount    = 4;
+static const NSUInteger   kHealerBurstTickCount    = 6;
+/// 爆发冷却从 1s 收到 0.35s：同一屏连续出现两条待确认行时，不必等整整 1 秒
+/// 才允许下一次快扫（ithome 类列表一屏会出现多个 ITFeedFlowWebCell 占位）。
+static const NSTimeInterval kHealerBurstCooldown   = 0.35;
 // 确认标记有效期必须**大于最长扫描间隔**（降频后是 3 × 0.6 = 1.8s），
 // 否则标记会在两次扫描之间过期，表现为「收掉 → 还原 → 再收掉」的周期闪烁。
 static const NSTimeInterval kHealerConfirmTTL   = 3.0;
@@ -102,11 +105,17 @@ static const NSTimeInterval kHealerRowTTL      = 45.0;
 //      撤销后给该格一个短冷却，等宿主结构先定下来。
 static const NSInteger kHealerDriftSuspectTicks = 2;
 static const NSTimeInterval kHealerDriftCooldown = 3.0;
-// 主线程护栏：单轮扫描超过这个耗时就主动跳轮。1.7.7~1.7.10 的卡顿教训是
+// 主线程护栏：单轮扫描超过这个耗时就主动退让。1.7.7~1.7.10 的卡顿教训是
 // 「热路径没有上限，靠人肉发现」；这里给 F6 一个可观测、会自动退让的硬预算。
-// 4ms 约为 60fps 一帧的 1/4，正常轮次（缓存命中、≤120 cell）远低于它。
-static const NSTimeInterval kHealerTickBudget   = 0.004;
-static const NSUInteger   kHealerBudgetSkipRounds = 2;   // 超预算后跳过几轮
+// 6ms 约为 60fps 一帧的 1/3；实测 ithome 这类 17k 节点视图树 + IGListAdapter
+// 数据源快照在 4ms 下 27/120 轮超预算、52 轮被整轮跳过，表现就是「F6 有时卡住」。
+// 超预算后不再整轮失明，而是切换 2 轮「轻扫描」（只走缓存容器、不重建容器树、
+// 不扫表头、单轮最多 48 个 cell），保证判空与确认时钟持续推进。
+static const NSTimeInterval kHealerTickBudget   = 0.006;
+// 启动快扫 / 爆发快扫的窗口总共不到 1 秒，允许稍宽预算换取消闪，绝不整轮跳过。
+static const NSTimeInterval kHealerBurstTickBudget = 0.010;
+static const NSUInteger   kHealerLightScanRounds  = 2;   // 超预算后的轻扫描轮数
+static const NSInteger   kHealerLightMaxCellsPerTick = 48;
 
 // ─── 1.7.30：三道新护栏 ──────────────────────────────────────────────────────
 // 起因：中国移动（零规则、开关关闭）被误收行后「继续下滑即闪退」。
@@ -1958,6 +1967,9 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
 @property (nonatomic, assign) NSUInteger budgetSkips;
 @property (nonatomic, assign) NSUInteger scrollSkips;
 @property (nonatomic, assign) NSUInteger skipRounds;
+@property (nonatomic, assign) NSUInteger lightScanRounds;
+@property (nonatomic, assign) NSUInteger lightScanTicks;
+@property (nonatomic, assign) NSUInteger burstThrottleBypasses;
 @property (nonatomic, assign) NSUInteger tickExceptions;
 /// 1.8.16：坍陷记录因 indexPath 漂移（同一位置上换了另一种 cell 类）被撤销的次数。
 @property (nonatomic, assign) NSUInteger driftedRecordResets;
@@ -2282,10 +2294,13 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
         self.fastBurstTicks = kHealerBurstTickCount;   // 续期，不重复计数
         return;
     }
-    if (self.lastBurstAt > 0 && now - self.lastBurstAt < 1.0) return;
+    if (self.lastBurstAt > 0 && now - self.lastBurstAt < kHealerBurstCooldown) return;
     self.lastBurstAt = now;
     self.fastBursts++;
     self.fastBurstTicks = kHealerBurstTickCount;
+    // 有新确认的行要跟，立刻结束轻扫描/退让状态，下一轮恢复完整判空。
+    self.lightScanRounds = 0;
+    self.skipRounds = 0;
     if (self.timer.timeInterval > kHealerBurstTickInterval + 0.001) {
         [self _restartTimerWithInterval:kHealerBurstTickInterval];
     }
@@ -2316,11 +2331,14 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
 #pragma mark 扫描
 
 /// 计时包装：无论 _tickBody 从哪个分支返回，都要记下这一轮真实占用主线程多久。
-/// 超预算就跳过接下来几轮（快扫阶段不跳，避免拖慢首屏消闪），诊断包里能看到
-/// lastTickMs / maxTickMs / overBudgetTicks —— 不用再靠「感觉卡不卡」来定位。
+/// 超预算就切「轻扫描」，而不是整轮失明：快扫 / 爆发期连轻扫描都不降，只放宽预算。
+/// 诊断包里能看到 lastTickMs / maxTickMs / overBudgetTicks / lightScanTicks ——
+/// 不用再靠「感觉卡不卡」来定位。
 - (void)_tick:(NSTimer *)timer {
-    // 稳态超预算后的退让轮次；快扫阶段不跳过，保证首屏空白照常收掉。
-    if (self.skipRounds > 0 && self.tickCount > kHealerFastTickCount) {
+    BOOL inBurst = (self.fastBurstTicks > 0);
+    BOOL inFastStartup = (self.tickCount < kHealerFastTickCount);
+    // 稳态超预算后的整轮退让；启动快扫 / 爆发期绝不跳过，保证空白照常被收掉。
+    if (!inBurst && !inFastStartup && self.skipRounds > 0) {
         self.skipRounds--;
         self.budgetSkips++;
         return;
@@ -2338,10 +2356,17 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
         NSTimeInterval ms = (CFAbsoluteTimeGetCurrent() - start) * 1000.0;
         self.lastTickMs = ms;
         if (ms > self.maxTickMs) self.maxTickMs = ms;
-        if (ms > kHealerTickBudget * 1000.0) {
+        NSTimeInterval budget = (inBurst || inFastStartup)
+            ? kHealerBurstTickBudget : kHealerTickBudget;
+        if (ms > budget * 1000.0) {
             self.overBudgetTicks++;
-            if (self.tickCount > kHealerFastTickCount) {
-                self.skipRounds = kHealerBudgetSkipRounds;
+            if (inBurst || inFastStartup) {
+                // 爆发期宁可把下一轮改成轻扫描，也不能跳轮：跳一轮就等于
+                // 把 0.15s 的观察间隔拉成 0.3~0.6s，空白又会被肉眼看到。
+                self.lightScanRounds = kHealerLightScanRounds;
+            } else {
+                self.skipRounds = 1;
+                self.lightScanRounds = kHealerLightScanRounds;
             }
         }
     }
@@ -2385,19 +2410,27 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
         return;
     }
 
+    // 上一轮超预算的轻扫描：不做表头巡检 / 记忆补装 / 过期清理，直接走缓存容器。
+    BOOL lightScan = (self.lightScanRounds > 0);
+    if (lightScan) {
+        self.lightScanRounds--;
+        self.lightScanTicks++;
+    }
+
     // 1.9.4：表头每次重新布局都会把高度写回来，这里每轮便宜地复核一次
     // （只有真的压平过表头才会有宿主，绝大多数列表零开销）。
-    [self _reapplyHeaderCollapses];
+    if (!lightScan) [self _reapplyHeaderCollapses];
     // 1.9.13：启动时类可能还没加载（NSClassFromString 返回 nil），低频补装记忆里的
     // frame 约束。已有钩子的类会直接跳过，成本只是几次哈希查找。
-    if (self.tickCount % 5 == 0) [self _installRememberedFrameGuards];
+    if (!lightScan && self.tickCount % 5 == 0) [self _installRememberedFrameGuards];
     // 1.9.5：顺手（每 20 轮一次，约 12s）扫掉过期行记录并还原它们的裁剪。
-    if (self.tickCount % 20 == 0) [self _pruneExpiredRows];
+    if (!lightScan && self.tickCount % 20 == 0) [self _pruneExpiredRows];
 
     self.tickCount++;
     // 1.9.3：加速爆发结束 → 回到常规频率。初始快速阶段（前 6 轮 0.2s）不能被它拉长，
     // 所以按当前处于哪个阶段选回退间隔。
-    if (self.fastBurstTicks > 0) {
+    BOOL inBurst = (self.fastBurstTicks > 0);
+    if (inBurst) {
         self.fastBurstTicks--;
         if (self.fastBurstTicks == 0) {
             [self _restartTimerWithInterval:(self.tickCount < kHealerFastTickCount
@@ -2412,16 +2445,22 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
     }
     // 前 60 次（约 36 秒）每轮全扫，之后降到每 3 轮一次：冷启动/进新页面能立刻发现，
     // 长时间停留时也不持续占用主线程。
-    if (self.tickCount > 60 && self.tickCount % 3 != 0) return;
+    // 关键：**爆发快扫期间不受 1/3 节流限制**。以前 0.15s 的爆发里 2/3 轮直接
+    // return，实际观察间隔还是 0.6s，这就是「有时立刻收掉、有时卡半秒」的主因。
+    if (self.tickCount > 60 && self.tickCount % 3 != 0) {
+        if (inBurst) self.burstThrottleBypasses++;
+        else return;
+    }
 
     // 容器收集是整轮扫描里最贵的一步（要走完整棵视图树）。找到列表后缓存起来
     // （弱引用，销毁自动出表），之后每轮直接复用：
     //   * 冷启动前 8 轮每轮重建 —— 新页面/新列表能立刻被看到；
     //   * 稳态每 3 轮（约 1.8s）重建一次 —— 既不漏新列表，也不每 0.6s 走一遍全树。
     NSArray<UIScrollView *> *containers = nil;
-    BOOL refreshCache = (self.containerCache.count == 0) ||
-                        (self.tickCount <= 8) ||
-                        (self.tickCount % 3 == 0);
+    BOOL refreshCache = !lightScan &&
+                        ((self.containerCache.count == 0) ||
+                         (self.tickCount <= 8) ||
+                         (self.tickCount % 3 == 0));
     // 用户正在拖动/惯性滚动时，绝不重走整棵视图树（1.7.7~1.7.10 的卡顿就是
     // 高频全树遍历叠在滚动上）。已有缓存就继续用缓存里的容器判可见 cell ——
     // 滚动中新出现的 list 最多晚一轮（≤1.8s）被发现，不影响已收掉的行。
@@ -2458,10 +2497,12 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
     // 1.9.6：先巡检表头 / 表尾（不依赖隐藏通知来源）。
     // 放在行扫描之前：表头是「表顶那块空白」，先把它收掉，同一轮的行判定与
     // contentOffset 判断都在收缩后的坐标里做，不会出现「按旧表头高度算出来的错位」。
-    if ([self _sweepTableHeaderHostsInContainers:containers] > 0) {
+    // 轻扫描跳过这一步，把预算全部留给行判空与确认时钟。
+    if (!lightScan && [self _sweepTableHeaderHostsInContainers:containers] > 0) {
         self.headerSweepHits++;
     }
 
+    NSInteger maxCellsThisTick = lightScan ? kHealerLightMaxCellsPerTick : kHealerMaxCellsPerTick;
     NSInteger checked = 0;
     NSUInteger emptyCount = 0;
     for (UIScrollView *container in containers) {
@@ -2561,7 +2602,7 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
         }
         if (visibleCells.count == 0) continue;
         for (id cell in visibleCells) {
-            if (checked >= kHealerMaxCellsPerTick) break;
+            if (checked >= maxCellsThisTick) break;
             checked++;
             if ([self _probeCell:cell]) emptyCount++;
             if ([container isKindOfClass:[UICollectionView class]]) {
@@ -2570,7 +2611,7 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
                 [self _trackTableCell:cell inTableView:(UITableView *)container];
             }
         }
-        if (checked >= kHealerMaxCellsPerTick) break;
+        if (checked >= maxCellsThisTick) break;
     }
 
     if (emptyCount > 0) {
@@ -3124,7 +3165,12 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
     }
     if (!FLEXingHealerChainVisible(container, YES)) {
         if (trusted) {
+            // 规则常在列表还没挂进窗口时就把整个 Cell hidden（ithome 的
+            // ITFeedFlowWebCell 就是一例）。这里留证之外必须武装一次快扫：
+            // 等容器进入窗口后立刻补确认，否则要等下一轮常规扫描才被看见，
+            // 表现就是「广告藏了，空白行却卡着收不掉」。
             [self _noteUncollapsibleRow:cell hiddenView:view reason:@"list-offscreen"];
+            [self _armFastBurst];
         }
         return;
     }
@@ -4709,6 +4755,8 @@ static UIView *FLEXingHealerOutermostUnderTable(UIView *view, UITableView **outT
         @"fastBursts": @(self.fastBursts),
         @"fastBurstTicksRemaining": @(self.fastBurstTicks),
         @"burstInterval": @(kHealerBurstTickInterval),
+        @"burstCooldown": @(kHealerBurstCooldown),
+        @"burstThrottleBypasses": @(self.burstThrottleBypasses),
         @"partialRemeasures": @(self.partialRemeasures),
     };
     // 1.9.3：规则藏了内容、这一行却没收掉的原因（最多 8 条）。
@@ -4835,7 +4883,9 @@ static UIView *FLEXingHealerOutermostUnderTable(UIView *view, UITableView **outT
         @"lastTickMs": @(self.lastTickMs),
         @"maxTickMs": @(self.maxTickMs),
         @"overBudgetTicks": @(self.overBudgetTicks),
+        @"burstBudgetMs": @(kHealerBurstTickBudget * 1000.0),
         @"budgetSkips": @(self.budgetSkips),
+        @"lightScanTicks": @(self.lightScanTicks),
         @"scrollSkips": @(self.scrollSkips),
         @"tickExceptions": @(self.tickExceptions),
         @"classVerdictHits": @(__sync_fetch_and_add(&gHealerClassVerdictHits, 0)),

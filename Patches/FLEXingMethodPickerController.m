@@ -820,6 +820,24 @@ static BOOL FLEXingPickerClassIsOwnTweak(Class cls) {
         [groups addObject:group];
     }
 
+    // 有关键词时按「类名与关键词的相关度」重排，避免类名精确命中的类被
+    // 字母序靠前的泛匹配类挤到后面；无命中分数时保持原有顺序。
+    if (tokens.count > 0 && groups.count > 1 && !classOnly) {
+        NSMutableDictionary<NSString *, NSNumber *> *scoreByClass =
+            [NSMutableDictionary dictionaryWithCapacity:groups.count];
+        for (_FLEXingPickerGroup *group in groups) {
+            scoreByClass[group.className ?: @""] =
+                @([FLEXingPathSearch scoreForTokens:tokens levels:@[group.className ?: @""]]);
+        }
+        [groups sortUsingComparator:^NSComparisonResult(_FLEXingPickerGroup *left,
+                                                        _FLEXingPickerGroup *right) {
+            NSInteger ls = [scoreByClass[left.className ?: @""] integerValue];
+            NSInteger rs = [scoreByClass[right.className ?: @""] integerValue];
+            if (ls != rs) return ls > rs ? NSOrderedAscending : NSOrderedDescending;
+            return [left.className compare:right.className];
+        }];
+    }
+
     dispatch_async(dispatch_get_main_queue(), ^{
         if (generation != self.searchGeneration) return; // 已被更新的输入取代
         self.groups           = groups;

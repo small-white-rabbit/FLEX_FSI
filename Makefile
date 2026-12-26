@@ -72,6 +72,14 @@ ifneq ($(wildcard $(FLEX_PREVIEW_SAFETY_PATCH)),)
 $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_PREVIEW_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_PREVIEW_SAFETY_PATCH) >/dev/null 2>&1 || true)
 endif
 
+# 类详情安全加固：宿主 KVO（NSKVONotifying_*）、畸形 C++/Swift 类型编码
+# （联合体 / oneway / 非常规参数）在 FLEX 构造 FLEXMethod / 读取 ivar /
+# KVC 取 viewController 时可能抛异常导致宿主闪退；这几处统一兜底。
+FLEX_CLASS_DETAIL_SAFETY_PATCH := $(CURDIR)/tools/flex-class-detail-safety.patch
+ifneq ($(wildcard $(FLEX_CLASS_DETAIL_SAFETY_PATCH)),)
+$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_CLASS_DETAIL_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_CLASS_DETAIL_SAFETY_PATCH) >/dev/null 2>&1 || true)
+endif
+
 # 只保留 plist 生成脚本：其余历史兼容脚本的效果已固化进源码，
 # 构建期不再对 Tweak.xm / Shared 做文本注入（1.7.29 清理）。
 ifneq ($(wildcard tools/flex4-autoflex-option-a.py),)
