@@ -290,6 +290,9 @@ def assert_detail_and_icon_safety() -> None:
     check("refreshInFlight" in home and "applyCachedHomeSummaryIfAvailable" in home
           and "saveHomeSummaryCacheWithOrderedBundles" in home,
           "首页必须用摘要缓存铺首帧，并把规则解析放后台且合并并发刷新")
+    check("DISPATCH_QUEUE_PRIORITY_USER_INITIATED" not in home
+          and "dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)" in home,
+          "USER_INITIATED 是 QoS 类而非 DISPATCH_QUEUE_PRIORITY 常量")
     config = (ROOT / "Shared/FLEXingConfig.m").read_text(encoding="utf-8")
     check("cachedPrefixes" in config and "FLEXingRootPrefixCandidates" in config,
           "jbroot 候选路径必须按进程缓存，避免反复扫容器目录")
