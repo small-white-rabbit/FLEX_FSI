@@ -19,6 +19,7 @@ build_smartpacks.py — 构建 FLEXing 智能扩展包（FLEXing.Pack/v1，.fxpa
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 import gzip
 import json
@@ -518,6 +519,35 @@ def write_pack(pack_dir: Path, app_res_dir: Optional[Path], pack: Dict[str, Any]
     # 自检：写出的包必须可 gunzip 且 JSON 往返一致
     assert gzip.decompress(out_path.read_bytes()) == raw
     return out_path, len(raw), app_len or len(gz)
+
+
+def write_embedded_baseline_header(project_root: Path, gz: bytes, pack: Dict[str, Any]) -> Path:
+    """把内置整合包的 gzip 字节写成 base64 头文件，编译进注入侧与管理端二进制。
+
+    运行时 PackManager 直接解析这份基线提供 intelligence / knowledge，
+    不依赖管理端安装或开关扩展包；.fxpack 资源仍用于管理页安装、落盘规则与越狱绑定。
+    """
+    b64 = base64.b64encode(gz).decode("ascii")
+    lines = [b64[i:i + 96] for i in range(0, len(b64), 96)]
+    quoted = "\n".join(f'    @"{ln}"' for ln in lines)
+    header = (
+        "//\n"
+        "//  FLEXingBuiltInPackData.h\n"
+        "//  FlexPatch — 内置识别情报基线（由 tools/build_smartpacks.py 自动生成，请勿手改）\n"
+        "//\n"
+        "//  源：FLEXingManager/Resources/SmartPacks/%s.fxpack（FLEXing.Pack/v1，gzip）。\n"
+        "//  PackManager 把它解析成常驻的 intelligence / knowledge 基线，供 ADS 与智能识别中心\n"
+        "//  始终读取，不依赖管理端安装或开启扩展包。\n"
+        "//\n\n"
+        "#pragma once\n\n"
+        '#define FLEXING_BUILTIN_PACK_ID @"%s"\n'
+        '#define FLEXING_BUILTIN_PACK_VERSION @"%s"\n\n'
+        "static NSString * const kFLEXingBuiltInPackBase64 =\n"
+        "%s;\n"
+    ) % (pack["id"], pack["id"], pack["version"], quoted)
+    out = project_root / "Shared" / "FLEXingBuiltInPackData.h"
+    out.write_text(header, encoding="utf-8")
+    return out
 
 
 def camel_tokens(s: str) -> List[str]:
@@ -1584,6 +1614,8 @@ def main() -> int:
             raise ValueError(f"非法包 id：{pid}")
         bundled = pid in built_in_ids
         path, raw_len, gz_len = write_pack(out_dir, app_res_dir if bundled else None, p)
+        if bundled:
+            write_embedded_baseline_header(project_root, path.read_bytes(), p)
         km = p.get("knowledge") or {}
         intel = p.get("intelligence") or {}
         bh = intel.get("bundleHints") or {}

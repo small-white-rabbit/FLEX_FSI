@@ -354,12 +354,19 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
-        case 0:
-            return @"新安装的扩展包默认关闭，不会静默生效。拨动总开关会清空下方的「按 App 单独覆盖」，让全部目标 App 跟随总开关。";
+        case 0: {
+            NSDictionary *intel = [self.pack[@"intelligence"] isKindOfClass:NSDictionary.class] ? self.pack[@"intelligence"] : nil;
+            BOOL isInferencePack = intel.count > 0;
+            NSString *base = @"新安装的扩展包默认关闭，不会静默生效。拨动总开关会清空下方的「按 App 单独覆盖」，让全部目标 App 跟随总开关。";
+            if (isInferencePack) {
+                base = [base stringByAppendingString:@"\n本包含识别推理情报：已作为内置常驻基线编译进程序，始终参与 ADS 与智能识别中心推理，不受本开关影响；本开关只控制包内规则落盘、越狱画像与路径隐藏。"];
+            }
+            return base;
+        }
         case 1: {
             BOOL global = [self.entrySummary[@"enabled"] boolValue];
             NSString *gs = global ? @"开启" : @"关闭";
-            return [NSString stringWithFormat:@"当前包总开关为「%@」。单独拨动某个 App 的开关会写入按 App 覆盖（即使包总开关关着，也能单独让某一个 App 生效）；点按某一行可「恢复跟随包总开关」。此开关同时控制该 App 的广告画像、开屏画像、方法与网络规则以及路径隐藏。", gs];
+            return [NSString stringWithFormat:@"当前包总开关为「%@」。单独拨动某个 App 的开关会写入按 App 覆盖（即使包总开关关着，也能单独让某一个 App 生效）；点按某一行可「恢复跟随包总开关」。此开关控制该 App 的规则落盘、越狱画像与路径隐藏；内置整合包的识别推理情报（intelligence/knowledge）为常驻基线不受开关影响，外部扩展包的情报仍随其启停生效。", gs];
         }
         case 2:
             if (self.showsBindingSection) {
@@ -393,8 +400,15 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
 
     if (indexPath.section == 0) {
         BOOL on = [self.entrySummary[@"enabled"] boolValue];
+        NSDictionary *intel = [self.pack[@"intelligence"] isKindOfClass:NSDictionary.class] ? self.pack[@"intelligence"] : nil;
+        BOOL isInferencePack = intel.count > 0;
         cell.textLabel.text = @"启用扩展包";
-        cell.detailTextLabel.text = on ? @"包内画像与规则对目标 App 生效（仍受按 App 覆盖影响）" : @"包内画像与规则默认不生效";
+        if (isInferencePack) {
+            cell.detailTextLabel.text = on ? @"包内规则 / 越狱画像 / 路径隐藏对目标 App 生效（识别推理情报为内置常驻）"
+                                           : @"包内规则 / 越狱画像 / 路径隐藏默认不生效（识别推理情报仍为内置常驻）";
+        } else {
+            cell.detailTextLabel.text = on ? @"包内画像与规则对目标 App 生效（仍受按 App 覆盖影响）" : @"包内画像与规则默认不生效";
+        }
         UISwitch *sw = [[UISwitch alloc] init];
         sw.on = on;
         sw.tag = 10000;
@@ -658,8 +672,6 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
 
 @interface FLEXingPackViewController () <UIDocumentPickerDelegate>
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *summaries;
-@property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *builtInItems;
-@property (nonatomic, strong) NSDictionary<NSString *, NSDictionary *> *installedByID;
 @end
 
 @implementation FLEXingPackViewController
@@ -715,48 +727,32 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
 - (void)reloadFromStore {
     FLEXingPackManager *mgr = [FLEXingPackManager sharedManager];
     self.summaries = [mgr installedPackSummaries] ?: @[];
-    // 内置包文件为静态资源，只在首次进入和手动下拉刷新时读取解析，避免每次开关都重新 gunzip。
-    if (!self.builtInItems) self.builtInItems = [mgr builtInPacks] ?: @[];
-    NSMutableDictionary<NSString *, NSDictionary *> *byID = [NSMutableDictionary dictionary];
-    for (NSDictionary *s in self.summaries) {
-        NSString *pid = s[@"id"];
-        if (pid) byID[pid] = s;
-    }
-    self.installedByID = byID;
     if (self.isViewLoaded) [self.tableView reloadData];
 }
 
 #pragma mark - Table
 
-// 分区：0 操作入口；1 内置扩展包（有内置包时显示）；2 已安装
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+// 分区：0 导入入口；1 已安装（内置整合包由启动自动同步安装并开启）
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 3;
-    if (section == 1) return self.builtInItems.count;
+    if (section == 0) return 2;
     return self.summaries.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return @"安装与导入";
-    if (section == 1) return self.builtInItems.count > 0 ? @"内置精选扩展包（随 App 分发）" : nil;
     return @"已安装的扩展包";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"智能扩展包为 ADS 全局探索与智能识别中心提供「识别推理情报」：广告关键元素画像、关键方法模式、参数类型特征和本 App 已验证方法线索。纯推理情报包启用后不直接写入任何拦截规则，只让候选更准、排序更合理（可按 App 开关）；带规则物化的扩展包才写入隔离的 pack: 规则，且绝不覆盖你手动创建的规则。不内嵌第三方 dylib、不执行脚本、不含 VIP 破解。";
+        return @"智能扩展包为 ADS 全局探索与智能识别中心提供「识别推理情报」：广告关键元素画像、关键方法模式、参数类型特征和本 App 已验证方法线索。内置整合包的识别推理情报已编译为常驻基线，无需安装或开启即可参与推理；内置整合包会在管理 App 启动时自动安装并开启，用于落盘越狱规则、启用越狱画像与路径隐藏。扩展包页也支持导入/导出外部扩展包（可按 App 开关）。纯推理情报包不直接写入任何拦截规则；带规则物化的扩展包才写入隔离的 pack: 规则，且绝不覆盖你手动创建的规则。不内嵌第三方 dylib、不执行脚本、不含 VIP 破解。";
     }
-    if (section == 1 && self.builtInItems.count > 0) {
-        return @"内置整合包把广告识别推理与越狱兼容合在一个包里：安装即开启识别推理（不写入广告拦截规则）；包内预置规则只作用于其声明的专项 App，通用越狱模板需手动绑定 App 才生效，均可按 App 单独开关。";
+    if (self.summaries.count == 0) {
+        return @"尚未安装任何扩展包。可从上方从文件 / 剪贴板导入；内置整合包会在启动时自动安装并开启。";
     }
-    if (section == 2) {
-        if (self.summaries.count == 0) {
-            return @"尚未安装任何扩展包。可以从上方「内置精选扩展包」一键安装，或从文件 / 剪贴板导入。";
-        }
-        return @"左侧开关直接切换包总开关（会清空按 App 单独覆盖）；点按进入详情页可做按 App 细粒度开关、越狱模板绑定、导出与卸载。修改后注入侧自动热重载，无需重启手机（部分已缓存的方法 Hook 在下次打开目标 App 时完整生效）。";
-    }
-    return nil;
+    return @"左侧开关直接切换包总开关（会清空按 App 单独覆盖）；点按进入详情页可做按 App 细粒度开关、越狱模板绑定、导出与卸载。修改后注入侧自动热重载，无需重启手机（部分已缓存的方法 Hook 在下次打开目标 App 时完整生效）。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -778,38 +774,12 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
             cell.textLabel.textColor = FLEXingDSColorAccent();
             cell.detailTextLabel.text = @"支持 .fxpack（gzip）/ .json / .json.gz";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 1) {
+        } else {
             cell.textLabel.text = @"从剪贴板导入扩展包…";
             cell.textLabel.textColor = FLEXingDSColorAccent();
             cell.detailTextLabel.text = @"粘贴明文扩展包 JSON（含 FLEXing.Pack/v1）";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else {
-            NSUInteger uninstalled = 0;
-            for (NSDictionary *item in self.builtInItems) {
-                NSString *pid = item[@"pack"][@"id"];
-                if (pid && !self.installedByID[pid]) uninstalled++;
-            }
-            cell.textLabel.text = uninstalled > 0
-                ? [NSString stringWithFormat:@"一键安装内置智能增强包（未安装 %lu 个）", (unsigned long)uninstalled]
-                : @"重装内置智能增强包";
-            cell.textLabel.textColor = FLEXingDSColorAccent();
-            cell.detailTextLabel.text = @"整合广告识别推理与越狱兼容，安装即开启识别推理";
         }
-        return cell;
-    }
-
-    if (indexPath.section == 1) {
-        NSDictionary *pack = self.builtInItems[(NSUInteger)indexPath.row][@"pack"];
-        NSString *pid = pack[@"id"];
-        NSDictionary *installed = self.installedByID[pid];
-        cell.textLabel.text = pack[@"title"] ?: pid;
-        NSString *status = installed
-            ? [NSString stringWithFormat:@"已安装 v%@ · 点此预览/重装", installed[@"version"] ?: pack[@"version"]]
-            : @"未安装 · 点此预览安装";
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"v%@ · %@ · %@\n%@",
-                                     pack[@"version"] ?: @"1.0.0", FLEXingPackCategoryLabel(pack[@"category"]), status,
-                                     FLEXingPackStatsLine(pack)];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
 
@@ -839,26 +809,10 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
 
     if (indexPath.section == 0) {
         if (indexPath.row == 0) [self importFromFileTapped];
-        else if (indexPath.row == 1) [self importFromPasteboardTapped];
-        else [self installAllBuiltInTapped];
+        else [self importFromPasteboardTapped];
         return;
     }
-    if (indexPath.section == 1) {
-        NSDictionary *item = self.builtInItems[(NSUInteger)indexPath.row];
-        NSData *data = [NSData dataWithContentsOfFile:item[@"path"]];
-        if (!data) {
-            FLEXingShowNotice(@"读取失败", @"内置扩展包文件不存在。");
-            return;
-        }
-        [FLEXingPackViewController presentImportPreviewForData:data
-                                                    sourceName:item[@"pack"][@"title"]
-                                                          host:self
-                                                    onInstalled:^(NSString *packID) {
-                                                        // 安装成功后不自动跳详情，由用户决定；列表会通过通知刷新。
-                                                    }];
-        return;
-    }
-    if (indexPath.section == 2 && indexPath.row < (NSInteger)self.summaries.count) {
+    if (indexPath.row < (NSInteger)self.summaries.count) {
         NSString *pid = self.summaries[(NSUInteger)indexPath.row][@"id"];
         FLEXingPackDetailViewController *detail = [[FLEXingPackDetailViewController alloc] initWithPackID:pid];
         [self.navigationController pushViewController:detail animated:YES];
@@ -909,60 +863,6 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
     }
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     [FLEXingPackViewController presentImportPreviewForData:data sourceName:@"剪贴板" host:self onInstalled:nil];
-}
-
-- (void)installAllBuiltInTapped {
-    if (self.builtInItems.count == 0) {
-        FLEXingShowNotice(@"无内置扩展包", @"当前安装包未附带内置 SmartPacks 资源，可使用文件导入。");
-        return;
-    }
-    NSArray<NSDictionary *> *targets = self.builtInItems;
-    NSString *msg = targets.count == 1
-        ? @"将安装内置整合智能增强包：\n· 自动开启广告识别推理（增强 ADS 与智能识别中心，不写入广告拦截规则）；\n· 内置越狱规则只对农业银行或你手动绑定的 App 生效，可按 App 单独关闭。\n\n已安装过的会保留原有启停设置。"
-        : [NSString stringWithFormat:
-           @"将安装 %lu 个内置扩展包：含识别推理模型的包安装后自动开启识别增强；不含推理模型的规则包安装后默认关闭。\n\n已安装过的包保留原有启停设置。",
-           (unsigned long)targets.count];
-    NSDictionary *installedBefore = [self.installedByID copy] ?: @{};
-    __weak typeof(self) weakSelf = self;
-    FLEXingShowConfirm(@"一键安装内置智能增强包", msg, @"安装", @"取消", NO, ^{
-        NSUInteger okCount = 0, autoEnabled = 0;
-        NSMutableArray<NSString *> *failedTitles = [NSMutableArray array];
-        FLEXingPackManager *mgr = [FLEXingPackManager sharedManager];
-        NSMutableArray<NSString *> *legacyIDsToRemove = [NSMutableArray array];
-        // 旧版拆分内置包的 ID：只有本次整合包确实安装成功后，才清理这些已被取代的旧内置包（不影响用户手动导入的其它规则包）。
-        for (NSString *legacyID in @[@"ad-intel-engine-cn", @"jailbreak-bypass-generic", @"jailbreak-bypass-abc"]) {
-            BOOL stillShipped = NO;
-            for (NSDictionary *item in targets) {
-                if ([item[@"pack"][@"id"] isEqualToString:legacyID]) { stillShipped = YES; break; }
-            }
-            if (!stillShipped && installedBefore[legacyID]) [legacyIDsToRemove addObject:legacyID];
-        }
-        for (NSDictionary *item in targets) {
-            NSDictionary *p = item[@"pack"];
-            NSDictionary *intelDict = [p[@"intelligence"] isKindOfClass:NSDictionary.class] ? p[@"intelligence"] : nil;
-            BOOL isInferencePack = (intelDict.count > 0);
-            NSData *data = [NSData dataWithContentsOfFile:item[@"path"]];
-            NSError *err = nil;
-            NSString *pid = data ? [mgr installPackData:data enableImmediately:isInferencePack error:&err] : nil;
-            if (pid) {
-                okCount++;
-                if (isInferencePack) autoEnabled++;
-            } else {
-                [failedTitles addObject:p[@"title"] ?: p[@"id"] ?: @"未知"];
-            }
-        }
-        if (okCount > 0) {
-            for (NSString *legacyID in legacyIDsToRemove) {
-                [mgr uninstallPackWithID:legacyID error:nil];
-            }
-        }
-        [weakSelf reloadFromStore];
-        NSString *body = failedTitles.count > 0
-            ? [NSString stringWithFormat:@"成功安装 %lu 个，失败 %lu 个：%@", (unsigned long)okCount, (unsigned long)failedTitles.count, [failedTitles componentsJoinedByString:@"、"]]
-            : [NSString stringWithFormat:@"已安装内置智能增强包，识别推理增强已开启（重新打开目标 App 的 ADS / 智能识别中心即可看到效果）。越狱模板可在详情页按需绑定 App。%@",
-               legacyIDsToRemove.count > 0 ? @"已自动清理被合并取代的旧拆分内置包。" : @""];
-        FLEXingShowNotice(@"内置扩展包安装完成", body);
-    });
 }
 
 #pragma mark - 导入预览三选一

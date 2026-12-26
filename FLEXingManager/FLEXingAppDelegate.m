@@ -38,7 +38,8 @@ static void FLEXingManagerSyncRulesFromContainers(void) {
 }
 
 /// 内置智能扩展包免手动导入：管理 App 启动时后台静默对齐内置整合包。
-/// 未安装 → 自动安装并开启（含 intelligence 的包只增强推理推荐）；
+/// 未安装 → 自动安装并开启（识别推理情报已编译为常驻基线，不依赖安装/开关；
+/// 安装用于落盘 ABC 越狱规则、越狱画像与路径隐藏）；
 /// 内置版本变化（含 postinst 预置的 0.0.0-seeded 占位版本）→ 调 installPackData 升级，
 /// 由 installPackData 保留用户原 enabled / bundleOverrides，不会把用户手动关掉的包重新打开。
 static void FLEXingManagerAutoSyncBuiltInPacks(void) {
@@ -83,7 +84,7 @@ static void FLEXingManagerAutoSyncBuiltInPacks(void) {
                 }
             }
         } @catch (__unused NSException *e) {
-            // 自动同步失败不影响管理 App 正常使用，用户仍可在「智能扩展包」页一键安装。
+            // 自动同步失败不影响管理 App 正常使用；下次启动会再次自动对齐。
         }
     });
 }

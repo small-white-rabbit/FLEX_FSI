@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingPackManager.h"
+#import "FLEXingBuiltInPackData.h"
 #import "FLEXingConfig.h"
 #import "FLEXingAppConfig.h"
 #import "FLEXingNetworkRuleStore.h"
@@ -714,8 +715,11 @@ static NSDictionary *FLEXingPackNormalizeJailbreakBlock(id raw) {
 @property (nonatomic, assign) off_t cachedIndexSize;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *packCache;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *knowledgeCache;
+@property (nonatomic, strong, nullable) NSDictionary *cachedBuiltInBaselinePack;
+@property (nonatomic, assign) BOOL builtInBaselineLoaded;
 - (void)_handleExternalPackChange;
 - (void)_broadcastChange;
+- (nullable NSDictionary *)_builtInBaselinePack;
 - (NSDictionary *)_knowledgeForBundle:(NSString *)bundleID;
 - (NSDictionary *)_jailbreakPathProfileForBundle:(NSString *)bundleID;
 @end
@@ -1593,6 +1597,30 @@ static NSArray<NSString *> *FLEXingPackBundleLookupKeys(NSDictionary *map, NSStr
     return keys;
 }
 
+// 内置识别情报基线：解析编译进二进制的内置整合包，始终作为 intelligence / knowledge 的底层来源。
+// 与扩展包安装状态、总开关和按 App 覆盖完全解耦——ADS 与智能识别中心永远能读到基线情报；
+// 包内规则落盘、越狱画像与路径隐藏仍只由已安装且生效的扩展包驱动（见 _jailbreakPathProfileForBundle:）。
+- (nullable NSDictionary *)_builtInBaselinePack {
+    [self.lock lock];
+    if (self.builtInBaselineLoaded) {
+        NSDictionary *cached = self.cachedBuiltInBaselinePack;
+        [self.lock unlock];
+        return cached;
+    }
+    NSDictionary *parsed = nil;
+    @try {
+        NSData *gz = kFLEXingBuiltInPackBase64.length > 0
+            ? [[NSData alloc] initWithBase64EncodedString:kFLEXingBuiltInPackBase64 options:0] : nil;
+        if (gz.length > 0) parsed = [FLEXingPackManager parsePackData:gz error:nil];
+    } @catch (__unused NSException *e) {
+        parsed = nil;
+    }
+    self.cachedBuiltInBaselinePack = parsed;
+    self.builtInBaselineLoaded = YES;
+    [self.lock unlock];
+    return parsed;
+}
+
 - (NSDictionary *)_knowledgeForBundle:(NSString *)bundleID {
     if (bundleID.length == 0) return @{};
     [self.lock lock];
@@ -1628,14 +1656,29 @@ static NSArray<NSString *> *FLEXingPackBundleLookupKeys(NSDictionary *map, NSStr
     BOOL hasLaunchFlow = NO;
     BOOL hasActionableBundleProfile = NO;
 
+    // 先收集要合并的包：内置识别情报基线始终参与（不依赖安装/开关）；已安装且对当前 App
+    // 生效的扩展包再叠加。若同 ID 内置包已安装并生效，用已安装版本替代基线，避免旧基线条目
+    // 把新版本已删掉的线索复活。
+    NSMutableArray<NSDictionary *> *activePacks = [NSMutableArray array];
+    BOOL hasActiveBuiltInPack = NO;
     for (NSString *pid in packs) {
         NSDictionary *entry = packs[pid];
         if (![entry isKindOfClass:NSDictionary.class]) continue;
         NSNumber *ov = [entry[@"bundleOverrides"] isKindOfClass:NSDictionary.class] ? entry[@"bundleOverrides"][bundleID] : nil;
         BOOL active = ov ? ov.boolValue : [entry[@"enabled"] boolValue];
         if (!active) continue;
+        NSDictionary *installed = [self _packFromDiskForID:pid error:nil];
+        if (![installed isKindOfClass:NSDictionary.class]) continue;
+        if ([pid isEqualToString:FLEXING_BUILTIN_PACK_ID]) hasActiveBuiltInPack = YES;
+        [activePacks addObject:installed];
+    }
+    if (!hasActiveBuiltInPack) {
+        NSDictionary *baseline = [self _builtInBaselinePack];
+        if (baseline) [activePacks insertObject:baseline atIndex:0];
+    }
 
-        NSDictionary *pack = [self _packFromDiskForID:pid error:nil];
+    for (NSDictionary *pack in activePacks) {
+        NSString *pid = [pack[@"id"] isKindOfClass:NSString.class] ? pack[@"id"] : @"";
 
         // ── 合并识别推理情报（intelligence）──
         NSDictionary *intel = [pack[@"intelligence"] isKindOfClass:NSDictionary.class] ? pack[@"intelligence"] : nil;

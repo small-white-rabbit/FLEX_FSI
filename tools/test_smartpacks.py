@@ -19,6 +19,7 @@ test_smartpacks.py — 智能扩展包（识别推理情报包）离线回归测
 
 from __future__ import annotations
 
+import base64
 import collections
 import gzip
 import json
@@ -1180,6 +1181,23 @@ def main() -> int:
     for name in expected_builtin:
         check((app_packs_dir / name).read_bytes() == (packs_dir / name).read_bytes(), f"内置资源与 Packs 不一致：{name}")
 
+    # 内置识别情报基线：编译进二进制的 base64 头文件必须与内置 .fxpack 字节完全一致
+    hdr_path = ROOT / "Shared" / "FLEXingBuiltInPackData.h"
+    check(hdr_path.exists(), "缺少内置识别情报基线头文件 Shared/FLEXingBuiltInPackData.h")
+    if hdr_path.exists():
+        hdr = hdr_path.read_text(encoding="utf-8")
+        chunks = re.findall(r'@"([A-Za-z0-9+/=]+)"', hdr.split("kFLEXingBuiltInPackBase64", 1)[-1])
+        try:
+            embedded = base64.b64decode("".join(chunks))
+        except Exception:
+            embedded = b""
+        builtin_pack = packs_by_id.get("flexing-smart-pack-cn") or {}
+        check(embedded == (packs_dir / "flexing-smart-pack-cn.fxpack").read_bytes(),
+              "FLEXingBuiltInPackData.h 内嵌字节与内置 .fxpack 不一致（请重新运行 tools/build_smartpacks.py）")
+        check(f'#define FLEXING_BUILTIN_PACK_ID @"{builtin_pack.get("id")}"' in hdr and
+              f'#define FLEXING_BUILTIN_PACK_VERSION @"{builtin_pack.get("version")}"' in hdr,
+              "FLEXingBuiltInPackData.h 的 ID/版本宏与内置包不一致")
+
     # ── 留一交叉验证（Leave-One-App-Out）与误报率评估 ──
     gt_by_b: dict[str, list] = collections.defaultdict(list)
     seen_gt = set()
@@ -1668,6 +1686,14 @@ def main() -> int:
           "_NSZeroData 被当配置对象访问 sdklogHttpUrl 等属性，宿主主线程 unrecognized selector 闪退）")
 
     pm_m = (ROOT / "Shared/FLEXingPackManager.m").read_text(encoding="utf-8")
+    check('#import "FLEXingBuiltInPackData.h"' in pm_m and "_builtInBaselinePack" in pm_m and
+          "hasActiveBuiltInPack" in pm_m and "insertObject:baseline atIndex:0" in pm_m and
+          "FLEXING_BUILTIN_PACK_ID" in pm_m,
+          "PackManager 未接入内置识别情报常驻基线（intelligence/knowledge 应始终可读，不依赖安装/开关）")
+    jb_start = pm_m.index("- (NSDictionary *)_jailbreakPathProfileForBundle:(NSString *)bundleID {")
+    jb_end = pm_m.index("NSArray<NSString *> *FLEXingPackAdClassesForBundle", jb_start)
+    check("_builtInBaselinePack" not in pm_m[jb_start:jb_end],
+          "越狱路径隐藏不得使用内置基线（必须保持依赖已安装且生效的扩展包）")
     check('strcasestr(path, "flexing")' in pm_m and 'strcasestr(path, "libflex")' in pm_m, "C 路径过滤缺少自身豁免")
     check("FLEXingIsBundleAdmittedForPatches(bundle)" in pm_m, "FLEXingPackRuntime 缺少注入准入门禁")
     check("removedUUIDs:ownedUUIDs" in pm_m, "PackManager 全量同步未清理缩减掉的旧网络规则 UUID")
@@ -2025,10 +2051,15 @@ def main() -> int:
     center_m = (ROOT / "Patches/FLEXingSmartCenterController.m").read_text(encoding="utf-8")
     check("inferenceConfidence" in center_m and "拦截广告插入" in center_m, "SmartCenter 未展示推理置信度与新动作")
     pvc_m = (ROOT / "FLEXingManager/FLEXingPackViewController.m").read_text(encoding="utf-8")
-    check("isInferencePack = (intelDict.count > 0)" in pvc_m and "isInferencePack ? @" in pvc_m,
-          "PackViewController 安装内置/导入预览应以是否带 intelligence 决定自动开启推理")
-    check('@"ad-intel-engine-cn", @"jailbreak-bypass-generic", @"jailbreak-bypass-abc"' in pvc_m and
-          "uninstallPackWithID:legacyID" in pvc_m, "一键安装内置包未自动清理被合并取代的旧拆分内置包")
+    check("isInferencePack = (intel.count > 0)" in pvc_m and "isInferencePack ? @" in pvc_m,
+          "PackViewController 导入预览应以是否带 intelligence 决定自动开启推理")
+    check("内置精选扩展包" not in pvc_m and "builtInItems" not in pvc_m and
+          "一键安装内置智能增强包" not in pvc_m and
+          "numberOfSectionsInTableView:(UITableView *)tableView { return 2; }" in pvc_m,
+          "PackViewController 应移除独立「内置精选扩展包」分区与一键安装入口，内置包直接出现在已安装列表")
+    appdel_legacy = (ROOT / "FLEXingManager/FLEXingAppDelegate.m").read_text(encoding="utf-8")
+    check('@"ad-intel-engine-cn", @"jailbreak-bypass-generic", @"jailbreak-bypass-abc"' in appdel_legacy and
+          "uninstallPackWithID:legacyID" in appdel_legacy, "自动同步未清理被合并取代的旧拆分内置包")
 
     eng_m = (ROOT / "Patches/FLEXingAdIntelligenceEngine.m").read_text(encoding="utf-8")
     check("FLEXingInferHardBlocked" in eng_m and "class_copyMethodList" in eng_m and
