@@ -231,6 +231,9 @@ def assert_detail_and_icon_safety() -> None:
           "注入进程必须安装崩溃堆栈记录器")
     for token in ("NSSetUncaughtExceptionHandler", "sigaltstack", "crash.signal", "crash.exception", "backtrace"):
         check(token in config, f"崩溃堆栈记录器缺少 {token}")
+    check("NSThread.currentThread.callStackSymbols" not in config
+          and "NSThread.callStackSymbols" in config,
+          "callStackSymbols 是 NSThread 类属性，不能通过 currentThread 实例访问")
 
     loader = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
     home = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")

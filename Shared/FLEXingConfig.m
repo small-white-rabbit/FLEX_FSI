@@ -580,7 +580,7 @@ static void FLEXingCrashWriteTimestampedLine(const char *event, const char *deta
     FLEXingCrashWriteCString("\n");
 }
 
-static void FLEXingCrashSignalHandler(int sig, siginfo_t *info, void *context) {
+static void FLEXingCrashSignalHandler(int sig, __unused siginfo_t *info, __unused void *context) {
     if (gFLEXingCrashHandling) {
         // 处理器内部再次崩溃：恢复默认并直接重发，避免死循环。
         signal(sig, SIG_DFL);
@@ -614,7 +614,7 @@ static void FLEXingCrashExceptionHandler(NSException *exception) {
         gFLEXingCrashHandling = 1;
         @try {
             NSArray<NSString *> *symbols = exception.callStackSymbols;
-            if (symbols.count == 0) symbols = NSThread.currentThread.callStackSymbols;
+            if (symbols.count == 0) symbols = NSThread.callStackSymbols;
             NSUInteger limit = MIN(symbols.count, (NSUInteger)24);
             NSString *stack = [[symbols subarrayWithRange:NSMakeRange(0, limit)] componentsJoinedByString:@" | "];
             NSString *detail = [NSString stringWithFormat:@"name=%@ reason=%@ stack=%@",
