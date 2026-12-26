@@ -68,6 +68,18 @@ static NSString * const kFallbackRuleUUID      = @"fallbackRuleUUID";
 static NSString * const kVerificationResult    = @"verificationResult";
 static NSString * const kCaseID                = @"caseID";
 
+// ─── JSON 字段兜底 ────────────────────────────────────────────────────────────
+
+/// 导入的规则 JSON 可能显式写入 `"field": null`（NSNull）或数字；
+/// 直接赋给 NSString 属性后，任何 `.length` / `rangeOfString:` 调用都会抛
+/// `-[NSNull length]: unrecognized selector` 闪退（测试台搜索时触发过）。
+/// 统一在反序列化边界转成 NSString 或 nil，运行时对象不再携带 NSNull。
+static NSString * _Nullable FLEXingRuleJSONString(id value) {
+    if ([value isKindOfClass:NSString.class]) return (NSString *)value;
+    if ([value isKindOfClass:NSNumber.class]) return [(NSNumber *)value stringValue];
+    return nil;
+}
+
 // ─── FLEXingReclaimTarget ───────────────────────────────────────────────
 
 @implementation FLEXingReclaimTarget
@@ -101,9 +113,9 @@ static NSString * const kCaseID                = @"caseID";
 + (nullable instancetype)fromDictionary:(NSDictionary *)dict {
     if (![dict isKindOfClass:NSDictionary.class]) return nil;
     FLEXingReclaimTarget *t = [FLEXingReclaimTarget new];
-    t.constraintIdentifier = dict[@"constraintIdentifier"];
+    t.constraintIdentifier = FLEXingRuleJSONString(dict[@"constraintIdentifier"]);
     t.originalConstant = [dict[@"originalConstant"] doubleValue];
-    NSString *frameStr = dict[@"originalFrame"];
+    NSString *frameStr = FLEXingRuleJSONString(dict[@"originalFrame"]);
     t.originalFrame = frameStr ? CGRectFromString(frameStr) : CGRectZero;
     t.archived = [dict[@"archived"] boolValue];
     return t;
@@ -186,7 +198,7 @@ static BOOL FLEXingConditionComparisonIsNumeric(FLEXingConditionComparison compa
 
 /// 旧 conditionValue → 比较方式（与旧求值逐字一致）。
 static FLEXingConditionComparison FLEXingConditionComparisonForLegacyValue(NSString *value) {
-    if (value.length == 0) return FLEXingConditionCompareTruthy;
+    if (![value isKindOfClass:NSString.class] || value.length == 0) return FLEXingConditionCompareTruthy;
     NSString *lower = value.lowercaseString;
     if ([lower isEqualToString:@"yes"] || [lower isEqualToString:@"true"]) return FLEXingConditionCompareTruthy;
     if ([lower isEqualToString:@"no"] || [lower isEqualToString:@"false"] ||
@@ -262,9 +274,9 @@ BOOL FLEXingEvaluateLegacyCondition(NSString *keyPath, NSString *expected, id ta
     FLEXingRuleCondition *c = [FLEXingRuleCondition new];
     c.subject = subject;
     c.argumentIndex = argumentIndex;
-    c.keyPath = keyPath.length > 0 ? keyPath : nil;
+    c.keyPath = [keyPath isKindOfClass:NSString.class] && keyPath.length > 0 ? keyPath : nil;
     c.comparison = comparison;
-    c.value = value.length > 0 ? value : nil;
+    c.value = [value isKindOfClass:NSString.class] && value.length > 0 ? value : nil;
     return c;
 }
 
@@ -633,26 +645,27 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
     FLEXingRule *r = [FLEXingRule new];
 
     // 必须字段
-    r.ruleUUID = dict[kRuleUUID] ?: [[NSUUID UUID] UUIDString];
+    NSString *ruleUUID = FLEXingRuleJSONString(dict[kRuleUUID]);
+    r.ruleUUID = ruleUUID.length > 0 ? ruleUUID : [[NSUUID UUID] UUIDString];
     r.schemaVersion = schemaVer > 0 ? schemaVer : FLEXingRuleCurrentSchemaVersion;
-    r.bundleIdentifier = dict[kBundleIdentifier] ?: @"";
+    r.bundleIdentifier = FLEXingRuleJSONString(dict[kBundleIdentifier]) ?: @"";
 
-    // 可选字段
-    r.name               = dict[kName];
-    r.note               = dict[kNote];
-    r.appVersionCreated  = dict[kAppVersionCreated];
+    // 可选字段（统一走 FLEXingRuleJSONString：JSON null → nil，数字 → 字符串）
+    r.name               = FLEXingRuleJSONString(dict[kName]);
+    r.note               = FLEXingRuleJSONString(dict[kNote]);
+    r.appVersionCreated  = FLEXingRuleJSONString(dict[kAppVersionCreated]);
     r.needsVersionReview = [dict[kNeedsVersionReview] boolValue];
     r.enabled            = dict[kEnabled] ? [dict[kEnabled] boolValue] : YES;
 
     r.layer         = (FLEXingRuleLayer)[dict[kLayer] integerValue];
-    r.className     = dict[kClassName];
-    r.selector      = dict[kSelector];
+    r.className     = FLEXingRuleJSONString(dict[kClassName]);
+    r.selector      = FLEXingRuleJSONString(dict[kSelector]);
     r.isClassMethod = [dict[kIsClassMethod] boolValue];
-    r.typeEncoding  = dict[kTypeEncoding];
+    r.typeEncoding  = FLEXingRuleJSONString(dict[kTypeEncoding]);
     r.abiValidated  = [dict[kAbiValidated] boolValue];
 
-    r.ancestorSignature = dict[kAncestorSignature];
-    r.windowClass       = dict[kWindowClass];
+    r.ancestorSignature = FLEXingRuleJSONString(dict[kAncestorSignature]);
+    r.windowClass       = FLEXingRuleJSONString(dict[kWindowClass]);
     r.sameClassIndex    = [dict[kSameClassIndex] integerValue];
     r.siblingIndexTargeting = [dict[kSiblingIndexTargeting] boolValue];
     r.preciseTargeting  = [dict[kPreciseTargeting] boolValue];
@@ -667,7 +680,7 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
         r.action = (FLEXingRuleAction)rawAction;
     }
     r.valueType     = (FLEXingRuleValueType)[dict[kValueType] integerValue];
-    r.value         = dict[kValue];
+    r.value         = FLEXingRuleJSONString(dict[kValue]);
     r.argumentIndex = [dict[kArgumentIndex] integerValue];
 
     // L3 回收目标
@@ -681,11 +694,11 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
         r.reclaimTargets = targets;
     }
 
-    r.installPhase    = dict[kInstallPhase] ?: FLEXingRuleInstallPhaseConstructor;
-    r.scope           = dict[kScope]        ?: FLEXingRuleScopePersistent;
-    r.adFilterKeys    = dict[kAdFilterKeys];
-    r.conditionKeyPath = dict[kConditionKeyPath];
-    r.conditionValue   = dict[kConditionValue];
+    r.installPhase    = FLEXingRuleJSONString(dict[kInstallPhase]) ?: FLEXingRuleInstallPhaseConstructor;
+    r.scope           = FLEXingRuleJSONString(dict[kScope])        ?: FLEXingRuleScopePersistent;
+    r.adFilterKeys    = FLEXingRuleJSONString(dict[kAdFilterKeys]);
+    r.conditionKeyPath = FLEXingRuleJSONString(dict[kConditionKeyPath]);
+    r.conditionValue   = FLEXingRuleJSONString(dict[kConditionValue]);
 
     // P3a：有 conditions → 用它，旧字段此时只是降级哨兵，不参与求值。
     id rawConditions = dict[kConditions];
@@ -732,10 +745,10 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
     r.detectionConfidence = [dict[kDetectionConfidence] integerValue];
     r.executionSafety     = dict[kExecutionSafety] ? (FLEXingAdExecutionSafety)[dict[kExecutionSafety] integerValue]
                                                     : FLEXingAdExecutionSafetyBlocked;
-    r.pairedRuleUUID       = dict[kPairedRuleUUID];
-    r.fallbackRuleUUID     = dict[kFallbackRuleUUID];
+    r.pairedRuleUUID       = FLEXingRuleJSONString(dict[kPairedRuleUUID]);
+    r.fallbackRuleUUID     = FLEXingRuleJSONString(dict[kFallbackRuleUUID]);
     r.verificationResult  = (FLEXingAdVerificationResult)[dict[kVerificationResult] integerValue];
-    r.caseID               = dict[kCaseID];
+    r.caseID               = FLEXingRuleJSONString(dict[kCaseID]);
 
     r.hitCount     = 0;
     r.installStatus = nil;
@@ -863,14 +876,17 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
 
 - (NSArray<FLEXingRuleCondition *> *)effectiveConditions {
     if (self.conditions.count > 0) return self.conditions;
-    if (self.conditionKeyPath.length == 0) return @[];
-    if ([self.conditionKeyPath isEqualToString:FLEXingRuleConditionsSentinelKeyPath]) return @[];
+    // 旧字段 / 运行时对象可能被塞入非字符串，避免 `.length` 打到 NSNull 崩溃。
+    NSString *keyPath = [self.conditionKeyPath isKindOfClass:NSString.class] ? self.conditionKeyPath : nil;
+    if (keyPath.length == 0) return @[];
+    if ([keyPath isEqualToString:FLEXingRuleConditionsSentinelKeyPath]) return @[];
     // 旧字段 → 1 条自动主体条件，语义与 FLEXingEvaluateLegacyCondition 逐字一致
     FLEXingConditionComparison comparison = FLEXingConditionComparisonForLegacyValue(self.conditionValue);
-    NSString *value = comparison == FLEXingConditionCompareEquals ? self.conditionValue : nil;
+    NSString *legacyValue = [self.conditionValue isKindOfClass:NSString.class] ? self.conditionValue : nil;
+    NSString *value = comparison == FLEXingConditionCompareEquals ? legacyValue : nil;
     return @[[FLEXingRuleCondition conditionWithSubject:FLEXingConditionSubjectAuto
                                           argumentIndex:0
-                                                keyPath:self.conditionKeyPath
+                                                keyPath:keyPath
                                              comparison:comparison
                                                   value:value]];
 }
@@ -879,6 +895,7 @@ BOOL FLEXingEvaluateConditions(NSArray<FLEXingRuleCondition *> *conditions, BOOL
 
 - (BOOL)conditionsLostInOldVersion {
     return self.conditions.count == 0 &&
+           [self.conditionKeyPath isKindOfClass:NSString.class] &&
            [self.conditionKeyPath isEqualToString:FLEXingRuleConditionsSentinelKeyPath];
 }
 

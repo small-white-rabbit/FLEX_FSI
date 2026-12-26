@@ -11,7 +11,7 @@
 #pragma mark - 分词
 
 + (NSArray<NSString *> *)tokensForQuery:(NSString *)query {
-    if (query.length == 0) return @[];
+    if (![query isKindOfClass:NSString.class] || query.length == 0) return @[];
 
     // 空格 / 换行 / 全角空格之外的 ">" 也算层级分隔符：
     // 用户可以直接粘贴 ancestorSignature 里的 "A>B>C" 来搜。
@@ -201,7 +201,7 @@ static NSInteger FLEXingPathMatchQuality(NSString *level, NSRange range, NSStrin
 #pragma mark - 层级构造
 
 + (NSArray<NSString *> *)levelsFromPath:(NSString *)path {
-    if (path.length == 0) return @[];
+    if (![path isKindOfClass:NSString.class] || path.length == 0) return @[];
     NSMutableCharacterSet *separators =
         [[NSCharacterSet characterSetWithCharactersInString:@">/"] mutableCopy];
     NSArray<NSString *> *pieces = [path componentsSeparatedByCharactersInSet:separators];
@@ -218,8 +218,12 @@ static NSInteger FLEXingPathMatchQuality(NSString *level, NSRange range, NSStrin
     if (!rule) return @[];
 
     NSMutableArray<NSString *> *levels = [NSMutableArray arrayWithCapacity:16];
-    void (^add)(NSString * _Nullable) = ^(NSString * _Nullable value) {
-        if (value.length > 0) [levels addObject:value];
+    void (^add)(id _Nullable) = ^(id _Nullable value) {
+        // 规则可能来自含 null 字段的 JSON，历史对象里也混入过 NSNull：
+        // 这里必须类型校验后再取 length，否则搜索时会 -[NSNull length] 闪退。
+        if (![value isKindOfClass:NSString.class]) return;
+        NSString *text = (NSString *)value;
+        if (text.length > 0) [levels addObject:text];
     };
 
     // 由外到内：窗口 → 视图祖先链（每一级单独成行）→ 命中类 → 方法 → 规则文本。

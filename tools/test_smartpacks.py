@@ -1910,6 +1910,19 @@ def main() -> int:
     check("不支持返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃），请选其他方法" in rm_m and
           "不支持返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 时崩溃）" in te_m,
           "规则校验层未拦截返回 block 的方法")
+    ps_m = (ROOT / "Shared/FLEXingPathSearch.m").read_text(encoding="utf-8")
+    check("FLEXingRuleJSONString" in rm_m and
+          "r.name               = FLEXingRuleJSONString(dict[kName]);" in rm_m and
+          "r.note               = FLEXingRuleJSONString(dict[kNote]);" in rm_m and
+          "r.className     = FLEXingRuleJSONString(dict[kClassName]);" in rm_m and
+          "r.value         = FLEXingRuleJSONString(dict[kValue]);" in rm_m and
+          "r.windowClass       = FLEXingRuleJSONString(dict[kWindowClass]);" in rm_m and
+          "r.conditionKeyPath = FLEXingRuleJSONString(dict[kConditionKeyPath]);" in rm_m,
+          "规则反序列化未把 JSON null 统一转成 nil（NSNull.length 搜索闪退回归）")
+    check("if (![value isKindOfClass:NSString.class]) return;" in ps_m and
+          "if (![path isKindOfClass:NSString.class] || path.length == 0) return @[];" in ps_m and
+          "if (![query isKindOfClass:NSString.class] || query.length == 0) return @[];" in ps_m,
+          "搜索层级构造未过滤非字符串字段（NSNull.length 搜索闪退回归）")
     check("BOOL returnsBlock = rtRaw && rtRaw[0] == '@' && rtRaw[1] == '?';" in ue_m and
           "返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃，已拦截安装）" in ue_m and
           "if (rt != '@' || blockReturn) return nil;" in ue_m and
