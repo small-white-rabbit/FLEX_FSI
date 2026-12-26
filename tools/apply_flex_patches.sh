@@ -108,5 +108,8 @@ apply_one "flex-protocol-safety.patch" \
 apply_one "flex-detail-trace.patch" \
     "Classes/ObjectExplorers/FLEXObjectExplorerFactory.m" \
     'void FLEXPatchDetailTrace(NSString *event, NSString *detail) {'
+apply_one "flex-carousel-safety.patch" \
+    "Classes/Core/Views/Carousel/FLEXScopeCarousel.m" \
+    'layout.estimatedItemSize = CGSizeZero;'
 
 exit 0

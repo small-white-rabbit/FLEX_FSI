@@ -210,6 +210,7 @@ def assert_detail_and_icon_safety() -> None:
         "flex-snapshot-texture-i18n.patch", "flex-global-ad-scout.patch", "flex-network-monitor.patch",
         "flex-swipe-back.patch", "flex-preview-safety.patch", "flex-class-detail-safety.patch",
         "flex-metadata-safety.patch", "flex-protocol-safety.patch", "flex-detail-trace.patch",
+        "flex-carousel-safety.patch",
     ]
     check([e[0] for e in entries] == expected_order,
           f"apply_flex_patches.sh 补丁顺序异常：{[e[0] for e in entries]}")
@@ -249,6 +250,13 @@ def assert_detail_and_icon_safety() -> None:
         check(token in trace_added, f"类详情诊断面包屑缺失 {token}")
     check("[super tableView:tableView willDisplayCell:" not in trace_added,
           "UITableViewDelegate 可选方法 willDisplayCell 不得调用不存在的 super 实现")
+    carousel_patch = (ROOT / "tools/flex-carousel-safety.patch").read_text(encoding="utf-8")
+    carousel_added = "\n".join(line[1:] for line in carousel_patch.splitlines()
+                               if line.startswith("+") and not line.startswith("+++"))
+    check("layout.estimatedItemSize = CGSizeZero;" in carousel_added
+          and "layout.itemSize = CGSizeZero;" in carousel_added
+          and "UICollectionViewFlowLayoutAutomaticSize" not in carousel_added,
+          "FLEX carousel 必须禁用自撑/预估尺寸，避免宿主 swizzle 下 UICollectionView layout loop")
 
     loader = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
     home = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")

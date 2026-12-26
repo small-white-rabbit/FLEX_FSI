@@ -1,0 +1,30 @@
+diff --git a/Classes/Core/Views/Carousel/FLEXScopeCarousel.m b/Classes/Core/Views/Carousel/FLEXScopeCarousel.m
+--- a/Classes/Core/Views/Carousel/FLEXScopeCarousel.m
++++ b/Classes/Core/Views/Carousel/FLEXScopeCarousel.m
+@@ -35,19 +35,18 @@
+         self.translatesAutoresizingMaskIntoConstraints = YES;
+         _dynamicTypeHandlers = [NSMutableArray new];
+         
+-        CGSize itemSize = CGSizeZero;
+-        if (@available(iOS 10.0, *)) {
+-            itemSize = UICollectionViewFlowLayoutAutomaticSize;
+-        }
+-
+-        // Collection view layout
++        // FlexPatch：不使用 automaticSize / 自撑尺寸。宿主 App（如贴吧）会全局
++        // swizzle UIView -setFrame: 等布局方法，自撑尺寸的 cell 在该环境下每次
++        // layout 都认为首选属性不一致、反复失效，最终让 UICollectionView 抛
++        // "stuck in its update/layout loop" 异常。改为由 delegate 的
++        // sizeForItemAtIndexPath: 返回确定尺寸，预估尺寸设为 CGSizeZero。
+         UICollectionViewFlowLayout *layout = ({
+             UICollectionViewFlowLayout *layout = [UICollectionViewFlowLayout new];
+             layout.scrollDirection = UICollectionViewScrollDirectionHorizontal;
+             layout.sectionInset = UIEdgeInsetsZero;
+             layout.minimumLineSpacing = kCarouselItemSpacing;
+-            layout.itemSize = itemSize;
+-            layout.estimatedItemSize = itemSize;
++            layout.itemSize = CGSizeZero;
++            layout.estimatedItemSize = CGSizeZero;
+             layout;
+         });
+ 
