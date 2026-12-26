@@ -198,9 +198,6 @@ typedef NS_ENUM(NSInteger, FLEXingRuleOutcomeEvent) {
 /// 执行期只调用此方法，不直接操作磁盘
 - (FLEXingRuleSnapshot *)mergedSnapshotForBundle:(NSString *)bundleID;
 
-/// 生成所有 bundle 的合并快照（构造期安装器用）
-- (FLEXingRuleSnapshot *)mergedSnapshotForCurrentBundle;
-
 /// 该 App 当前是否存在「启用中」的规则。
 /// 常驻模块（占位自愈 F6、信息流兜底隐藏）用它决定**该不该启动**：
 /// 没有任何规则时，列表里不可能有「被我们藏出来的空白」，此时被判成空白的
@@ -272,26 +269,12 @@ FOUNDATION_EXPORT NSString *FLEXingRuleMethodIndexKey(NSString * _Nullable class
 /// 诊断文本（与 diagnosticDump 内容一致），供 App 内页面直接展示。
 + (NSString *)diagnosticReport;
 
-/// 独立 App：读取所有目标 App 容器里的 com.roothide.flexpatch.diag.txt。
-/// 注入侧没有日志查看工具，会把保存路径/结果写进这个文件带回来。
-+ (NSArray<NSDictionary<NSString *, id> *> *)collectContainerDiagnostics;
-
 /// 清理本进程、共享目录以及所有 App 容器里的诊断文件，返回删除数量。
 + (NSUInteger)clearAllDiagnosticFiles;
-
-/// 先清理全部诊断文件，再写入一份最新的路径报告（重建）。
-+ (void)rebuildDiagnosticFile;
-
-/// 独立 App：逐个读取容器里的规则文件并尝试解析，用于区分
-/// 「读不到文件」与「读到了但解析不出规则」。
-+ (NSArray<NSDictionary<NSString *, id> *> *)probeContainerRuleFiles;
 
 /// 独立 App：预先创建 jbroot 内的共享规则文件并放开权限。
 /// 目标 App 容器受沙盒保护读不了，只能靠这份共享文件做双向同步。
 + (BOOL)prepareSharedRuleStorage;
-
-/// 独立 App：对每条候选路径做建目录/写文件实测，输出结果文本。
-+ (NSString *)writeTestReport;
 
 /// 启动期规则库自检：统计本 App 规则总数 / 启用 / 停用，并列出共享文件与容器镜像的
 /// 存在性、大小、修改时间与可写性（单行文本，供启动 trace 的 rules.store 记录）。

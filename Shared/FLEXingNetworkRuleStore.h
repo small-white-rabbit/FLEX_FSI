@@ -99,8 +99,6 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
                forRules:(NSArray<FLEXingNetworkRule *> *)rules
                bundleID:(nullable NSString *)bundleID
                   error:(NSError *__autoreleasing _Nullable *)error;
-/// 合并来自注入侧容器镜像的「仅此 App 启停」覆盖表（bundleID → dedupeKey → BOOL）。
-- (BOOL)mergeAppOverridesFromJSONObject:(nullable id)json;
 - (NSUInteger)totalRuleCount;
 
 // ─── 本地规则 CRUD ────────────────────────────────────────────────────────────

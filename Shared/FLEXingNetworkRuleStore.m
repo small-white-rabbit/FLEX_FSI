@@ -289,7 +289,6 @@ static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
                                    preferIncomingEnabled:(BOOL)preferIncomingEnabled;
 - (NSDictionary<NSString *, NSNumber *> *)_mergeLocalRulesLocked:(NSArray<FLEXingNetworkRule *> *)rules
                                          preferIncomingEnabled:(BOOL)preferIncomingEnabled;
-- (BOOL)_mergeAppOverridesLocked:(nullable id)json;
 /// 用一份覆盖表替换单个 App 的覆盖项（其它 App 的覆盖原样保留），返回是否有变化（不落盘）。
 - (BOOL)_replaceOverridesLockedForBundle:(NSString *)bundleID map:(nullable id)json;
 @end
@@ -1405,18 +1404,6 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     return ok;
 }
 
-- (BOOL)mergeAppOverridesFromJSONObject:(id)json {
-    if (![json isKindOfClass:NSDictionary.class]) return NO;
-    [self.lock lock];
-    [self reloadFromDisk];
-    NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
-    BOOL changed = [self _mergeAppOverridesLocked:json];
-    BOOL ok = changed ? [self _persistLocked:YES error:nil] : YES;
-    if (!ok) [self _restoreEnabledStateLocked:snapshot];
-    [self.lock unlock];
-    return ok;
-}
-
 /// 调用方必须持有 lock。只替换某个 App 自己的覆盖项，其它 App 的覆盖保持不变，返回是否有变化（不落盘）。
 - (BOOL)_replaceOverridesLockedForBundle:(NSString *)bundleID map:(id)json {
     NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
@@ -1438,34 +1425,6 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
         self.appOverrideStorage[bundle] = rebuilt;
     }
     return YES;
-}
-
-/// 调用方必须持有 lock。把 JSON 里的覆盖表并入内存，返回是否有变化（不落盘）。
-- (BOOL)_mergeAppOverridesLocked:(id)json {
-    if (![json isKindOfClass:NSDictionary.class]) return NO;
-    NSDictionary *raw = json;
-    BOOL changed = NO;
-    for (id bundleKey in raw) {
-        if (![bundleKey isKindOfClass:NSString.class]) continue;
-        NSDictionary *map = raw[bundleKey];
-        if (![map isKindOfClass:NSDictionary.class]) continue;
-        NSMutableDictionary<NSString *, NSNumber *> *dst = self.appOverrideStorage[bundleKey];
-        for (id ruleKey in map) {
-            if (![ruleKey isKindOfClass:NSString.class]) continue;
-            id value = map[ruleKey];
-            if (![value respondsToSelector:@selector(boolValue)]) continue;
-            NSNumber *number = @([value boolValue]);
-            if (!dst) {
-                dst = [NSMutableDictionary dictionary];
-                self.appOverrideStorage[bundleKey] = dst;
-            }
-            if (![dst[ruleKey] isEqual:number]) {
-                dst[ruleKey] = number;
-                changed = YES;
-            }
-        }
-    }
-    return changed;
 }
 
 - (NSUInteger)totalRuleCount {

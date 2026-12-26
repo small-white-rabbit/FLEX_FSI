@@ -10,7 +10,6 @@
 #import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Shared/FLEXingNetworkRuleModel.h"
 #import "../Shared/FLEXingNoticePanel.h"
-#import "../Shared/FLEXingNavigationController.h"
 #import "../Patches/FLEXingRuleModel.h"
 #import "../Patches/FLEXingRuleStore.h"
 
@@ -26,22 +25,50 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     return [formatter stringFromDate:date];
 }
 
+static NSString * const kFLEXingSubscriptionListFooterText =
+    @"订阅独立联网下载与更新：支持手动刷新、到期自动刷新、启停与删除；更新时按订阅源整体替换规则，失败或解析不到规则时保留旧规则并记录错误。订阅内容会自动识别：网络规则进网络规则库，方法规则（FLEXing 规则 JSON / Flex3 patches.plist）进方法规则库并标记为「订阅」（在「测试台」对应 App 下可见，详情页可单独查看）；两者同时存在时分别导入。单条订阅网络规则可在「查看规则」或测试台网络规则页左滑删除，订阅方法规则可在「查看方法规则」里左滑删除，删除后会记入删除列表、后续更新不会恢复；在订阅详情里可「清除已删除记录」。订阅配置可通过「导入导出」页导入导出、按 URL 去重合并。\n\n若更新报「A data connection is not currently allowed.」或提示蜂窝数据受限：请到 FLEXing「设置 → 网络权限」点「刷新网络权限」，再到系统「设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App」中把 FLEXing 设为「WLAN 与蜂窝网络」。";
+
+static NSString * const kFLEXingSubscriptionMethodRulesFooterText =
+    @"这些方法规则由订阅自动导入，与本地规则共用规则库，在「测试台」对应 App 下可见；订阅更新时整体替换并保留逐条启停。左滑可删除，删除后会记入该订阅的删除列表，后续更新不会恢复（可在订阅详情里「清除已删除记录」）。";
+
+/// 分组脚注自适应高度：与单元格脚注统一 12pt 脚注字体与次要文字色，按表格宽度自动换行。
+static CGFloat FLEXingSubscriptionFooterHeight(NSString *text, UITableView *tableView) {
+    if (text.length == 0) return 0;
+    CGFloat width = CGRectGetWidth(tableView.bounds);
+    if (width <= 0) width = CGRectGetWidth(UIScreen.mainScreen.bounds);
+    // insetGrouped 分组卡片左右各 16pt，脚注再内缩一层；按 32pt×2 预留宽度，宁可多算高度也不截断。
+    CGFloat textWidth = MAX(width - 64.0, 120.0);
+    CGRect rect = [text boundingRectWithSize:CGSizeMake(textWidth, CGFLOAT_MAX)
+                                     options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                  attributes:@{NSFontAttributeName: FLEXingDSFontFootnote()}
+                                     context:nil];
+    return ceil(CGRectGetHeight(rect)) + 24.0;
+}
+
+/// 系统脚注默认单行会截断长文案：统一改为多行脚注样式，避免出现省略号。
+static void FLEXingSubscriptionStyleFooterView(UIView *view) {
+    if (![view isKindOfClass:UITableViewHeaderFooterView.class]) return;
+    UITableViewHeaderFooterView *footer = (UITableViewHeaderFooterView *)view;
+    footer.textLabel.numberOfLines = 0;
+    footer.textLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    footer.textLabel.font = FLEXingDSFontFootnote();
+    footer.textLabel.textColor = FLEXingDSColorTextSecondary();
+}
+
 #pragma mark - 订阅方法规则列表
 
 /// 订阅里自动识别出的方法规则（FLEXingRule）列表：按订阅过滤，支持逐条启停与左滑删除。
 @interface FLEXingSubscriptionMethodRulesViewController : UITableViewController
 @property (nonatomic, copy) NSString *subscriptionID;
-@property (nonatomic, copy) NSString *subscriptionName;
 @property (nonatomic, strong) NSArray<FLEXingRule *> *rules;
 @end
 
 @implementation FLEXingSubscriptionMethodRulesViewController
 
-- (instancetype)initWithSubscriptionID:(NSString *)subscriptionID name:(nullable NSString *)name {
+- (instancetype)initWithSubscriptionID:(NSString *)subscriptionID {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
         _subscriptionID = [subscriptionID copy];
-        _subscriptionName = [name copy];
     }
     return self;
 }
@@ -78,7 +105,15 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"这些方法规则由订阅自动导入，与本地规则共用规则库，在「测试台」对应 App 下可见；订阅更新时整体替换并保留逐条启停。左滑可删除，删除后会记入该订阅的删除列表，后续更新不会恢复（可在订阅详情里「清除已删除记录」）。";
+    return kFLEXingSubscriptionMethodRulesFooterText;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
+    return FLEXingSubscriptionFooterHeight(kFLEXingSubscriptionMethodRulesFooterText, tableView);
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
+    FLEXingSubscriptionStyleFooterView(view);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -351,7 +386,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
     BOOL hasError = sub.lastError.length > 0;
     NSInteger row = -1;
     if (hasError) {
-        if (indexPath.section == 1) return; // 错误信息行
+        if (indexPath.section == 1) return;
         if (indexPath.section == 2) row = indexPath.row;
     } else if (indexPath.section == 1) {
         row = indexPath.row;
@@ -379,8 +414,7 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
         [self.navigationController pushViewController:list animated:YES];
     } else if (hasMethodRules && row == 2) {
         FLEXingSubscriptionMethodRulesViewController *list =
-            [[FLEXingSubscriptionMethodRulesViewController alloc] initWithSubscriptionID:sub.subscriptionID
-                                                                                   name:sub.name];
+            [[FLEXingSubscriptionMethodRulesViewController alloc] initWithSubscriptionID:sub.subscriptionID];
         [self.navigationController pushViewController:list animated:YES];
     } else if (row == editRow) {
         [self presentEditAlertForSubscription:sub];
@@ -630,7 +664,15 @@ static NSString *FLEXingSubscriptionFormatTime(NSTimeInterval timestamp) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"订阅独立联网下载与更新：支持手动刷新、到期自动刷新、启停与删除；更新时按订阅源整体替换规则，失败或解析不到规则时保留旧规则并记录错误。订阅内容会自动识别：网络规则进网络规则库，方法规则（FLEXing 规则 JSON / Flex3 patches.plist）进方法规则库并标记为「订阅」（在「测试台」对应 App 下可见，详情页可单独查看）；两者同时存在时分别导入。单条订阅网络规则可在「查看规则」或测试台网络规则页左滑删除，订阅方法规则可在「查看方法规则」里左滑删除，删除后会记入删除列表、后续更新不会恢复；在订阅详情里可「清除已删除记录」。订阅配置可通过「导入导出」页导入导出、按 URL 去重合并。\n\n若更新报「A data connection is not currently allowed.」或提示蜂窝数据受限：请到 FLEXing「设置 → 网络权限」点「刷新网络权限」，再到系统「设置 → 蜂窝网络 → 使用 WLAN 与蜂窝网络的 App」中把 FLEXing 设为「WLAN 与蜂窝网络」。";
+    return kFLEXingSubscriptionListFooterText;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
+    return FLEXingSubscriptionFooterHeight(kFLEXingSubscriptionListFooterText, tableView);
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
+    FLEXingSubscriptionStyleFooterView(view);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {

@@ -1311,146 +1311,6 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     return removed;
 }
 
-+ (void)rebuildDiagnosticFile {
-    [self clearAllDiagnosticFiles];
-    NSString *report = [self diagnosticReport];
-#ifndef FLEXING_MANAGER_APP
-    [self appendProcessDiagnostic:report];
-#else
-    NSString *path = [self processDiagnosticPath];
-    if (path.length == 0) return;
-    [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
-                              withIntermediateDirectories:YES attributes:nil error:nil];
-    if ([report writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
-        chmod(path.fileSystemRepresentation, 0666);
-    }
-#endif
-}
-
-// manager 侧：读取诊断文件。先读共享目录（不依赖容器权限），再读各容器副本。
-// 返回 @{@"path": 路径, @"content": 内容, @"modified": 修改时间}
-+ (NSArray<NSDictionary<NSString *, id> *> *)collectContainerDiagnostics {
-    NSMutableArray<NSDictionary<NSString *, id> *> *results = [NSMutableArray array];
-    NSFileManager *fm = [NSFileManager defaultManager];
-
-    // 1. 共享目录：注入侧会额外写一份到这里，manager 一定读得到。
-    for (NSString *rulePath in [self localRulesPathCandidates]) {
-        NSString *diagPath = [[rulePath stringByDeletingLastPathComponent]
-                              stringByAppendingPathComponent:@"com.roothide.flexpatch.diag.txt"];
-        NSString *content = [NSString stringWithContentsOfFile:diagPath
-                                                     encoding:NSUTF8StringEncoding
-                                                        error:nil];
-        if (content.length == 0) continue;
-        NSDictionary *attrs = [fm attributesOfItemAtPath:diagPath error:nil];
-        [results addObject:@{
-            @"path": diagPath,
-            @"content": content,
-            @"modified": attrs[NSFileModificationDate] ?: [NSDate date],
-        }];
-        break; // 三份候选通常指向同一目录，取第一份即可
-    }
-
-    // 2. 各目标 App 容器（沙盒允许时才能读到）。
-    for (NSString *rulePath in [self applicationContainerRulePaths]) {
-        NSString *container = [rulePath stringByDeletingLastPathComponent]; // .../Library/Preferences
-        NSString *diagPath = [container stringByAppendingPathComponent:@"com.roothide.flexpatch.diag.txt"];
-        if (!FLEXingPathExists(diagPath)) continue;
-
-        NSError *readError = nil;
-        NSString *content = [NSString stringWithContentsOfFile:diagPath
-                                                      encoding:NSUTF8StringEncoding
-                                                         error:&readError];
-        if (content.length == 0) {
-            // 区分“没写”与“写了但读不到”（和规则镜像同一个权限问题）。
-            NSDictionary *attrs = [fm attributesOfItemAtPath:diagPath error:nil];
-            unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
-            [results addObject:@{
-                @"path": diagPath,
-                @"content": [NSString stringWithFormat:@"（存在 %@ bytes，但读取失败：%@）",
-                             @(size), readError.localizedDescription ?: @"权限不足"],
-                @"modified": attrs[NSFileModificationDate] ?: [NSDate date],
-            }];
-            continue;
-        }
-
-        NSDictionary *attrs = [fm attributesOfItemAtPath:diagPath error:nil];
-        [results addObject:@{
-            @"path": diagPath,
-            @"content": content,
-            @"modified": attrs[NSFileModificationDate] ?: [NSDate date],
-        }];
-    }
-    return results;
-}
-
-// manager 侧：逐个读取容器里的规则文件并解析，输出自检结果。
-// 用于区分「文件读不到」和「读到了但解析不出规则」这两种完全不同的故障。
-+ (NSArray<NSDictionary<NSString *, id> *> *)probeContainerRuleFiles {
-    NSMutableArray<NSDictionary<NSString *, id> *> *results = [NSMutableArray array];
-    NSFileManager *fm = [NSFileManager defaultManager];
-
-    for (NSString *path in [self applicationContainerRulePaths]) {
-        if (!FLEXingPathExists(path)) continue;
-
-        NSMutableDictionary<NSString *, id> *item = [NSMutableDictionary dictionary];
-        item[@"path"] = path;
-
-        // stat 阶段就能看出属主/权限：open() EACCES 但 stat 成功时，
-        // 十有八九是镜像文件 0600 + 属主与 manager 不同（root 注入进程写出的）。
-        struct stat st;
-        if (stat(path.fileSystemRepresentation, &st) == 0) {
-            item[@"stat"] = [NSString stringWithFormat:@"uid=%u gid=%u mode=%04o mtime=%lld",
-                             (unsigned)st.st_uid, (unsigned)st.st_gid,
-                             (unsigned)(st.st_mode & 07777), (long long)st.st_mtimespec.tv_sec];
-            item[@"bytes"] = @(st.st_size);
-        } else {
-            item[@"bytes"] = @"?";
-        }
-
-        NSError *err = nil;
-        NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&err];
-        if (!data) {
-            // 保留 stat 得到的真实大小；只把读取错误补上。
-            item[@"error"] = err.localizedDescription ?: @"读取失败（权限？）";
-            [results addObject:item];
-            continue;
-        }
-        item[@"bytes"] = @(data.length);
-
-        NSUInteger snippetLength = MIN((NSUInteger)400, data.length);
-        item[@"snippet"] = [[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0, snippetLength)]
-                                                encoding:NSUTF8StringEncoding] ?: @"(非 UTF-8)";
-
-        NSError *jsonError = nil;
-        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError];
-        if (!obj) {
-            item[@"error"] = [NSString stringWithFormat:@"JSON 解析失败：%@", jsonError.localizedDescription ?: @"未知"];
-        } else if (![obj isKindOfClass:NSArray.class]) {
-            item[@"error"] = [NSString stringWithFormat:@"顶层不是数组，而是 %@", NSStringFromClass([obj class])];
-        } else {
-            NSArray *raw = (NSArray *)obj;
-            NSUInteger parsed = 0;
-            NSMutableArray<NSString *> *reasons = [NSMutableArray array];
-            for (id entry in raw) {
-                FLEXingRule *rule = [FLEXingRule fromDictionary:entry];
-                if (rule) {
-                    parsed++;
-                } else {
-                    [reasons addObject:@"fromDictionary 返回 nil"];
-                }
-            }
-            item[@"total"] = @(raw.count);
-            item[@"parsed"] = @(parsed);
-            if (parsed == 0) {
-                item[@"error"] = @"文件可读、JSON 是数组，但没有一条规则能解析";
-            }
-        }
-
-        [results addObject:item];
-    }
-    return results;
-}
-
 // manager 侧：预先创建共享规则文件，并放开目录权限。
 // 现状是目标 App 容器里的规则文件 manager 读不了（沙盒拒绝），只能让双方
 // 读写同一份 jbroot 内的文件：注入侧的 ROOT_PATH_NS 恰好指向这里。
@@ -1483,36 +1343,6 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     }
 #endif
     return NO;
-}
-
-// 诊断：对每个候选路径做一次「父目录能否创建 / 文件能否写入」的实测，
-// 用来看清 manager 到底能写哪条路径。
-+ (NSString *)writeTestReport {
-    NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    NSFileManager *fm = [NSFileManager defaultManager];
-
-    for (NSString *path in [self localRulesPathCandidates]) {
-        NSString *directory = [path stringByDeletingLastPathComponent];
-        NSMutableString *line = [NSMutableString stringWithFormat:@"  %@\n", path];
-
-        NSError *error = nil;
-        BOOL dirOK = [fm createDirectoryAtPath:directory
-                   withIntermediateDirectories:YES
-                                    attributes:nil
-                                         error:&error];
-        [line appendFormat:@"    建目录：%@%@\n", dirOK ? @"成功" : @"失败",
-         dirOK ? @"" : [NSString stringWithFormat:@"（%@）", error.localizedDescription ?: @"未知"]];
-
-        NSString *probe = [directory stringByAppendingPathComponent:@".write_test"];
-        NSError *writeError = nil;
-        BOOL writeOK = [@"x" writeToFile:probe atomically:YES encoding:NSUTF8StringEncoding error:&writeError];
-        [line appendFormat:@"    写文件：%@%@", writeOK ? @"成功" : @"失败",
-         writeOK ? @"" : [NSString stringWithFormat:@"（%@）", writeError.localizedDescription ?: @"未知"]];
-        if (writeOK) [fm removeItemAtPath:probe error:nil];
-
-        [lines addObject:line];
-    }
-    return [lines componentsJoinedByString:@"\n"];
 }
 
 // ─── 本地规则 CRUD ────────────────────────────────────────────────────────────
@@ -2765,11 +2595,6 @@ static NSString * const kFLEXingHistoryEventDeleted = @"deleted";
     }];
 
     return [FLEXingRuleSnapshot snapshotWithRules:result];
-}
-
-- (FLEXingRuleSnapshot *)mergedSnapshotForCurrentBundle {
-    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    return [self mergedSnapshotForBundle:bundleID];
 }
 
 - (BOOL)hasEnabledRulesForBundle:(NSString *)bundleID {
