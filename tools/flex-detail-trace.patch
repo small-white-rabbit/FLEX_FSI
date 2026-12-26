@@ -332,16 +332,17 @@ diff --git a/Classes/ObjectExplorers/FLEXObjectExplorerViewController.m b/Classe
      return sections.copy;
  }
  
-@@ -381,6 +423,12 @@
+@@ -381,6 +423,13 @@
      }
  
      return YES;
 +}
 +
 +- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
++    // 这是 UITableViewDelegate 的可选方法，UIViewController 及 FLEX 父类都未实现，
++    // 不能调用 [super tableView:willDisplayCell:...]，否则会 unrecognized selector。
 +    FLEXPatchDetailTrace(@"detail.vc.willDisplayCell",
 +        [NSString stringWithFormat:@"section=%ld row=%ld", (long)indexPath.section, (long)indexPath.row]);
-+    [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
  }
  
  - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {

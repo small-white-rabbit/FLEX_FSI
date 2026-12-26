@@ -247,6 +247,8 @@ def assert_detail_and_icon_safety() -> None:
                   "detail.vc.viewWillAppear_begin", "detail.vc.willDisplayCell",
                   "detail.shortcuts.configure_begin"):
         check(token in trace_added, f"类详情诊断面包屑缺失 {token}")
+    check("[super tableView:tableView willDisplayCell:" not in trace_added,
+          "UITableViewDelegate 可选方法 willDisplayCell 不得调用不存在的 super 实现")
 
     loader = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
     home = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")
