@@ -176,14 +176,15 @@ def assert_detail_and_icon_safety() -> None:
           "必须逐条隔离元数据异常并使用 C runtime 枚举继承链")
     check("class_getInstanceMethod" in added and "object_getClass(self.object)" in added,
           "元数据判断与类名展示不得向宿主对象发消息")
-    check("FLEX_METADATA_SAFETY_STATUS" in make and "$(error FLEX metadata safety patch failed" in make,
-          "关键补丁不得静默漏修")
+    check("apply_flex_patches.sh" in make and "$(error FLEX patches failed to apply" in make,
+          "关键补丁必须统一应用且失败即中止构建")
+    make_code = "\n".join(l for l in make.splitlines() if not l.lstrip().startswith("#"))
+    check("git apply" not in make_code and "--reverse" not in make_code,
+          "Makefile 不得再各自为政执行 git apply / --reverse 幂等猜测")
     check("protocol_copyPropertyList2(protocol, &count, YES, YES)" in protocol_patch
           and "protocol_copyPropertyList2(protocol, &count, NO, NO)" in protocol_patch
           and "md.types == NULL" in protocol_patch,
           "协议属性越界修复不得回退")
-    check("FLEX_PROTOCOL_SAFETY_STATUS" in make and "$(error FLEX protocol safety patch failed" in make,
-          "协议安全补丁不得静默漏修")
     trace_patch = (ROOT / "tools/flex-detail-trace.patch").read_text(encoding="utf-8")
     trace_added = "\n".join(line[1:] for line in trace_patch.splitlines()
                             if line.startswith("+") and not line.startswith("+++"))
@@ -192,8 +193,35 @@ def assert_detail_and_icon_safety() -> None:
                   "class_getSuperclass(cls)", "detail.metadata.class_begin",
                   "detail.vc.viewDidLoad_begin", "detail.property.getter_begin", "detail.description_begin"):
         check(token in trace_added, f"类详情诊断面包屑缺失 {token}")
-    check("FLEX_DETAIL_TRACE_STATUS" in make and "$(error FLEX detail trace patch failed" in make,
-          "类详情诊断补丁不得静默漏修")
+
+    # 统一补丁脚本：顺序、目录锁、无 --reverse 判重，且每个标记行确属对应补丁新增行与目标文件。
+    script_path = ROOT / "tools/apply_flex_patches.sh"
+    script_raw = script_path.read_bytes()
+    check(b"\r\n" not in script_raw, "apply_flex_patches.sh 必须保持 LF 行尾")
+    script = script_raw.decode("utf-8")
+    script_code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+    check('mkdir "$LOCK_DIR"' in script_code and "--reverse" not in script_code,
+          "补丁脚本必须用目录锁串行且不得依赖 --reverse 判重")
+    entries = re.findall(
+        r'apply_one "([^"]+)"\s+\\\s*\n\s*"([^"]+)"\s+\\\s*\n\s*(?:\'([^\']*)\'|"([^"]*)")',
+        script)
+    expected_order = [
+        "flex-batch-add.patch", "flex-snapshot-nil-fix.patch", "flex-hierarchy-layout.patch",
+        "flex-snapshot-texture-i18n.patch", "flex-global-ad-scout.patch", "flex-network-monitor.patch",
+        "flex-swipe-back.patch", "flex-preview-safety.patch", "flex-class-detail-safety.patch",
+        "flex-metadata-safety.patch", "flex-protocol-safety.patch", "flex-detail-trace.patch",
+    ]
+    check([e[0] for e in entries] == expected_order,
+          f"apply_flex_patches.sh 补丁顺序异常：{[e[0] for e in entries]}")
+    for patch_name, rel_target, marker_sq, marker_dq in entries:
+        marker = marker_sq if marker_sq else marker_dq
+        pdata = (ROOT / "tools" / patch_name).read_bytes()
+        check(b"\r\n" not in pdata, f"{patch_name} 必须保持 LF 行尾，避免 CI/本地上下文不匹配")
+        ptxt = pdata.decode("utf-8")
+        check(f"+++ b/{rel_target}" in ptxt, f"{patch_name} 不包含标记目标文件 {rel_target}")
+        p_lines = [l[1:].strip() for l in ptxt.splitlines()
+                   if l.startswith("+") and not l.startswith("+++")]
+        check(marker.strip() in p_lines, f"{patch_name} 标记行不在新增行中：{marker}")
     config = (ROOT / "Shared/FLEXingConfig.m").read_text(encoding="utf-8")
     config_h = (ROOT / "Shared/FLEXingConfig.h").read_text(encoding="utf-8")
     tweak = (ROOT / "Tweak.xm").read_text(encoding="utf-8")

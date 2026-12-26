@@ -13,99 +13,16 @@ else
 	export TARGET = iphone:latest:15.0
 endif
 
-# FLEX 子模块的本地改动（元素详情页批量选取条目）无法推到上游 FLEXTool/FLEX，
-# 子模块指针固定在上游可拉取的 dac6130，构建时用 patch 补回来。
-# --check 保证幂等：已应用过就跳过。
-FLEX_LOCAL_PATCH := $(CURDIR)/tools/flex-batch-add.patch
-ifneq ($(wildcard $(FLEX_LOCAL_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_LOCAL_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_LOCAL_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 快照页空窗口崩溃修复：view.window == nil 时不要 NSParameterAssert / push nil。
-# 单独一个 patch，保证 CI 拉取干净子模块后也能带上这个修复。
-FLEX_SNAPSHOT_FIX_PATCH := $(CURDIR)/tools/flex-snapshot-nil-fix.patch
-ifneq ($(wildcard $(FLEX_SNAPSHOT_FIX_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_SNAPSHOT_FIX_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_SNAPSHOT_FIX_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 层级树页：searchBar 原生 scope bar 会撑高导航栏，iOS 15 下表格前几行被压在
-# scope bar 下面。改用 FLEX 自带 carousel（表头）承载 Full Hierarchy / Views at Tap，
-# 并修正深层级缩进为负宽度时文字互相压住的问题。
-FLEX_HIERARCHY_LAYOUT_PATCH := $(CURDIR)/tools/flex-hierarchy-layout.patch
-ifneq ($(wildcard $(FLEX_HIERARCHY_LAYOUT_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_HIERARCHY_LAYOUT_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_HIERARCHY_LAYOUT_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 3D 层级页：超宽视图截图超过 Metal 纹理上限（16384px）导致 SceneKit 断言闪退，
-# 截图倍率按最长边 4096px 收敛；同时把该页工具栏「…」菜单汉化。
-FLEX_SNAPSHOT_TEXTURE_PATCH := $(CURDIR)/tools/flex-snapshot-texture-i18n.patch
-ifneq ($(wildcard $(FLEX_SNAPSHOT_TEXTURE_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_SNAPSHOT_TEXTURE_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_SNAPSHOT_TEXTURE_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 全局广告探索入口：在 FLEX 底部工具栏 views 后插入「ads」按钮（第六个 item，
-# 重新均分宽度），点击后桥接注入侧的 FLEXingGlobalAdScoutController。
-FLEX_GLOBAL_AD_PATCH := $(CURDIR)/tools/flex-global-ad-scout.patch
-ifneq ($(wildcard $(FLEX_GLOBAL_AD_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_GLOBAL_AD_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_GLOBAL_AD_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 网络监控入口：在 FLEX 底部工具栏 ads 后插入「net」按钮（第七个 item，
-# 重新均分宽度），点击后桥接注入侧的 FLEXingNetworkMonitorController。
-FLEX_NETWORK_MONITOR_PATCH := $(CURDIR)/tools/flex-network-monitor.patch
-ifneq ($(wildcard $(FLEX_NETWORK_MONITOR_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_NETWORK_MONITOR_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_NETWORK_MONITOR_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 多级页面手势：左缘右滑返回（对象浏览器原本的左右滑切类层级会抢走边缘手势）
-# + 导航栏下滑直接关闭 FLEX 弹窗（sheet 有中/大两档时系统下滑只会先收窄）。
-FLEX_SWIPE_BACK_PATCH := $(CURDIR)/tools/flex-swipe-back.patch
-ifneq ($(wildcard $(FLEX_SWIPE_BACK_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_SWIPE_BACK_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_SWIPE_BACK_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 对象探索器列表里的 Value Preview 默认关闭：副标题预览会用 NSInvocation 真调用
-# 被探索对象的 getter，宿主某个 getter 不返回（自旋/阻塞）就会把主线程永久挂住
-# （威锋长列表滚动卡死，不闪退）。用户仍可在 Options 里手动打开。
-FLEX_PREVIEW_SAFETY_PATCH := $(CURDIR)/tools/flex-preview-safety.patch
-ifneq ($(wildcard $(FLEX_PREVIEW_SAFETY_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_PREVIEW_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_PREVIEW_SAFETY_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 类详情安全加固：宿主 KVO（NSKVONotifying_*）、畸形 C++/Swift 类型编码
-# （联合体 / oneway / 非常规参数）在 FLEX 构造 FLEXMethod / 读取 ivar /
-# KVC 取 viewController 时可能抛异常导致宿主闪退；这几处统一兜底。
-FLEX_CLASS_DETAIL_SAFETY_PATCH := $(CURDIR)/tools/flex-class-detail-safety.patch
-ifneq ($(wildcard $(FLEX_CLASS_DETAIL_SAFETY_PATCH)),)
-$(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_CLASS_DETAIL_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_CLASS_DETAIL_SAFETY_PATCH) >/dev/null 2>&1 || true)
-endif
-
-# 类详情元数据安全兜底（通用，不限宿主）：逐条隔离异常元数据、单元格展示降级、
-# 继承链用 C runtime 枚举，避免宿主重写 -class / KVO / 畸形编码导致整页崩溃。
-# 该补丁依赖前面的批量添加与详情安全补丁；无法应用且不是已应用时必须中止，不能静默漏修。
-FLEX_METADATA_SAFETY_PATCH := $(CURDIR)/tools/flex-metadata-safety.patch
-FLEX_METADATA_SAFETY_STATUS := $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_METADATA_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_METADATA_SAFETY_PATCH) >/dev/null 2>&1 && echo applied || (git -C $(CURDIR)/libflex/FLEX apply --reverse --check $(FLEX_METADATA_SAFETY_PATCH) >/dev/null 2>&1 && echo present))
-ifeq ($(strip $(FLEX_METADATA_SAFETY_STATUS)),)
-$(error FLEX metadata safety patch failed; check preceding FLEX patches and submodule checkout)
-endif
-
-# 类详情协议元数据越界修复：FLEXProtocol 收集协议属性时循环上限用了另一组
-# API 的计数（prrcount 遍历 procount 个元素的 oProps），当协议的可选属性
-# 多于必选属性（如 iOS 15 的 UIFocusItem）时会越界读取垃圾 objc_property_t
-# 并解引用，@try 无法捕获，打开任意 UIView 类详情即闪退。
-FLEX_PROTOCOL_SAFETY_PATCH := $(CURDIR)/tools/flex-protocol-safety.patch
-FLEX_PROTOCOL_SAFETY_STATUS := $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_PROTOCOL_SAFETY_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_PROTOCOL_SAFETY_PATCH) >/dev/null 2>&1 && echo applied || (git -C $(CURDIR)/libflex/FLEX apply --reverse --check $(FLEX_PROTOCOL_SAFETY_PATCH) >/dev/null 2>&1 && echo present))
-ifeq ($(strip $(FLEX_PROTOCOL_SAFETY_STATUS)),)
-$(error FLEX protocol safety patch failed; check preceding FLEX patches and submodule checkout)
-endif
-
-# 类详情诊断面包屑 + 宿主同名方法隔离：给 View 层级进入类详情的每一步写 trace，
-# 并禁止通过 KVC 调用宿主分类实现的 viewDelegate/_viewControllerForAncestor，
-# 同时把类层级遍历改为 runtime C API。用于真机无系统崩溃日志时定位原生闪退点。
-FLEX_DETAIL_TRACE_PATCH := $(CURDIR)/tools/flex-detail-trace.patch
-FLEX_DETAIL_TRACE_STATUS := $(shell git -C $(CURDIR)/libflex/FLEX apply --check $(FLEX_DETAIL_TRACE_PATCH) >/dev/null 2>&1 && git -C $(CURDIR)/libflex/FLEX apply $(FLEX_DETAIL_TRACE_PATCH) >/dev/null 2>&1 && echo applied || (git -C $(CURDIR)/libflex/FLEX apply --reverse --check $(FLEX_DETAIL_TRACE_PATCH) >/dev/null 2>&1 && echo present))
-ifeq ($(strip $(FLEX_DETAIL_TRACE_STATUS)),)
-$(error FLEX detail trace patch failed; check preceding FLEX patches and submodule checkout)
+# FLEX 子模块的全部本地补丁统一由脚本按序应用（顺序见脚本内 apply_one 列表）：
+# - mkdir 目录锁串行化多次 Makefile 解析 / 并行子 make 的并发应用；
+# - 每个补丁用其独有标记行判重，避免后续补丁改动相邻行后 `git apply --reverse --check`
+#   误判为未应用（54348dd 的 metadata safety 报错根因）；
+# - 任一补丁无法应用或应用后校验不到标记立即非零退出，Makefile 随之 $(error) 中止，
+#   绝不静默漏修。
+FLEX_PATCH_SCRIPT := $(CURDIR)/tools/apply_flex_patches.sh
+FLEX_PATCH_STATUS := $(shell bash "$(FLEX_PATCH_SCRIPT)" "$(CURDIR)/libflex/FLEX" >/dev/null 2>&1 && echo ok)
+ifeq ($(strip $(FLEX_PATCH_STATUS)),)
+$(error FLEX patches failed to apply; run: bash tools/apply_flex_patches.sh libflex/FLEX)
 endif
 
 # 只保留 plist 生成脚本：其余历史兼容脚本的效果已固化进源码，
