@@ -2446,6 +2446,18 @@ def main() -> int:
           mk.count("Shared/FLEXingImportInbox.m") == 2,
           "Makefile 未把外部导入模块加入管理端与 Tweak 编译集")
 
+    # test 分支构建产物与正式发布区分：deb 文件名 TEST 前缀 + Release 标题 TEST 前缀
+    wf_root = (ROOT / ".github/workflows/build-roothide-deb.yml").read_text(encoding="utf-8")
+    wf_rootless = (ROOT / ".github/workflows/build-rootless-deb.yml").read_text(encoding="utf-8")
+    for wf, label in ((wf_root, "roothide"), (wf_rootless, "rootless")):
+        check("TEST_PREFIX" in wf and "TEST_TITLE_PREFIX" in wf and
+              "github.ref == 'refs/heads/test'" in wf and
+              '${TEST_PREFIX}$(basename "$deb")' in wf and
+              "name: ${{ env.TEST_TITLE_PREFIX }}" in wf,
+              f"{label} 工作流缺少 test 分支的 TEST 包名前缀或 Release 标题前缀")
+    check("      - test\n" in wf_root,
+          "roothide 工作流 push 分支未包含 test")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0
 

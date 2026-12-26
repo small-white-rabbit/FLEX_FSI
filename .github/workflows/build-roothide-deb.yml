@@ -1,6 +1,6 @@
 name: Build FlexPatch roothide DEB
 
-run-name: FlexPatch roothide / ${{ github.event_name }} / ${{ github.sha }}
+run-name: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST ' || '' }}FlexPatch roothide / ${{ github.event_name }} / ${{ github.sha }}
 
 on:
   push:
@@ -8,6 +8,7 @@ on:
       - rootless
       - main
       - master
+      - test
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -76,6 +77,10 @@ jobs:
       THEOS_PACKAGE_SCHEME: roothide
       ARCHS: arm64
       FLEX_REF: ${{ inputs.flex_ref || 'master' }}
+      # test 分支产物与正式发布区分：deb 文件名加 TEST 前缀，Release 标题加 "TEST "。
+      # 只改文件名与标题，deb 内部控制字段（Package/Version/Architecture）保持不变。
+      TEST_PREFIX: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST' || '' }}
+      TEST_TITLE_PREFIX: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST ' || '' }}
     timeout-minutes: 45
 
     steps:
@@ -433,6 +438,22 @@ jobs:
             dpkg-deb -I "$deb"
           done
 
+      - name: Prefix package name on test branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$TEST_PREFIX" ]; then
+            echo "Not a test-branch build; keeping original package name"
+            exit 0
+          fi
+          for deb in packages/*.deb; do
+            [ -e "$deb" ] || continue
+            renamed="$(dirname "$deb")/${TEST_PREFIX}$(basename "$deb")"
+            mv "$deb" "$renamed"
+            echo "::notice::Test build package: $renamed"
+          done
+          ls -la packages
+
       - name: Verify build-time patches were applied
         shell: bash
         run: |
@@ -597,7 +618,7 @@ jobs:
           # static in ./control, so it cannot distinguish two builds of the same version,
           # and a repeated tag would make asset uploads collide.
           tag_name: roothide-v${{ steps.verify.outputs.deb_version }}-r${{ github.run_number }}
-          name: FLEX 4 Beta v${{ steps.verify.outputs.deb_version }} · roothide r${{ github.run_number }}
+          name: ${{ env.TEST_TITLE_PREFIX }}FLEX 4 Beta v${{ steps.verify.outputs.deb_version }} · roothide r${{ github.run_number }}
           body: |
             roothide build of FlexPatch Beta, produced with `THEOS_PACKAGE_SCHEME=roothide`.
 
@@ -616,7 +637,7 @@ jobs:
             设备端安装：
 
             ```
-            apt install ./com.roothide.flexpatch_..._iphoneos-arm64e.deb
+            apt install ./${{ env.TEST_PREFIX }}com.roothide.flexpatch_..._iphoneos-arm64e.deb
             ```
 
             安装后 respring。打开桌面上的「FLEXing」独立 App：在「补丁」页新建/启停规则，在「导入导出」页导入规则，在「设置 → 应用管理」勾选需要加载 FLEX 的应用，然后从后台彻底退出并重新打开目标应用。

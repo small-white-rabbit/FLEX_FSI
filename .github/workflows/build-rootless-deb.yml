@@ -21,6 +21,10 @@ permissions:
 jobs:
   build:
     runs-on: macos-latest
+    env:
+      # test 分支产物与正式发布区分：deb 文件名加 TEST 前缀，Release 标题加 "TEST "。
+      TEST_PREFIX: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST' || '' }}
+      TEST_TITLE_PREFIX: ${{ (github.ref == 'refs/heads/test' || github.head_ref == 'test') && 'TEST ' || '' }}
 
     steps:
       - name: Checkout
@@ -40,6 +44,22 @@ jobs:
 
       - name: Build rootless package
         run: make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+
+      - name: Prefix package name on test branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$TEST_PREFIX" ]; then
+            echo "Not a test-branch build; keeping original package name"
+            exit 0
+          fi
+          for deb in packages/*.deb; do
+            [ -e "$deb" ] || continue
+            renamed="$(dirname "$deb")/${TEST_PREFIX}$(basename "$deb")"
+            mv "$deb" "$renamed"
+            echo "::notice::Test build package: $renamed"
+          done
+          ls -la packages
 
       - name: Install dpkg-deb for verification
         env:
@@ -79,6 +99,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: rootless-${{ github.run_number }}
-          name: Rootless build #${{ github.run_number }}
+          name: ${{ env.TEST_TITLE_PREFIX }}Rootless build #${{ github.run_number }}
           generate_release_notes: true
           files: packages/*.deb
