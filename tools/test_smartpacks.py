@@ -2424,6 +2424,12 @@ def main() -> int:
           "commitNetworkRules" in pres_h and "disableNewRules:YES" in pres_m and
           "showUnrecognizedFallbackWithRawData" in pres_m and "FLEXingShareResolveHost" in pres_m,
           "FLEXingImportPresenter 缺少自动导入开关、统一合并或新规则默认停用约束")
+    # 外部打开默认跳导入预览（不自动落盘）；Coordinator 所有入队点统一读取开关
+    check("== nil) return NO;" in pres_m and
+          "autoCommit:YES" not in coord_m and
+          "autoCommit:[FLEXingImportPresenter externalImportAutoCommit]" in coord_m and
+          "默认关闭" in settings_m,
+          "外部导入默认必须先进入预览，Coordinator 不得硬编码 autoCommit:YES")
     check("FLEXingImportSHA256Hex" in coord_m and "FLEXingImportDuplicateWindow" in coord_m and
           "pendingQueue" in coord_m and "uiReady" in coord_m and
           "handleFlexingURL:" in coord_h and "scanFallbackInboxes" in coord_h and

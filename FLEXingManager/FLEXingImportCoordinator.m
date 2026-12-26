@@ -89,7 +89,7 @@ static BOOL FLEXingImportPathAllowed(NSString *path) {
     // 恢复上次进程退出时尚未消费的收件箱条目（收件箱即持久化队列）。
     for (NSDictionary *item in FLEXingImportInboxPendingItems()) {
         NSString *token = item[@"token"];
-        if (token.length) [self appendToken:token autoCommit:YES];
+        if (token.length) [self appendToken:token autoCommit:[FLEXingImportPresenter externalImportAutoCommit]];
     }
 }
 
@@ -124,7 +124,7 @@ static BOOL FLEXingImportPathAllowed(NSString *path) {
 - (void)enqueueFileURL:(NSURL *)url source:(NSString *)source {
     NSString *sourceTag = source ?: @"open-url";
     NSString *token = [self copyFileURLToInbox:url source:sourceTag];
-    [self enqueueExistingToken:token source:sourceTag autoCommit:YES];
+    [self enqueueExistingToken:token source:sourceTag autoCommit:[FLEXingImportPresenter externalImportAutoCommit]];
 }
 
 - (void)enqueueData:(NSData *)data suggestedName:(NSString *)name source:(NSString *)source {
@@ -157,7 +157,7 @@ static BOOL FLEXingImportPathAllowed(NSString *path) {
              sourceTag, error.localizedDescription ?: @""]);
         return;
     }
-    [self enqueueExistingToken:token source:sourceTag autoCommit:YES];
+    [self enqueueExistingToken:token source:sourceTag autoCommit:[FLEXingImportPresenter externalImportAutoCommit]];
 }
 
 - (void)enqueueClipboardWithSource:(NSString *)source {
@@ -302,7 +302,7 @@ static BOOL FLEXingImportPathAllowed(NSString *path) {
     // 恢复收件箱里尚未入队的残留条目（例如上次进程被杀）。
     for (NSDictionary *item in FLEXingImportInboxPendingItems()) {
         NSString *token = item[@"token"];
-        if (token.length) [self appendToken:token autoCommit:YES];
+        if (token.length) [self appendToken:token autoCommit:[FLEXingImportPresenter externalImportAutoCommit]];
     }
 }
 
