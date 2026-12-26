@@ -42,6 +42,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Shared/FLEXingPathSearch.m \
 	Shared/FLEXingNoticePanel.m \
 	Shared/FLEXingShareCenter.m \
+	Shared/FLEXingImportInbox.m \
 	Shared/FLEXingAdMemory.m \
 	Shared/FLEXingExternalAdLexicon.m \
 	Shared/FLEXingPackManager.m \
@@ -125,6 +126,9 @@ FLEXingManager_FILES = \
 	FLEXingManager/FLEXingDataViewController.m \
 	FLEXingManager/FLEXingRuleExportViewController.m \
 	FLEXingManager/FLEXingRuleExporter.m \
+	FLEXingManager/FLEXingImportClassifier.m \
+	FLEXingManager/FLEXingImportPresenter.m \
+	FLEXingManager/FLEXingImportCoordinator.m \
 	FLEXingManager/FLEXingImportPreviewViewController.m \
 	FLEXingManager/FLEXingSettingsViewController.m \
 	FLEXingManager/FLEXingInjectionDiagnosticsViewController.m \
@@ -148,6 +152,7 @@ FLEXingManager_FILES = \
 	Shared/FLEXingAppEnumerator.m \
 	Shared/FLEXingNoticePanel.m \
 	Shared/FLEXingShareCenter.m \
+	Shared/FLEXingImportInbox.m \
 	Shared/FLEXingAdMemory.m \
 	Shared/FLEXingExternalAdLexicon.m \
 	Shared/FLEXingPackManager.m \

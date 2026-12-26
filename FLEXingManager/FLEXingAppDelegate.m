@@ -12,6 +12,8 @@
 #import "FLEXingCIContextGuard.h"
 #import "FLEXingNetworkSubscriptionManager.h"
 #import "FLEXingNetworkPermission.h"
+#import "FLEXingImportCoordinator.h"
+#import "../Shared/FLEXingImportInbox.h"
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingConfig.h"
@@ -246,6 +248,13 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         FLEXingManagerLaunchTasksCompleted = YES;
+        // 外部导入收件箱与 Files 文件夹投放目录；恢复上次未消费的投递。
+        [[FLEXingImportCoordinator sharedCoordinator] prepareImportDirectories];
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
+            FLEXingImportInboxCleanup(7 * 24 * 60 * 60);
+        });
+        // 冷启动时「系统拷进 Documents/Inbox 但没回调 openURL」的兜底扫描。
+        [[FLEXingImportCoordinator sharedCoordinator] scanFallbackInboxes];
         // 只注册图标变化通知；首轮图标同步由首页刷新统一完成，避免主线程提前读规则。
         [FLEXingAppIconLoader startManagingSelectedApplicationIcons];
         // 独立网络规则订阅：启动到期检查定时器并监听回前台（手动更新入口在订阅管理页）。
@@ -272,14 +281,24 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
         });
     });
 
-    // flexing:// 路由冷启动：URL 从 launchOptions 进来（此时不会回调
-    // application:openURL:options:）。等首帧布局完成后再处理，避免根控制器还没建好。
+    // 「用 FLEXing 打开」/ flexing:// 路由冷启动：URL 从 launchOptions 进来
+    // （此时不会回调 application:openURL:options:）。文件 URL 先同步复制进收件箱，
+    // 界面切页与自动判定统一交给 FLEXingImportCoordinator 在首帧后执行。
     NSURL *launchURL = launchOptions[UIApplicationLaunchOptionsURLKey];
-    if ([launchURL isKindOfClass:NSURL.class] &&
-        [launchURL.scheme.lowercaseString isEqualToString:@"flexing"]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self openRouteURL:launchURL];
-        });
+    if ([launchURL isKindOfClass:NSURL.class]) {
+        FLEXingTraceLaunch(@"manager.import.probe.launch",
+            [NSString stringWithFormat:@"url=%@ keys=%@",
+             launchURL.absoluteString ?: @"(nil)",
+             [launchOptions.allKeys componentsJoinedByString:@","] ?: @""]);
+        if (launchURL.isFileURL) {
+            [[FLEXingImportCoordinator sharedCoordinator] enqueueFileURL:launchURL source:@"launch-file"];
+        } else if ([launchURL.scheme.lowercaseString isEqualToString:@"flexing"]) {
+            if (![[FLEXingImportCoordinator sharedCoordinator] handleFlexingURL:launchURL]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self openRouteURL:launchURL];
+                });
+            }
+        }
     }
     return YES;
 }
@@ -300,12 +319,24 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
                    dispatch_get_main_queue(), ^{
         [FLEXingNetworkPermission registerAppForCellularUsagePolicy];
     });
+    // 回前台兜底扫描 Documents/Inbox 与 Documents/Import，并推进外部导入队列。
+    [[FLEXingImportCoordinator sharedCoordinator] scanFallbackInboxes];
+    [[FLEXingImportCoordinator sharedCoordinator] noteUIReady];
 }
 
 - (BOOL)application:(UIApplication *)application
             openURL:(NSURL *)url
             options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {
+    FLEXingTraceLaunch(@"manager.import.probe.openurl",
+        [NSString stringWithFormat:@"url=%@ isFile=%@ inPlace=%@",
+         url.absoluteString ?: @"(nil)", url.isFileURL ? @"YES" : @"NO",
+         options[UIApplicationOpenURLOptionsOpenInPlaceKey] ?: @"-"]);
+    if (url.isFileURL) {
+        [[FLEXingImportCoordinator sharedCoordinator] enqueueFileURL:url source:@"open-url"];
+        return YES;
+    }
     if ([url.scheme.lowercaseString isEqualToString:@"flexing"]) {
+        if ([[FLEXingImportCoordinator sharedCoordinator] handleFlexingURL:url]) return YES;
         [self openRouteURL:url];
         return YES;
     }

@@ -8,6 +8,7 @@
 #import "FLEXingPatchListViewController.h"
 #import "FLEXingDataViewController.h"
 #import "FLEXingSettingsViewController.h"
+#import "FLEXingImportCoordinator.h"
 #import "../Shared/FLEXingNavigationController.h"
 
 @implementation FLEXingTabBarController
@@ -49,6 +50,12 @@
                                  imageName:@"gearshape"],
     ];
     self.selectedIndex = 0;
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    // 首帧布局完成后才允许外部导入弹出预览 / 自动导入，避免冷启动转场中 present 失败。
+    [[FLEXingImportCoordinator sharedCoordinator] noteUIReady];
 }
 
 - (UINavigationController *)navigationControllerWithRoot:(UIViewController *)root

@@ -16,6 +16,10 @@ NS_ASSUME_NONNULL_BEGIN
                    sourceName:(NSString *)sourceName
                  skippedCount:(NSUInteger)skippedCount;
 
+/// 模态呈现（外部文件打开）时设置：左上角显示「取消」，导入/取消完成后由调用方用它收起模态窗口。
+/// push 呈现时保持 nil，沿用 navigationController popViewControllerAnimated:。
+@property (nonatomic, copy, nullable) void (^onDismiss)(void);
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -2202,6 +2202,16 @@ def main() -> int:
         "Patches/FLEXingTypeEncoding.m",
         "Patches/FLEXingAdConfigRewriter.m",
         "Shared/FLEXingConfig.m",
+        "Shared/FLEXingImportInbox.h",
+        "Shared/FLEXingImportInbox.m",
+        "FLEXingManager/FLEXingImportClassifier.h",
+        "FLEXingManager/FLEXingImportClassifier.m",
+        "FLEXingManager/FLEXingImportPresenter.h",
+        "FLEXingManager/FLEXingImportPresenter.m",
+        "FLEXingManager/FLEXingImportCoordinator.h",
+        "FLEXingManager/FLEXingImportCoordinator.m",
+        "FLEXingManager/FLEXingImportPreviewViewController.h",
+        "FLEXingManager/FLEXingImportPreviewViewController.m",
     ]
     for rel in objc_files:
         p = ROOT / rel
@@ -2344,6 +2354,77 @@ def main() -> int:
           "FLEXingSaveAdMotionShieldOverride" in settings_m and
           "摇一摇 / 传感器跳转屏蔽" in settings_m,
           "管理 App 设置页缺少摇一摇 / 传感器跳转屏蔽的可选开关")
+
+    # ── 「用 FLEXing 打开」直接导入规则：系统注册 / 统一收件箱 / 自动判定与自动导入 ──
+    import plistlib
+    with (ROOT / "FLEXingManager/Resources/Info.plist").open("rb") as f:
+        app_plist = plistlib.load(f)
+    doc_types = app_plist.get("CFBundleDocumentTypes", [])
+    check(len(doc_types) == 1 and
+          doc_types[0].get("CFBundleTypeRole") == "Editor" and
+          doc_types[0].get("LSHandlerRank") == "Alternate" and
+          {"public.json", "com.apple.property-list", "public.plain-text", "public.data"}.issubset(
+              set(doc_types[0].get("LSItemContentTypes", []))) and
+          "json" in doc_types[0].get("CFBundleTypeExtensions", []),
+          "Info.plist 缺少完整的 CFBundleDocumentTypes 注册（JSON / plist / text / data）")
+    utis = app_plist.get("UTExportedTypeDeclarations", [])
+    check(any(u.get("UTTypeIdentifier") == "com.github.devnoname120.flexing.fxpack" and
+              "fxpack" in u.get("UTTypeTagSpecification", {}).get("public.filename-extension", [])
+              for u in utis), "Info.plist 缺少 .fxpack 自定义 UTI 声明")
+    check(app_plist.get("UIFileSharingEnabled") is True and
+          app_plist.get("LSSupportsOpeningDocumentsInPlace") is True and
+          "UISupportsDocumentBrowser" not in app_plist,
+          "Info.plist 必须同时开启文件共享与原地打开，且不得设置 UISupportsDocumentBrowser")
+    check(any("flexing" in u.get("CFBundleURLSchemes", [])
+              for u in app_plist.get("CFBundleURLTypes", [])),
+          "Info.plist 缺少 flexing:// URL scheme")
+
+    inbox_h = (ROOT / "Shared/FLEXingImportInbox.h").read_text(encoding="utf-8")
+    inbox_m = (ROOT / "Shared/FLEXingImportInbox.m").read_text(encoding="utf-8")
+    class_h = (ROOT / "FLEXingManager/FLEXingImportClassifier.h").read_text(encoding="utf-8")
+    class_m = (ROOT / "FLEXingManager/FLEXingImportClassifier.m").read_text(encoding="utf-8")
+    pres_h = (ROOT / "FLEXingManager/FLEXingImportPresenter.h").read_text(encoding="utf-8")
+    pres_m = (ROOT / "FLEXingManager/FLEXingImportPresenter.m").read_text(encoding="utf-8")
+    coord_h = (ROOT / "FLEXingManager/FLEXingImportCoordinator.h").read_text(encoding="utf-8")
+    coord_m = (ROOT / "FLEXingManager/FLEXingImportCoordinator.m").read_text(encoding="utf-8")
+    appdel_m = (ROOT / "FLEXingManager/FLEXingAppDelegate.m").read_text(encoding="utf-8")
+    tabbar_m = (ROOT / "FLEXingManager/FLEXingTabBarController.m").read_text(encoding="utf-8")
+    preview_h = (ROOT / "FLEXingManager/FLEXingImportPreviewViewController.h").read_text(encoding="utf-8")
+    preview_m = (ROOT / "FLEXingManager/FLEXingImportPreviewViewController.m").read_text(encoding="utf-8")
+    settings_m = (ROOT / "FLEXingManager/FLEXingSettingsViewController.m").read_text(encoding="utf-8")
+
+    check("FLEXING_ROOT_PATH_NS" in inbox_m and "FLEXingImportTokenAllowed" in inbox_m and
+          "FLEXingImportInboxMaxFileSize" in inbox_m and "FLEXingImportInboxSniffedExtension" in inbox_m and
+          "FLEXingImportInboxStoreFileURL" in inbox_h and "FLEXingImportInboxConsumeItem" in inbox_h,
+          "FLEXingImportInbox 缺少 jbroot 路径、token 校验、大小上限或扩展名嗅探")
+    check("FLEXingClassifyImportedPayload" in class_h and "FLEXingParseMethodRulesData" in class_h and
+          "FLEXingParseNetworkImportText" in class_h and "FLEXingExternalImportKindSmartPack" in class_m,
+          "FLEXingImportClassifier 缺少统一分类 / 解析接口或 SmartPack 防误分流")
+    check("externalImportAutoCommit" in pres_h and "commitMethodRules" in pres_h and
+          "commitNetworkRules" in pres_h and "disableNewRules:YES" in pres_m and
+          "showUnrecognizedFallbackWithRawData" in pres_m and "FLEXingShareResolveHost" in pres_m,
+          "FLEXingImportPresenter 缺少自动导入开关、统一合并或新规则默认停用约束")
+    check("FLEXingImportSHA256Hex" in coord_m and "FLEXingImportDuplicateWindow" in coord_m and
+          "pendingQueue" in coord_m and "uiReady" in coord_m and
+          "handleFlexingURL:" in coord_h and "scanFallbackInboxes" in coord_h and
+          "noteUIReady" in coord_h and "FLEXingImportPathAllowed" in coord_m,
+          "FLEXingImportCoordinator 缺少去重、队列、UI 就绪门控、兜底扫描或路径白名单")
+    check("UIApplicationLaunchOptionsURLKey" in appdel_m and
+          "manager.import.probe.launch" in appdel_m and "manager.import.probe.openurl" in appdel_m and
+          "enqueueFileURL:" in appdel_m and "handleFlexingURL:" in appdel_m and
+          "0.25 * NSEC_PER_SEC" in appdel_m and "FLEXingManagerLaunchTasksCompleted" in appdel_m,
+          "AppDelegate 未接入冷/热启动文件 URL、投递探针或 0.25s 首帧后兜底扫描")
+    check("viewDidAppear" in tabbar_m and "noteUIReady" in tabbar_m,
+          "TabBarController 未在首帧出现后通知导入协调器")
+    check("onDismiss" in preview_h and "commitMethodRules" in preview_m and "cancelTapped" in preview_m,
+          "导入预览页未接入模态取消与统一合并口径")
+    check("autoImportSwitchChanged:" in settings_m and "FLEXingImportPresenter" in settings_m,
+          "设置页缺少「用 FLEXing 打开直接导入」开关")
+    check("FLEXingManager/FLEXingImportClassifier.m" in mk and
+          "FLEXingManager/FLEXingImportPresenter.m" in mk and
+          "FLEXingManager/FLEXingImportCoordinator.m" in mk and
+          mk.count("Shared/FLEXingImportInbox.m") == 2,
+          "Makefile 未把外部导入模块加入管理端与 Tweak 编译集")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0
