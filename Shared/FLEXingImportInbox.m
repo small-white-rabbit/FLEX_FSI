@@ -5,6 +5,10 @@
 
 #import "FLEXingImportInbox.h"
 #import "FLEXingConfig.h"
+// 本文件同时编进 tweak 与 FLEXingManager：tweak 侧 FLEXING_ROOT_PATH_NS 展开为
+// rootless.h 的 ROOT_PATH_NS，必须显式导入（App 侧由 -DFLEXING_MANAGER_APP=1
+// 走 FLEXingResolveRootPath，不会触发 libroothide 硬链）。
+#import <rootless.h>
 #import <CoreFoundation/CoreFoundation.h>
 #include <sys/stat.h>
 #include <stdlib.h>
@@ -204,11 +208,15 @@ NSString *FLEXingImportInboxStoreFileURL(NSURL *url, NSString *nameHint, NSError
         return nil;
     }
     BOOL scoped = [url startAccessingSecurityScopedResource];
-    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtURL:url error:error];
-    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
-    if (!attrs || size > FLEXingImportInboxMaxFileSize) {
+    // 直接 stat(2)，不依赖 NSFileManager 的文件属性查询接口（不同 Xcode/iOS SDK
+    // 下该方法的可见性有差异，且宿主越狱检测常 hook NSFileManager）。
+    const char *fsPath = url.fileSystemRepresentation;
+    struct stat st;
+    BOOL hasAttrs = fsPath != NULL && stat(fsPath, &st) == 0;
+    unsigned long long size = hasAttrs ? (unsigned long long)st.st_size : 0;
+    if (!hasAttrs || size > FLEXingImportInboxMaxFileSize) {
         if (scoped) [url stopAccessingSecurityScopedResource];
-        if (!attrs && error && !*error) {
+        if (!hasAttrs && error && !*error) {
             *error = [NSError errorWithDomain:@"FLEXingImportInbox"
                                          code:5
                                      userInfo:@{NSLocalizedDescriptionKey: @"无法读取文件属性"}];

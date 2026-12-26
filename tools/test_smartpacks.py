@@ -2411,6 +2411,12 @@ def main() -> int:
           "FLEXingImportInboxMaxFileSize" in inbox_m and "FLEXingImportInboxSniffedExtension" in inbox_m and
           "FLEXingImportInboxStoreFileURL" in inbox_h and "FLEXingImportInboxConsumeItem" in inbox_h,
           "FLEXingImportInbox 缺少 jbroot 路径、token 校验、大小上限或扩展名嗅探")
+    # macOS 15 / Xcode 16 下 tweak 侧 ROOT_PATH_NS 必须显式导入 rootless.h，
+    # 且不用 attributesOfItemAtURL:error:（SDK 可见性差异 + 宿主 hook NSFileManager）
+    check("#import <rootless.h>" in inbox_m and
+          "attributesOfItemAtURL" not in inbox_m and
+          "stat(fsPath, &st)" in inbox_m,
+          "FLEXingImportInbox.m 缺少 rootless.h 或回退到 attributesOfItemAtURL:error:")
     check("FLEXingClassifyImportedPayload" in class_h and "FLEXingParseMethodRulesData" in class_h and
           "FLEXingParseNetworkImportText" in class_h and "FLEXingExternalImportKindSmartPack" in class_m,
           "FLEXingImportClassifier 缺少统一分类 / 解析接口或 SmartPack 防误分流")
