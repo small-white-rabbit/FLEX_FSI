@@ -31,28 +31,55 @@ static NSString * const kFLEXingSubscriptionListFooterText =
 static NSString * const kFLEXingSubscriptionMethodRulesFooterText =
     @"这些方法规则由订阅自动导入，与本地规则共用规则库，在「测试台」对应 App 下可见；订阅更新时整体替换并保留逐条启停。左滑可删除，删除后会记入该订阅的删除列表，后续更新不会恢复（可在订阅详情里「清除已删除记录」）。";
 
-/// 分组脚注自适应高度：与单元格脚注统一 12pt 脚注字体与次要文字色，按表格宽度自动换行。
+/// 分组脚注：自绘多行 UILabel，避免系统脚注视图先按单行布局导致长文案被截断，
+/// 同时由本视图控制上下留白，让说明文字紧贴分组卡片而不是隔着一大段空白。
+@interface FLEXingSubscriptionFooterView : UITableViewHeaderFooterView
+@property (nonatomic, strong) UILabel *flexFootnoteLabel;
+@end
+
+@implementation FLEXingSubscriptionFooterView
+
+- (instancetype)initWithReuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithReuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.contentView.backgroundColor = UIColor.clearColor;
+        self.backgroundColor = UIColor.clearColor;
+
+        _flexFootnoteLabel = [[UILabel alloc] init];
+        _flexFootnoteLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _flexFootnoteLabel.numberOfLines = 0;
+        _flexFootnoteLabel.lineBreakMode = NSLineBreakByCharWrapping;
+        _flexFootnoteLabel.font = FLEXingDSFontFootnote();
+        _flexFootnoteLabel.textColor = FLEXingDSColorTextSecondary();
+        [_flexFootnoteLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                            forAxis:UILayoutConstraintAxisVertical];
+        [self.contentView addSubview:_flexFootnoteLabel];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_flexFootnoteLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16.0],
+            [_flexFootnoteLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16.0],
+            [_flexFootnoteLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor],
+            [_flexFootnoteLabel.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor
+                                                            constant:-12.0],
+        ]];
+    }
+    return self;
+}
+
+@end
+
+/// 按表格宽度测量脚注文字高度（自绘脚注左右各 16pt 缩进 + 分组页脚可能存在的额外缩进）。
 static CGFloat FLEXingSubscriptionFooterHeight(NSString *text, UITableView *tableView) {
     if (text.length == 0) return 0;
     CGFloat width = CGRectGetWidth(tableView.bounds);
     if (width <= 0) width = CGRectGetWidth(UIScreen.mainScreen.bounds);
-    // insetGrouped 分组卡片左右各 16pt，脚注再内缩一层；按 32pt×2 预留宽度，宁可多算高度也不截断。
-    CGFloat textWidth = MAX(width - 64.0, 120.0);
+    // insetGrouped 的页眉/页脚视图可能再带一层左右缩进；按 48pt×2 预留宽度，宁可多算高度也不截断。
+    CGFloat textWidth = MAX(width - 96.0, 120.0);
     CGRect rect = [text boundingRectWithSize:CGSizeMake(textWidth, CGFLOAT_MAX)
                                      options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
                                   attributes:@{NSFontAttributeName: FLEXingDSFontFootnote()}
                                      context:nil];
-    return ceil(CGRectGetHeight(rect)) + 24.0;
-}
-
-/// 系统脚注默认单行会截断长文案：统一改为多行脚注样式，避免出现省略号。
-static void FLEXingSubscriptionStyleFooterView(UIView *view) {
-    if (![view isKindOfClass:UITableViewHeaderFooterView.class]) return;
-    UITableViewHeaderFooterView *footer = (UITableViewHeaderFooterView *)view;
-    footer.textLabel.numberOfLines = 0;
-    footer.textLabel.lineBreakMode = NSLineBreakByWordWrapping;
-    footer.textLabel.font = FLEXingDSFontFootnote();
-    footer.textLabel.textColor = FLEXingDSColorTextSecondary();
+    return ceil(CGRectGetHeight(rect)) + 12.0;
 }
 
 #pragma mark - 订阅方法规则列表
@@ -112,8 +139,14 @@ static void FLEXingSubscriptionStyleFooterView(UIView *view) {
     return FLEXingSubscriptionFooterHeight(kFLEXingSubscriptionMethodRulesFooterText, tableView);
 }
 
-- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
-    FLEXingSubscriptionStyleFooterView(view);
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    FLEXingSubscriptionFooterView *footer =
+        (FLEXingSubscriptionFooterView *)[tableView dequeueReusableHeaderFooterViewWithIdentifier:@"SubMethodRuleFooter"];
+    if (!footer) {
+        footer = [[FLEXingSubscriptionFooterView alloc] initWithReuseIdentifier:@"SubMethodRuleFooter"];
+    }
+    footer.flexFootnoteLabel.text = kFLEXingSubscriptionMethodRulesFooterText;
+    return footer;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -200,6 +233,53 @@ static void FLEXingSubscriptionStyleFooterView(UIView *view) {
 /// 当前展示用的订阅快照：只在 reloadFromStore（viewWillAppear / 变更通知）时读盘刷新，
 /// 表格回调一律读快照，避免 numberOfRows / cellForRow 每次访问都触发 reloadFromDisk。
 @property (nonatomic, strong, nullable) FLEXingNetworkSubscription *subscriptionSnapshot;
+@end
+
+/// 纵向排版的键值单元格：标题在上、内容在下并占满整行宽度，
+/// 避免长 URL 在 Value1 右侧窄列里被挤压成难读的碎片。
+@interface FLEXingSubscriptionStackedValueCell : UITableViewCell
+@property (nonatomic, strong) UILabel *flexTitleLabel;
+@property (nonatomic, strong) UILabel *flexDetailLabel;
+@end
+
+@implementation FLEXingSubscriptionStackedValueCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.backgroundColor = FLEXingDSColorSurface();
+
+        _flexTitleLabel = [[UILabel alloc] init];
+        _flexTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _flexTitleLabel.font = FLEXingDSFontBody();
+        _flexTitleLabel.textColor = FLEXingDSColorTextPrimary();
+        _flexTitleLabel.numberOfLines = 1;
+        [self.contentView addSubview:_flexTitleLabel];
+
+        _flexDetailLabel = [[UILabel alloc] init];
+        _flexDetailLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _flexDetailLabel.font = FLEXingDSFontSubheadline();
+        _flexDetailLabel.textColor = FLEXingDSColorTextSecondary();
+        _flexDetailLabel.numberOfLines = 0;
+        _flexDetailLabel.lineBreakMode = NSLineBreakByCharWrapping;
+        [_flexDetailLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                           forAxis:UILayoutConstraintAxisVertical];
+        [self.contentView addSubview:_flexDetailLabel];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_flexTitleLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16.0],
+            [_flexTitleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.contentView.trailingAnchor constant:-16.0],
+            [_flexTitleLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:12.0],
+            [_flexDetailLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16.0],
+            [_flexDetailLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16.0],
+            [_flexDetailLabel.topAnchor constraintEqualToAnchor:_flexTitleLabel.bottomAnchor constant:4.0],
+            [_flexDetailLabel.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-12.0],
+        ]];
+    }
+    return self;
+}
+
 @end
 
 @implementation FLEXingSubscriptionDetailViewController
@@ -300,6 +380,15 @@ static void FLEXingSubscriptionStyleFooterView(UIView *view) {
     return cell;
 }
 
+- (UITableViewCell *)stackedValueCellWithTitle:(NSString *)title detail:(NSString *)detail color:(nullable UIColor *)color {
+    FLEXingSubscriptionStackedValueCell *cell =
+        [[FLEXingSubscriptionStackedValueCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.flexTitleLabel.text = title;
+    cell.flexDetailLabel.text = detail;
+    cell.flexDetailLabel.textColor = color ?: FLEXingDSColorTextSecondary();
+    return cell;
+}
+
 - (UITableViewCell *)actionCellWithTitle:(NSString *)title color:(UIColor *)color {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.backgroundColor = FLEXingDSColorSurface();
@@ -315,7 +404,7 @@ static void FLEXingSubscriptionStyleFooterView(UIView *view) {
     if (indexPath.section == 0) {
         switch (indexPath.row) {
             case 0: return [self valueCellWithTitle:@"名称" detail:sub.name ?: @"-" color:nil];
-            case 1: return [self valueCellWithTitle:@"地址" detail:sub.urlString ?: @"-" color:nil];
+            case 1: return [self stackedValueCellWithTitle:@"地址" detail:sub.urlString ?: @"-" color:nil];
             case 2: {
                 UIColor *color = [sub.lastStatus isEqualToString:@"ok"] ? FLEXingDSColorSuccess()
                     : ([sub.lastStatus isEqualToString:@"error"] ? FLEXingDSColorDanger() : FLEXingDSColorTextSecondary());
@@ -671,8 +760,14 @@ static void FLEXingSubscriptionStyleFooterView(UIView *view) {
     return FLEXingSubscriptionFooterHeight(kFLEXingSubscriptionListFooterText, tableView);
 }
 
-- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
-    FLEXingSubscriptionStyleFooterView(view);
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    FLEXingSubscriptionFooterView *footer =
+        (FLEXingSubscriptionFooterView *)[tableView dequeueReusableHeaderFooterViewWithIdentifier:@"SubListFooter"];
+    if (!footer) {
+        footer = [[FLEXingSubscriptionFooterView alloc] initWithReuseIdentifier:@"SubListFooter"];
+    }
+    footer.flexFootnoteLabel.text = kFLEXingSubscriptionListFooterText;
+    return footer;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -694,6 +789,7 @@ static void FLEXingSubscriptionStyleFooterView(UIView *view) {
     cell.textLabel.font = FLEXingDSFontRowTitle();
     cell.textLabel.textColor = FLEXingDSColorTextPrimary();
     cell.detailTextLabel.numberOfLines = 0;
+    cell.detailTextLabel.lineBreakMode = NSLineBreakByCharWrapping;
     cell.detailTextLabel.font = FLEXingDSFontFootnote();
 
     NSUInteger methodCount = [[FLEXingRuleStore sharedStore] subscriptionRuleCountForSubscriptionID:sub.subscriptionID];

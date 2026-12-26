@@ -372,6 +372,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 
 - `.mrs` 二进制规则集暂不能解压，导入时会提示改用 YAML / Classical 文本或远程 URL 订阅；订阅下载支持 gzip 自动解压。
 - **订阅**：自动区分网络规则与方法规则（FLEXing 规则 JSON / Flex3 patches.plist），同一订阅可同时导入两者；支持到期自动刷新（启动 / 回前台 / 每分钟检查），失败保留旧规则并 15 分钟后重试；删除记录记入订阅，后续更新不恢复，可在详情里「清除已删除记录」。
+- **规则源参考**：网络规则 / 订阅格式兼容常见开源去广告规则集，可直接把其订阅链接添加到「订阅管理」：[TG-Twilight/AWAvenue-Ads-Rule](https://github.com/TG-Twilight/AWAvenue-Ads-Rule)（AdGuard / Loon 等格式的秋风广告规则）、[217heidai/adblockfilters](https://github.com/217heidai/adblockfilters)（AdGuard / Clash / Surge / hosts 等多格式去广告规则）。方法规则示例见 [`Docs/FLEXingRules-8个应用-示例.json`](Docs/FLEXingRules-8个应用-示例.json)（8 个 App 的 FLEXing 规则 JSON，顶层数组、`schemaVersion = 1`，可通过「导入导出 → 方法规则 → 文件导入」或直接用 FLEXing 打开导入）。
 - **联网权限**：`FLEXingManager.entitlements` 含 `network.client` / `network.server` / `CommCenter.fine-grained`（`spi / cellular-plan / data-usage / data-allowed-write / preferences-write`）；`FLEXingNetworkPermission` 负责蜂窝权限状态、触发授权询问与登记 CommCenter 策略，设置页「网络权限」提供状态与「刷新网络权限」。
 
 ---
@@ -570,6 +571,8 @@ FLEX_FSI/
 │   └── Resources/SmartPacks/              # 内置扩展包与 Info.plist
 ├── Packs/                       # 扩展包产物与 build-manifest.json
 ├── Docs/SMART_PACKS.md          # 智能扩展包格式、运行原理与构建说明
+├── Docs/OPEN_WITH_FLEXING.md    # 「用 FLEXing 打开」导入链路设计
+├── Docs/FLEXingRules-8个应用-示例.json  # 8 个 App 的 FLEXing 方法规则 JSON 示例
 ├── tools/                       # FLEX 补丁、补丁应用脚本、plist / 扩展包构建与测试脚本
 ├── libflex/                     # FLEX 子模块（vendored）与 libFLEX 包装
 ├── libreflex/                   # Reflex 子模块（vendored）
