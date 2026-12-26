@@ -107,26 +107,42 @@ fi
 
 REGISTERED=0
 if [ -n "$UICACHE" ]; then
-    if [ -n "$APP" ]; then
-        "$UICACHE" -p "$APP" >/dev/null 2>&1
-        rc=$?
-        if [ "$rc" -eq 0 ]; then
-            log "registered $APP (uicache -p)"
-            REGISTERED=1
-        else
-            log "uicache -p $APP failed (exit $rc); falling back to uicache -a"
-        fi
-    else
-        log "FLEXingManager.app not found under /Applications; falling back to uicache -a"
+    # LaunchServices 对「已注册但 Info.plist 新增 CFBundleDocumentTypes」的 App 常沿用
+    # 旧记录，单独 uicache -p 未必刷新「用其它应用打开」列表；先 -u 注销再 -p 重注册，
+    # 强制重建该 bundle 的文档类型登记。roothide 下 /Applications 是 jbroot 的符号链接，
+    # uicache 可能只认真实路径，因此两个候选路径都尝试。
+    CANDIDATES="/Applications/FLEXingManager.app"
+    if [ -n "$JBROOT" ]; then
+        CANDIDATES="$CANDIDATES $JBROOT/Applications/FLEXingManager.app"
     fi
-    if [ "$REGISTERED" -eq 0 ]; then
-        "$UICACHE" -a >/dev/null 2>&1
+    for candidate in $CANDIDATES; do
+        [ -d "$candidate" ] || continue
+        "$UICACHE" -u "$candidate" >/dev/null 2>&1
+        "$UICACHE" -p "$candidate" >/dev/null 2>&1
         rc=$?
         if [ "$rc" -eq 0 ]; then
-            log "registered all applications (uicache -a)"
+            log "re-registered $candidate (uicache -u && -p)"
+            REGISTERED=1
+            break
+        fi
+        log "uicache -u/-p $candidate failed (exit $rc)"
+    done
+    if [ "$REGISTERED" -eq 0 ]; then
+        "$UICACHE" -a -f >/dev/null 2>&1
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            log "re-registered all applications (uicache -a -f)"
             REGISTERED=1
         else
-            log "uicache -a failed (exit $rc); run 'uicache -p /Applications/FLEXingManager.app' manually after install"
+            log "uicache -a -f failed (exit $rc); falling back to uicache -a"
+            "$UICACHE" -a >/dev/null 2>&1
+            rc=$?
+            if [ "$rc" -eq 0 ]; then
+                log "registered all applications (uicache -a)"
+                REGISTERED=1
+            else
+                log "uicache -a failed (exit $rc); run 'uicache -u /Applications/FLEXingManager.app && uicache -p /Applications/FLEXingManager.app' manually after install"
+            fi
         fi
     fi
 fi

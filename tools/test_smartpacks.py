@@ -2360,13 +2360,27 @@ def main() -> int:
     with (ROOT / "FLEXingManager/Resources/Info.plist").open("rb") as f:
         app_plist = plistlib.load(f)
     doc_types = app_plist.get("CFBundleDocumentTypes", [])
-    check(len(doc_types) == 1 and
-          doc_types[0].get("CFBundleTypeRole") == "Editor" and
-          doc_types[0].get("LSHandlerRank") == "Alternate" and
-          {"public.json", "com.apple.property-list", "public.plain-text", "public.data"}.issubset(
-              set(doc_types[0].get("LSItemContentTypes", []))) and
-          "json" in doc_types[0].get("CFBundleTypeExtensions", []),
-          "Info.plist 缺少完整的 CFBundleDocumentTypes 注册（JSON / plist / text / data）")
+    declared_utis = set()
+    doc_types_valid = len(doc_types) >= 6
+    for dt in doc_types:
+        if dt.get("CFBundleTypeRole") not in ("Editor", "Viewer"):
+            doc_types_valid = False
+        if dt.get("LSHandlerRank") not in ("Owner", "Default", "Alternate"):
+            doc_types_valid = False
+        # iOS 15+ 分享面板只认 LSItemContentTypes，遗留扩展名键不参与 UTI 匹配
+        if "CFBundleTypeExtensions" in dt:
+            doc_types_valid = False
+        declared_utis.update(dt.get("LSItemContentTypes", []))
+    check(doc_types_valid and
+          {"public.json", "com.apple.property-list", "public.plain-text", "public.text",
+           "com.apple.gzip", "org.gnu.gnu-zip-archive", "public.data",
+           "com.github.devnoname120.flexing.fxpack"}.issubset(declared_utis),
+          "Info.plist 必须按 UTI 逐条声明 CFBundleDocumentTypes 且不混用遗留扩展名键")
+    postinst_src = (ROOT / "postinst").read_text(encoding="utf-8")
+    check('"$UICACHE" -u "$candidate"' in postinst_src and
+          '"$UICACHE" -p "$candidate"' in postinst_src and
+          '"$UICACHE" -a -f' in postinst_src,
+          "postinst 缺少 uicache -u/-p 强制重建文档类型注册与 -a -f 全量兜底")
     utis = app_plist.get("UTExportedTypeDeclarations", [])
     check(any(u.get("UTTypeIdentifier") == "com.github.devnoname120.flexing.fxpack" and
               "fxpack" in u.get("UTTypeTagSpecification", {}).get("public.filename-extension", [])

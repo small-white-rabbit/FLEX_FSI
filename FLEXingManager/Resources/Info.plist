@@ -10,11 +10,74 @@
 	<string>FLEXingManager</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.github.devnoname120.flexing.manager</string>
-	<!-- 「用 FLEXing 打开」：声明可接收规则 JSON / plist / 文本 / 扩展包。
-	     同时写 LSItemContentTypes 与 CFBundleTypeExtensions：前者给 Files 与现代分享面板，
-	     后者照顾仍用 UIDocumentInteractionController 的来源 App。 -->
+	<!-- 「用 FLEXing 打开」：iOS 15+ 的分享面板 / 用其它应用打开只认 LSItemContentTypes，
+	     遗留的 CFBundleTypeExtensions 不参与 UTI 匹配；按 UTI 逐条声明，不混用扩展名键，
+	     避免某条声明里混入系统未知扩展名影响整条解析。最后一条 public.data 兜底：
+	     来源 App 给出 dyn.* 动态 UTI 或 .conf/.yaml/.list 等未知扩展名时也能进入导入流程。 -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>FLEXing 智能扩展包</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.github.devnoname120.flexing.fxpack</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>FLEXing 方法规则 JSON</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.json</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>FLEXing 属性列表规则</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.apple.property-list</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>FLEXing 网络规则文本</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.plain-text</string>
+				<string>public.text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>FLEXing 压缩规则</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.apple.gzip</string>
+				<string>org.gnu.gnu-zip-archive</string>
+			</array>
+		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
 			<string>FLEXing 规则文件</string>
@@ -24,23 +87,7 @@
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>public.json</string>
-				<string>com.apple.property-list</string>
-				<string>public.plain-text</string>
-				<string>com.github.devnoname120.flexing.fxpack</string>
 				<string>public.data</string>
-			</array>
-			<key>CFBundleTypeExtensions</key>
-			<array>
-				<string>json</string>
-				<string>gz</string>
-				<string>plist</string>
-				<string>txt</string>
-				<string>list</string>
-				<string>conf</string>
-				<string>yaml</string>
-				<string>yml</string>
-				<string>fxpack</string>
 			</array>
 		</dict>
 	</array>
