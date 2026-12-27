@@ -493,8 +493,10 @@ static void FLEXingRestoreDirectUnitRecord(FLEXingUnitRecord *record) {
         [rule.note hasPrefix:@"[全局广告探索]"] &&
         (FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(rule.className, rule.selector) ||
          FLEXingLaunchAdTerminatorSelectorIsSetterName(rule.selector) ||
-         FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector))) {
-        rule.installStatus = @"已安全停用：自动规则跳过了开屏展示/请求入口、倒计时状态回调或 setter，会导致启动图常驻卡在开屏 logo（已拦截安装）";
+         FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector) ||
+         (FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(rule.className) &&
+          FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(rule.selector)))) {
+        rule.installStatus = @"已安全停用：自动规则跳过了开屏展示/编排入口、倒计时状态回调或 setter，会导致启动图常驻卡在开屏 logo（已拦截安装）";
         return FLEXingUnitInstallResultDisabled;
     }
     // 开屏展示状态 setter / 入口的自动改写（如 setShowingStartADView: 写 NO、setShowingStartAD: 写 NO）：

@@ -2067,6 +2067,31 @@ BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString *className) {
     return ((hasTimer ? 1 : 0) + (hasFinish ? 1 : 0) + (hasRequest ? 1 : 0)) >= 2;
 }
 
+BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(NSString *selector) {
+    if (selector.length < 4) return NO;
+    NSString *lower = selector.lowercaseString;
+    static NSArray<NSString *> *verbs;
+    static NSArray<NSString *> *excludes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        verbs = @[@"show", @"present", @"display", @"load", @"start", @"request",
+                  @"prepare", @"open", @"run", @"begin", @"launch", @"attemp"];
+        // 关闭/结束、倒计时/计时以及构建期 setup/build/create 都不是「运行时编排」：
+        // 前两者由专门的结束/倒计时保护处理，后者 Skip 掉不会打断已启动的状态机。
+        excludes = @[@"timer", @"countdown", @"tick", @"duration", @"timeout",
+                     @"finish", @"complete", @"timeup", @"setup", @"build",
+                     @"create", @"make", @"construct", @"assemble"];
+    });
+    for (NSString *ex in excludes) {
+        if ([lower containsString:ex]) return NO;
+    }
+    if (FLEXingSelectorIsCloseOrExitAction(selector)) return NO;
+    for (NSString *v in verbs) {
+        if ([lower containsString:v]) return YES;
+    }
+    return NO;
+}
+
 #pragma mark - 规则隐藏标记
 
 static const void *kFLEXingLATHiddenByRuleKey = &kFLEXingLATHiddenByRuleKey;

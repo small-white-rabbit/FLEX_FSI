@@ -85,6 +85,15 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString * _Nullable sel
 /// 只读 class_copyMethodList，不触发 +initialize，无副作用。
 BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString * _Nullable className);
 
+/// 判定 selector 是否为「启动/开屏运行时编排动词」（show/present/display/load/start/
+/// request/prepare/open/run/begin/launch/attemp 等），排除关闭/结束/跳过、倒计时/计时
+/// 以及 setup/build/create 这类构建期安全 Skip 点。
+/// 与 FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 组合使用：处于完整启动状态机
+/// 链路上的类，其任意编排动词做无条件 Skip 都可能打断「结束回调 → 撤启动图 → 进主页」，
+/// 不必再逐个维护方法名词表（覆盖 openSplash: / presentADController 等未收录命名）。
+/// 与 tools/inference_mirror.py 的 is_launch_orchestration 严格对齐。
+BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(NSString * _Nullable selector);
+
 /// 判定 selector 是否为「关闭/退出类动作」（adClose / closeAd / dismissAd / adDismiss / closeSplashAd /
 /// splashAdClosed: / onSplashAdClose / adViewDidDismissScreen: / handleSkipVideo / skipAd /
 /// removeAdView / destroySplashView / forceQuit 等）：跳过或改写返回值会阻止广告关闭流程执行，

@@ -243,6 +243,8 @@ static BOOL FLEXingInferHardBlocked(NSString *sel, NSSet<NSString *> *tokens, NS
             @"addsubview", @"insertsubview", @"removefromsuperview", @"bringSubviewToFront", @"sendSubviewToBack",
             @"layout", @"drawrect", @"setneeds", @"sizetofit", @"awake", @"encode", @"initwith",
             @"loadview", @"viewdid", @"viewwill", @"willmoveto", @"didmoveto", @"willtransition",
+            @"viewsafearea", @"viewlayoutmargins", @"updateviewconstraints",
+            @"traitcollection", @"prepareforsegue", @"shouldperformsegue",
             @"setdelegate", @"setdatasource", @"constraintsvisualformat", @"addconstraint", @"removeconstraint",
             @"observevalue", @"willchangevalue", @"didchangevalue",
             @"methodsignature", @"forwardinvocation", @"resolvesinstance", @"resolveinstance",
@@ -1427,7 +1429,9 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
     if (matchedHint == nil && plan.action == FLEXingRuleActionSkip &&
         (FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector) ||
          FLEXingLaunchAdTerminatorSelectorIsSetterName(selector) ||
-         FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector))) {
+         FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
+         (FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName) &&
+          FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)))) {
         return nil;
     }
     // 仅「完整启动状态机链路」上的展示状态 setter / 入口禁止泛化改写

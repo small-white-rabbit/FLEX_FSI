@@ -2065,30 +2065,52 @@ def main() -> int:
           "淘股吧 GBAdManager 具备完整启动链路，应判定为 coupled")
     check(im.launch_state_machine_signals(simple_switch_class)["coupled"] is False,
           "简单开关型类没有收尾链路，不得误判为 coupled（否则误伤靠开关关广告的 App）")
-    for lifecycle_sel in ("loadView", "loadViewIfNeeded"):
+    # 举一反三：编排动词判定不依赖固定方法名词表，覆盖 openSplash: / presentADController 等；
+    # 且必须与 coupled 类判定组合使用，不能单独封禁简单开关型 App。
+    for orch_sel in ("showStartADView:", "openSplash:", "presentADViewController:", "loadStartAdInfo"):
+        check(im.is_launch_orchestration(orch_sel), f"启动编排动词未被识别：{orch_sel}")
+    for non_orch_sel in ("setupLaunchAd", "setDismissDuration:", "adTimerOperate:",
+                         "pressDismissBtn:", "removeAdContainerView:", "enterApp"):
+        check(not im.is_launch_orchestration(non_orch_sel),
+              f"启动编排动词判定误伤构建期/结束/倒计时方法：{non_orch_sel}")
+    for lifecycle_sel in ("loadView", "loadViewIfNeeded", "viewSafeAreaInsetsDidChange",
+                          "updateViewConstraints", "traitCollectionDidChange:",
+                          "prepareForSegue:sender:", "shouldPerformSegueWithIdentifier:sender:"):
         check(im.hard_blocked(lifecycle_sel), f"UIViewController 生命周期方法未进硬黑名单：{lifecycle_sel}")
     check(not im.hard_blocked("loadAd:") and not im.hard_blocked("showSplashAd"),
-          "loadView 硬排除误伤正常广告方法")
+          "loadView 等生命周期硬排除误伤正常广告方法")
+    rm_m = (ROOT / "Patches/FLEXingRuleModel.m").read_text(encoding="utf-8")
     check("FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry" in lat_h and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine" in lat_h and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration" in lat_h and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry" in lat_m_src and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine" in lat_m_src and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration" in lat_m_src and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector)" in ue_m and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(rule.className)" in ue_m and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(rule.selector)" in ue_m and
           "rule.action == FLEXingRuleActionSetArgument || rule.action == FLEXingRuleActionReturnValue" in ue_m and
-          "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;" in heur_m_src and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)" in heur_m_src and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className)" in heur_m_src and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)" in heur_m_src and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)" in eng_m_txt and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName)" in eng_m_txt and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)" in eng_m_txt and
           "plan.action == FLEXingRuleActionSetArgument &&" in eng_m_txt and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(candidate.className)" in scout_m_src and
           "candidate.action == FLEXingRuleActionSkip) continue;" in scout_m_src and
+          "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(cls)" in rm_m and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(sel)" in rm_m and
+          "#ifndef FLEXING_MANAGER_APP" in rm_m and
           "is_launch_show_entry(sel)" in mirror_src and
           "def is_launch_show_entry" in mirror_src and
-          "def launch_state_machine_signals" in mirror_src,
-          "开屏链路分级保护未在安装门禁 / 启发式 / 推理引擎 / Scout / Python 镜像全链路同步")
-    check('@"loadview"' in eng_m_txt and '"loadview"' in mirror_src and '@"loadview"' in heur_m_src,
-          "loadView 生命周期硬排除未在推理引擎 / Python 镜像 / 启发式同步")
+          "def launch_state_machine_signals" in mirror_src and
+          "def is_launch_orchestration" in mirror_src,
+          "开屏链路分级保护未在安装门禁 / 启发式 / 推理引擎 / Scout / 规则预警 / Python 镜像全链路同步")
+    check('@"loadview"' in eng_m_txt and '"loadview"' in mirror_src and '@"loadview"' in heur_m_src and
+          '@"viewsafearea"' in eng_m_txt and '"viewsafearea"' in mirror_src and
+          '@"viewsafearea"' in heur_m_src,
+          "loadView 等 UIViewController 生命周期硬排除未在推理引擎 / Python 镜像 / 启发式同步")
     embedded_pack = json.loads(gzip.decompress(embedded))
     intel_data = embedded_pack.get("intelligence") or {}
     # 内置包精确 bundleHints 是各 App 实测验证过的线索，不按泛化判据一刀切；

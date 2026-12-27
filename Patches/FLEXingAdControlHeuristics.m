@@ -524,7 +524,9 @@ static BOOL FLEXingSuggestionSelectorUnsafe(NSString *selector) {
         @"init", @"shared", @"default", @"dealloc", @"cxx_destruct",
         @"setdelegate", @"setframe", @"sethidden", @"setalpha", @"setuserinteraction",
         @"addsubview", @"removefromsuperview", @"layoutsubviews", @"didmoveto",
-        @"awakefromnib", @"encodewith", @"copywithzone", @"loadview", @"isEqual",
+        @"awakefromnib", @"encodewith", @"copywithzone", @"loadview", @"viewsafearea",
+        @"viewlayoutmargins", @"updateviewconstraints", @"traitcollection",
+        @"prepareforsegue", @"shouldperformsegue", @"isEqual",
         @"description", @"hash", @"class", @"superclass"
     ];
     for (NSString *b in blocked) {
@@ -679,9 +681,14 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
 
     switch (ret) {
         case 'v':
-            // 无论是否处于完整链路，展示/请求入口的「无条件 Skip」一律不自动生成；
-            // 简单开关型 App 仍可用 ReturnValue/SetArgument 把状态开关写成 NO。
-            if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;
+            // 1) 展示/请求入口的无条件 Skip 任何 App 都不自动推荐；
+            // 2) 举一反三：处于完整启动状态机链路的类上，任意运行时编排动词
+            //    （openSplash: / presentADController 等未收录命名的也一样）都不生成 Skip，
+            //    避免打断「结束回调 → 撤启动图 → 进主页」卡在开屏 logo；
+            //    简单开关型 App 仍可用 ReturnValue/SetArgument 把状态开关写成 NO。
+            if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
+                (FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className) &&
+                 FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector))) return nil;
             s.action = FLEXingRuleActionSkip;
             s.valueType = FLEXingRuleValueTypeVoid;
             s.value = nil;

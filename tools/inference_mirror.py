@@ -29,6 +29,8 @@ BAD_PREFIXES = [
     "addsubview", "insertsubview", "removefromsuperview", "bringsubviewtofront", "sendsubviewtoback",
     "layout", "drawrect", "setneeds", "sizetofit", "awake", "encode", "initwith",
     "loadview", "viewdid", "viewwill", "willmoveto", "didmoveto", "willtransition",
+    "viewsafearea", "viewlayoutmargins", "updateviewconstraints",
+    "traitcollection", "prepareforsegue", "shouldperformsegue",
     "setdelegate", "setdatasource", "constraintsvisualformat", "addconstraint", "removeconstraint",
     "observevalue", "willchangevalue", "didchangevalue",
     "methodsignature", "forwardinvocation", "resolvesinstance", "resolveinstance",
@@ -849,6 +851,34 @@ def launch_state_machine_signals(methods) -> dict:
         "request": request,
         "coupled": int(timer) + int(finish) + int(request) >= 2,
     }
+
+
+LAUNCH_ORCHESTRATION_VERBS = (
+    "show", "present", "display", "load", "start", "request",
+    "prepare", "open", "run", "begin", "launch", "attemp",
+)
+LAUNCH_ORCHESTRATION_EXCLUDES = (
+    "timer", "countdown", "tick", "duration", "timeout",
+    "finish", "complete", "timeup", "setup", "build",
+    "create", "make", "construct", "assemble",
+)
+
+
+def is_launch_orchestration(sel: str) -> bool:
+    """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration 严格对齐。
+
+    仅识别启动/开屏「运行时编排动词」，排除关闭/结束、倒计时/计时与构建期 setup/build/create。
+    必须与 launch_state_machine_signals(methods)["coupled"] 组合判断，不能单独用于封禁
+    （简单开关型 App 上 Skip 这类方法可能是有效去广告手段）。
+    """
+    if not isinstance(sel, str) or len(sel) < 4:
+        return False
+    low = sel.lower()
+    if any(x in low for x in LAUNCH_ORCHESTRATION_EXCLUDES):
+        return False
+    if is_close_or_exit_action(sel):
+        return False
+    return any(v in low for v in LAUNCH_ORCHESTRATION_VERBS)
 
 
 def is_setter_selector(sel: str) -> bool:
