@@ -342,50 +342,25 @@ static NSString *FLEXingSubscriptionUserAgent(void) {
     }
 
     if (success) {
-        FLEXingNetworkSubscription *sub = [store subscriptionWithID:subscriptionID];
-        if (!sub) {
-            success = NO;
-            message = @"订阅不存在";
+        NSError *commitError = nil;
+        success = [[FLEXingRuleStore sharedStore] commitSubscriptionUpdateWithID:subscriptionID
+                                                                  networkRules:parsedRules ?: @[]
+                                                                   methodRules:parsedMethodRules ?: @[]
+                                                                        atDate:[NSDate date]
+                                                                         error:&commitError];
+        if (!success) {
+            message = commitError.localizedDescription ?: @"无法写入订阅规则";
         } else {
-            // 方法规则写入规则库（与本地规则同一份文件、同一套执行引擎），按订阅整体替换。
-            NSError *methodError = nil;
-            NSDictionary<NSString *, NSNumber *> *methodResult =
-                [[FLEXingRuleStore sharedStore] replaceSubscriptionRules:(parsedMethodRules ?: @[])
-                                                         subscriptionID:subscriptionID
-                                                       subscriptionName:sub.name
-                                                    subscriptionEnabled:sub.enabled
-                                                            deletedKeys:sub.deletedMethodRuleKeys
-                                                                  error:&methodError];
-            if (![methodResult[@"ok"] boolValue]) {
-                success = NO;
-                message = [NSString stringWithFormat:@"方法规则写入失败：%@",
-                           methodError.localizedDescription ?: @"无法写入规则文件"];
-            } else {
-                NSError *networkError = nil;
-                BOOL networkOK = [store finishUpdateForSubscriptionID:subscriptionID
-                                                                rules:(parsedRules ?: @[])
-                                                         errorMessage:nil
-                                                               atDate:[NSDate date]
-                                                                error:&networkError];
-                if (!networkOK) {
-                    success = NO;
-                    message = [NSString stringWithFormat:@"网络规则写入失败：%@",
-                               networkError.localizedDescription ?: @"无法写入网络规则文件"];
-                } else {
-                    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-                    if (parsedRules.count > 0) {
-                        [parts addObject:[NSString stringWithFormat:@"网络规则 %lu 条",
-                                          (unsigned long)parsedRules.count]];
-                    }
-                    if (parsedMethodRules.count > 0) {
-                        [parts addObject:[NSString stringWithFormat:@"方法规则 %lu 条",
-                                          (unsigned long)parsedMethodRules.count]];
-                    }
-                    message = parts.count > 0
-                        ? [NSString stringWithFormat:@"已更新 %@", [parts componentsJoinedByString:@" · "]]
-                        : @"已更新 0 条规则";
-                }
+            NSMutableArray<NSString *> *parts = [NSMutableArray array];
+            if (parsedRules.count > 0) {
+                [parts addObject:[NSString stringWithFormat:@"网络规则 %lu 条", (unsigned long)parsedRules.count]];
             }
+            if (parsedMethodRules.count > 0) {
+                [parts addObject:[NSString stringWithFormat:@"方法规则 %lu 条", (unsigned long)parsedMethodRules.count]];
+            }
+            message = parts.count > 0
+                ? [NSString stringWithFormat:@"已更新 %@", [parts componentsJoinedByString:@" · "]]
+                : @"已更新 0 条规则";
         }
     }
 

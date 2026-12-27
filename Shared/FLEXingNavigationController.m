@@ -26,13 +26,26 @@
         [[stack subarrayWithRange:NSMakeRange(0, count)] componentsJoinedByString:@" | "]]);
 }
 
+- (BOOL)shouldBlockToolbarNavigationBarHide:(BOOL)hidden {
+    if (!hidden || self.topViewController != self.viewControllers.firstObject) return NO;
+    NSString *root = NSStringFromClass(self.topViewController.class);
+    return [root isEqualToString:@"FLEXingGlobalAdScoutController"] ||
+           [root isEqualToString:@"FLEXingNetworkMonitorController"];
+}
+
 - (void)setNavigationBarHidden:(BOOL)hidden animated:(BOOL)animated {
-    [self traceNavigationBarHide:hidden animated:animated];
+    if ([self shouldBlockToolbarNavigationBarHide:hidden]) {
+        [self traceNavigationBarHide:hidden animated:animated];
+        return;
+    }
     [super setNavigationBarHidden:hidden animated:animated];
 }
 
 - (void)setNavigationBarHidden:(BOOL)hidden {
-    [self traceNavigationBarHide:hidden animated:NO];
+    if ([self shouldBlockToolbarNavigationBarHide:hidden]) {
+        [self traceNavigationBarHide:hidden animated:NO];
+        return;
+    }
     [super setNavigationBarHidden:hidden];
 }
 

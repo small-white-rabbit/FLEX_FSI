@@ -897,9 +897,69 @@ def main() -> int:
     check(actual_builtin == expected_builtin, f"App 内置 SmartPacks 应只有唯一 1 个整合包 {expected_builtin}，实际 {actual_builtin}")
 
     installer = (ROOT / "Patches/FLEXingRuleInstaller.m").read_text(encoding="utf-8")
+    web = (ROOT / "Patches/FLEXingNetworkAdBlocker.m").read_text(encoding="utf-8")
+    teardown_web = installer.split("- (void)_teardownAllModulesOnMain {", 1)[1].split("\n}", 1)[0]
+    check("setWebAdSelectors:@[]" in teardown_web, "撤销授权必须清空网页选择器")
+    check("FLEXingRefreshTrackedWebAdControllers();" in web, "规则更新必须同步已有网页控制器的插件脚本")
+    check("if (script != ownedScript)" in web, "移除插件脚本时必须保留宿主脚本")
+    check("FLEXingWebAdCleanupScript()" in web and "observer.disconnect()" in web,
+          "停用后必须清理当前文档中的插件样式和观察器")
     teardown = installer.split("- (void)_teardownAllModulesOnMain {", 1)[1].split("\n}", 1)[0]
     check("self.lastAppliedViewRulesSignature = nil;" in teardown,
           "停机清空视图规则后必须使签名失效，以便相同快照恢复时重新注册")
+
+    subscription_manager = (ROOT / "FLEXingManager/FLEXingNetworkSubscriptionManager.m").read_text(encoding="utf-8")
+    network_store = (ROOT / "Shared/FLEXingNetworkRuleStore.m").read_text(encoding="utf-8")
+    method_store = (ROOT / "Patches/FLEXingRuleStore.m").read_text(encoding="utf-8")
+    check("commitSubscriptionUpdateWithID:subscriptionID" in subscription_manager
+          and "replaceSubscriptionRules:" not in subscription_manager,
+          "订阅刷新必须使用统一提交入口，不得先独立写方法规则")
+    commit = network_store.partition("- (BOOL)commitSubscriptionUpdateWithID:")[2].split("\n}", 1)[0]
+    check(0 <= commit.find("[self.lock lock]") < commit.find("[self reloadFromDisk]")
+          < commit.find("if (!target)") < commit.find("return NO;", commit.find("if (!target)"))
+          < commit.find("[self _persistLocked:NO"), "下载期间删除的订阅不得被刷新重新写入")
+    check(re.search(r"\[self _persistLocked:NO[^;]+;\s*if \(!ok\) \{[^}]+\} else if \(commitMethodRules\)", commit)
+          is not None, "网络规则静默写入失败时不得调用方法规则提交")
+    check(re.search(r"if \(commitMethodRules\(target, &methodError\)\) \{\s*\[self _postRulesChangeWithMirror:NO\]", commit)
+          is not None, "网络规则成功通知不得早于方法规则提交")
+    check(re.search(r"ok = NO;\s*self\.subscriptionStorage\[targetIndex\] = snapshot;\s*NSError \*rollbackError = nil;\s*"
+                    r"if \(!\[self _persistLocked:NO error:&rollbackError\]\)", commit) is not None
+          and "rollbackError.localizedDescription" in commit, "方法规则写失败必须恢复当前订阅并报告恢复失败")
+    coordinator = method_store.partition("commitSubscriptionUpdateWithID:")[2].split("\n}", 1)[0]
+    check(0 <= coordinator.find("[ioLock lock]") < coordinator.find("[networkStore commitSubscriptionUpdateWithID:")
+          < coordinator.find("[ioLock unlock]"), "混合提交必须遵守方法库 IO 锁 → 网络库锁的顺序")
+
+    subscription_ui = (ROOT / "FLEXingManager/FLEXingSubscriptionViewController.m").read_text(encoding="utf-8")
+    network_store = (ROOT / "Shared/FLEXingNetworkRuleStore.m").read_text(encoding="utf-8")
+    method_store = (ROOT / "Patches/FLEXingRuleStore.m").read_text(encoding="utf-8")
+    toggle_coordinator = method_store.partition("- (BOOL)setSubscriptionRulesEnabled:")[2].split("\n}", 1)[0]
+    check(0 <= toggle_coordinator.find("[ioLock lock]") < toggle_coordinator.find("setSubscriptionEnabled:")
+          < toggle_coordinator.find("applyEnabled:") < toggle_coordinator.find("persistCurrentRulesWithError:")
+          < toggle_coordinator.find("[ioLock unlock]"), "订阅开关两侧写入必须在固定 IO 锁内完成")
+    check("[self reloadFromDisk]" in toggle_coordinator
+          and "_recordDeletedMethodRuleKeysForRules:" in method_store,
+          "订阅开关必须锁内重读，并保留方法规则删除留痕")
+    enabled = network_store.partition("- (BOOL)setSubscriptionEnabled:")[2].split("\n}", 1)[0]
+    check("commitMethodRules" in enabled and "snapshot" in enabled and "rollbackError" in enabled,
+          "方法规则持久化失败时必须恢复网络订阅状态")
+    check("completion(YES, nil)" in toggle_coordinator and "completion(NO, persistError)" in toggle_coordinator,
+          "调用方必须获得统一提交的真实成功或失败结果")
+    check(subscription_ui.count("[[FLEXingRuleStore sharedStore] deleteNetworkSubscriptionWithID:") == 2
+          and "deleteSubscriptionRulesWithID:" not in subscription_ui,
+          "详情与列表必须检查统一删除结果，而不是忽略方法规则删除失败")
+    delete_coordinator = method_store.partition("- (BOOL)deleteNetworkSubscriptionWithID:")[2].split("\n}", 1)[0]
+    check(0 <= delete_coordinator.find("[ioLock lock]") < delete_coordinator.find("[self reloadFromDisk]")
+          < delete_coordinator.find("[networkStore deleteSubscriptionWithID:")
+          < delete_coordinator.find("[self deleteSubscriptionRulesWithID:") < delete_coordinator.find("[ioLock unlock]"),
+          "混合删除须遵守方法库 IO 锁 → 网络库锁的顺序")
+    delete = network_store.partition("- (BOOL)deleteSubscriptionWithID:")[2].split("\n}", 1)[0]
+    check(re.search(r"BOOL ok = \[self _persistLocked:NO[^;]+;\s*if \(!ok\) \{[^}]+\} else if \(deleteMethodRules\(", delete)
+          is not None, "网络删除失败时不得删除方法规则")
+    check(re.search(r"else if \(deleteMethodRules\(&methodError\)\) \{\s*\[self _postRulesChangeWithMirror:NO\]", delete)
+          is not None, "删除成功通知必须晚于两侧落盘")
+    check(re.search(r"ok = NO;\s*\[self\.subscriptionStorage insertObject:removedSub atIndex:removedIndex\];\s*"
+                    r"NSError \*rollbackError = nil;\s*if \(!\[self _persistLocked:NO error:&rollbackError\]\)", delete)
+          is not None and "rollbackError.localizedDescription" in delete, "方法删除失败必须恢复当前订阅并报告恢复失败")
 
     with tempfile.TemporaryDirectory(prefix="flex-fsi-smartpacks-") as tmp:
         rebuild_root = Path(tmp)

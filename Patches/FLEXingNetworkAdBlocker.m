@@ -83,7 +83,9 @@ static BOOL gFLEXingAdProtocolRegistered = NO;
 /// WKWebView CSS 注入开关与选择器：唯一权威来源是规则库里的 HideWebAd 规则，
 /// 由 FLEXingRuleInstaller 在每次 reloadRules 时传进来。
 static NSArray<NSString *> *gFLEXingWebAdSelectors;
-static BOOL gFLEXingH5InjectionEnabled = NO;
+static _Atomic(BOOL) gFLEXingH5InjectionEnabled = NO;
+static NSHashTable<WKUserContentController *> *gFLEXingWebAdControllers;
+static char kFLEXingOwnedWebAdScriptKey;
 /// 网络规则引擎编译后的 WKContentRuleList（拦截 WKWebView 子资源；主框架导航另行判定）
 static WKContentRuleList *gFLEXingNetworkRuleList = nil;
 static NSString *gFLEXingNetworkRuleListJSON = nil;
@@ -274,27 +276,15 @@ static NSArray<NSString *> *FLEXingWebAdSelectorList(void) {
     return list;
 }
 
-/// 生成注入脚本的前缀：把规则里的精确选择器作为 JS 变量 EXTRA 带进去。
-/// 选择器里可能出现的单引号/换行会剔除，避免破坏 JS 字符串字面量。
-static NSString *FLEXingCustomSelectorsJS(void) {
-    NSMutableArray<NSString *> *clean = [NSMutableArray array];
-    for (NSString *raw in FLEXingWebAdSelectorList()) {
-        if (![raw isKindOfClass:NSString.class]) continue;
-        NSString *s = [[raw stringByReplacingOccurrencesOfString:@"'" withString:@""]
-                          stringByReplacingOccurrencesOfString:@"\n" withString:@""];
-        s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@""];
-        if (s.length > 0 && s.length < 200 && clean.count < 30) [clean addObject:s];
-    }
-    if (clean.count == 0) return @"var EXTRA='';";
-    NSString *joined = [clean componentsJoinedByString:@","];
-    return [@"var EXTRA='" stringByAppendingString:[joined stringByAppendingString:@"';"]];
+static NSString *FLEXingWebAdCleanupScript(void) {
+    return @"(function(){if(window.__flexingAdBlockDispose__)window.__flexingAdBlockDispose__();})();";
 }
 
 /// 隐藏脚本本体。全部字符串用单引号、CSS 属性选择器值用无引号 ident，
 /// 避免 ObjC 字符串里出现大量转义。
 ///  · document-start 注入时 head/body 可能还不存在：先 guard，再挂监听/观察器；
-///  · style() 每次覆盖 textContent：探测到新选择器后重新执行即可生效；
-///  · MutationObserver 只注册一次并节流，覆盖「滚动到底部才插入」的广告；
+///  · 选择器改变时先回收旧样式、监听和内联修改，再应用新规则；
+///  · MutationObserver 按文档注册并节流，覆盖「滚动到底部才插入」的广告；
 ///  · 广告词做分隔符/驼峰边界匹配，避免 header / gradient / download 被误伤。
 static NSString *FLEXingAdBlockBaseScript(void) {
     return @"(function(){"
@@ -304,19 +294,20 @@ static NSString *FLEXingAdBlockBaseScript(void) {
            @"[data-ad],[data-adid],[data-ad-type],[data-ad-slot],"
            @"iframe[src*=doubleclick],iframe[src*=googlesyndication],"
            @"iframe[src*=gdt],iframe[src*=pangolin]';"
-           @"var EX=(typeof EXTRA==='string')?EXTRA:'';"
-           @"var CSS=SEL+(EX.length>0?','+EX:'')+'{display:none !important;"
+           @"var CSS=SEL+(EXTRA.length?','+EXTRA.join(','):'')+'{display:none !important;"
            @"visibility:hidden !important;height:0 !important;min-height:0 !important;"
            @"margin:0 !important;padding:0 !important;overflow:hidden !important;"
            @"pointer-events:none !important;}';"
            @"var W=/(^|[\\s_\\-])(ad|ads|adv|advert|advertisement|sponsor|sponsored|promot|promotion|guanggao|banner)(?=$|[\\s_\\-])/;"
+           @"var previous=window.__flexingAdBlockDispose__;"
+           @"if(previous&&previous.css===CSS)return;"
+           @"if(previous)previous();"
+           @"var s=null,observer=null,disposed=false,pending=false,originals=new Map();"
            @"function style(){"
            @"var root=document.head||document.documentElement;"
            @"if(!root)return;"
-           @"var s=document.getElementById('__flexing_adblock_style__');"
-           @"if(!s){s=document.createElement('style');s.id='__flexing_adblock_style__';"
-           @"s.type='text/css';root.appendChild(s)}"
-           @"if(s.textContent!==CSS)s.textContent=CSS;"
+           @"if(!s){s=document.createElement('style');s.id='__flexing_adblock_style__';s.textContent=CSS;}"
+           @"if(!s.isConnected)root.appendChild(s);"
            @"}"
            @"function fixed(){"
            @"if(!document.body)return;"
@@ -327,28 +318,38 @@ static NSString *FLEXingAdBlockBaseScript(void) {
            @"m=m.replace(/([a-z0-9])([A-Z])/g,'$1 $2').toLowerCase();"
            @"if(!W.test(m))continue;"
            @"var cs;try{cs=window.getComputedStyle(e)}catch(x){continue}"
-           @"if(cs&&(cs.position==='fixed'||cs.position==='sticky'))"
-           @"e.style.setProperty('display','none','important');"
+           @"if(cs&&(cs.position==='fixed'||cs.position==='sticky')&&!originals.has(e)){"
+           @"originals.set(e,[e.style.getPropertyValue('display'),e.style.getPropertyPriority('display')]);"
+           @"e.style.setProperty('display','none','important');}"
            @"}"
            @"}"
-           @"function sweep(){try{style()}catch(e){}try{fixed()}catch(e){}}"
-           @"if(!window.__flexingAdBlockHooks__){"
-           @"window.__flexingAdBlockHooks__=1;"
+           @"function sweep(){if(disposed)return;"
+           @"originals.forEach(function(old,e){if(!e.isConnected)restore(old,e);});"
+           @"try{style()}catch(e){}try{fixed()}catch(e){}}"
+           @"function restore(old,e){"
+           @"originals.delete(e);"
+           @"if(e.style.getPropertyValue('display')!=='none'||e.style.getPropertyPriority('display')!=='important')return;"
+           @"if(old[0])e.style.setProperty('display',old[0],old[1]);else e.style.removeProperty('display');"
+           @"}"
+           @"function dispose(){"
+           @"disposed=true;if(observer)observer.disconnect();"
+           @"document.removeEventListener('DOMContentLoaded',sweep);"
+           @"document.removeEventListener('readystatechange',sweep);"
+           @"window.removeEventListener('load',sweep);"
+           @"if(s)s.remove();"
+           @"originals.forEach(restore);delete window.__flexingAdBlockDispose__;"
+           @"}"
+           @"dispose.css=CSS;window.__flexingAdBlockDispose__=dispose;"
            @"if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',sweep);"
            @"document.addEventListener('readystatechange',sweep);"
            @"window.addEventListener('load',sweep);"
-           @"}"
-           @"if(!window.__flexingAdBlockObserver__){"
            @"try{"
-           @"var pending=false;"
-           @"var mo=new MutationObserver(function(){"
+           @"observer=new MutationObserver(function(){"
            @"if(pending)return;pending=true;"
            @"setTimeout(function(){pending=false;sweep()},200);"
            @"});"
-           @"mo.observe(document,{childList:true,subtree:true});"
-           @"window.__flexingAdBlockObserver__=mo;"
+           @"observer.observe(document,{childList:true,subtree:true});"
            @"}catch(e){}"
-           @"}"
            @"sweep();"
            @"setTimeout(sweep,0);setTimeout(sweep,150);setTimeout(sweep,600);"
            @"}catch(e){}"
@@ -356,7 +357,11 @@ static NSString *FLEXingAdBlockBaseScript(void) {
 }
 
 static NSString *FLEXingAdBlockScriptSource(void) {
-    return [FLEXingCustomSelectorsJS() stringByAppendingString:FLEXingAdBlockBaseScript()];
+    NSArray *selectors = FLEXingWebAdSelectorList();
+    if (selectors.count == 0) return nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:selectors options:0 error:nil];
+    NSString *literal = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    return [NSString stringWithFormat:@"(function(EXTRA){%@})(%@);", FLEXingAdBlockBaseScript(), literal];
 }
 
 // ─── document-start UserScript（解决「过早闪退 / 过晚广告已渲染」）──────────────
@@ -371,32 +376,42 @@ static NSString *FLEXingAdBlockScriptSource(void) {
 //   · 启动阶段完全不调用任何 WebKit 求值接口，避开历史闪退路径。
 // 运行中修改选择器仍走 evaluate（此时进程早已稳定），只作为当前页的兜底。
 
-static BOOL FLEXingConfigurationHasWebAdScript(WKWebViewConfiguration *configuration) {
-    WKUserContentController *controller = configuration.userContentController;
-    if (!controller) return NO;
-    for (WKUserScript *script in controller.userScripts) {
-        if ([script.source containsString:@"__flexing_adblock_style__"]) return YES;
+static void FLEXingUpdateWebAdController(WKUserContentController *controller, NSString *source) {
+    WKUserScript *ownedScript = objc_getAssociatedObject(controller, &kFLEXingOwnedWebAdScriptKey);
+    NSArray<WKUserScript *> *scripts = controller.userScripts;
+    BOOL installed = ownedScript && [scripts indexOfObjectIdenticalTo:ownedScript] != NSNotFound;
+    if (installed && [ownedScript.source isEqualToString:source]) return;
+    if (installed) {
+        // WebKit 没有按脚本移除的公开 API；同步恢复同一批宿主脚本及其相对顺序。
+        [controller removeAllUserScripts];
+        for (WKUserScript *script in scripts) {
+            if (script != ownedScript) [controller addUserScript:script];
+        }
     }
-    return NO;
+    WKUserScript *replacement = nil;
+    if (source.length) {
+        replacement = [[WKUserScript alloc] initWithSource:source
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO];
+        [controller addUserScript:replacement];
+    }
+    objc_setAssociatedObject(controller, &kFLEXingOwnedWebAdScriptKey, replacement,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void FLEXingAddWebAdScriptToConfiguration(WKWebViewConfiguration *configuration) {
-    if (!configuration || !gFLEXingH5InjectionEnabled) return;
-    if (FLEXingConfigurationHasWebAdScript(configuration)) return;
-    NSString *source = FLEXingAdBlockScriptSource();
-    if (source.length == 0) return;
+    if (!configuration || !NSThread.isMainThread) return;
     WKUserContentController *controller = configuration.userContentController;
-    if (!controller) {
-        controller = [WKUserContentController new];
-        configuration.userContentController = controller;
+    if (!controller) return;
+    if (!gFLEXingWebAdControllers) gFLEXingWebAdControllers = [NSHashTable weakObjectsHashTable];
+    [gFLEXingWebAdControllers addObject:controller];
+    FLEXingUpdateWebAdController(controller, FLEXingAdBlockScriptSource());
+}
+
+static void FLEXingRefreshTrackedWebAdControllers(void) {
+    NSString *source = FLEXingAdBlockScriptSource();
+    for (WKUserContentController *controller in gFLEXingWebAdControllers.allObjects) {
+        FLEXingUpdateWebAdController(controller, source);
     }
-    WKUserScript *script = [[WKUserScript alloc]
-        initWithSource:source
-        injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-        forMainFrameOnly:NO];
-    [controller addUserScript:script];
-    FLEXingTraceLaunch(@"webad.userScript.add",
-        [NSString stringWithFormat:@"len=%lu", (unsigned long)source.length]);
 }
 
 /// 只判断方法是否由该类自己实现，避免把继承自 UIView 的 initWithFrame: 也改掉。
@@ -513,8 +528,7 @@ static void FLEXingInstallNavigationDelegateHook(void);
 /// 启动时安装两条透明钩子（+load 与 +initialize 都会调用，内部只装一次）：
 ///   · init：给新 WKWebView 的 configuration 挂 document-start 隐藏脚本；
 ///   · navigationDelegate：包一层代理，页面每次提交/完成都补一次注入。
-/// 运行中新增规则时，旧 WebView 的 configuration 已复制、无法补脚本，但它的
-/// navigationDelegate 在启动时就被代理接管了，后续页面仍能持续隐藏。
+/// 已跟踪的内容控制器会随规则更新，导航代理保留当前文档的求值兜底。
 static _Atomic(BOOL) gFLEXingWebAdHooksInstalled = NO;
 
 static void FLEXingInstallWebAdHooks(void) {
@@ -632,14 +646,20 @@ static NSArray<WKWebView *> *FLEXingVisibleWebViews(void) {
 
 /// 只对已经可见、已经完成布局的 WKWebView 注入脚本。
 /// 内置启动门禁：即使调用方漏判，这里也绝不 early-evaluate。
-static void FLEXingPrepareWebView(WKWebView *webView) {
-    if (!webView || !gFLEXingH5InjectionEnabled) return;
+static char kFLEXingWebViewPreparedKey;
+
+static void FLEXingPrepareWebView(WKWebView *webView, BOOL allowCleanup) {
+    if (!webView || !NSThread.isMainThread) return;
     if (FLEXingProcessUptime() < kFLEXingWebKitSafeWindow) return;
     if (webView.window == nil || webView.hidden || webView.alpha <= 0.01) return;
+    NSString *source = FLEXingAdBlockScriptSource();
+    if (!source && !allowCleanup && !objc_getAssociatedObject(webView, &kFLEXingWebViewPreparedKey)) return;
     FLEXingTraceLaunch(@"webad.eval.begin",
         [NSString stringWithFormat:@"uptime=%.1f webView=%p", FLEXingProcessUptime(), webView]);
     @try {
-        [webView evaluateJavaScript:FLEXingAdBlockScriptSource() completionHandler:nil];
+        [webView evaluateJavaScript:(source ?: FLEXingWebAdCleanupScript()) completionHandler:nil];
+        objc_setAssociatedObject(webView, &kFLEXingWebViewPreparedKey, source ? @YES : nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (NSException *exception) {
         FLEXingTraceLaunch(@"webad.eval.exception", exception.reason ?: @"unknown");
         return;
@@ -650,10 +670,8 @@ static void FLEXingPrepareWebView(WKWebView *webView) {
 
 // ─── 导航代理：每次页面提交 / 完成都补一次注入 ───────────────────────────────
 //
-// 规则往往是运行中才创建的：此时 App 的 WKWebView 早已创建、navigationDelegate
-// 也已设置，document-start UserScript 无法再补进旧 configuration。这里在启动时
-// 就把 navigationDelegate 透明包一层，页面每次 didCommit / didFinish（含前进、
-// 后退、刷新、JS 跳转）都对当前文档注入一次，解决「只有第一个页面有效」。
+// 导航代理在 didCommit / didFinish 补应用或清理主文档，覆盖没有通过 init 钩子
+// 跟踪的 WebView。已跟踪控制器的后续导航仍以 document-start 脚本为主。
 // 其余代理方法通过 respondsToSelector / forwardingTarget 原样转发给 App 自己。
 
 @interface FLEXingWKWebViewNavigationProxy : NSObject <WKNavigationDelegate>
@@ -675,13 +693,13 @@ static void FLEXingPrepareWebView(WKWebView *webView) {
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
-    FLEXingPrepareWebView(webView);
+    FLEXingPrepareWebView(webView, NO);
     id<WKNavigationDelegate> target = self.target;
     if ([target respondsToSelector:_cmd]) [target webView:webView didCommitNavigation:navigation];
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    FLEXingPrepareWebView(webView);
+    FLEXingPrepareWebView(webView, NO);
     id<WKNavigationDelegate> target = self.target;
     if ([target respondsToSelector:_cmd]) [target webView:webView didFinishNavigation:navigation];
 }
@@ -996,24 +1014,30 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
         if (s.length > 0 && s.length < 200 && clean.count < 30) [clean addObject:s];
     }
     [FLEXingAdBlockLock() lock];
+    BOOL changed = ![gFLEXingWebAdSelectors ?: @[] isEqualToArray:clean];
     gFLEXingWebAdSelectors = [clean copy];
     gFLEXingH5InjectionEnabled = (clean.count > 0);
     [FLEXingAdBlockLock() unlock];
+    if (!changed) return;
+    void (^refresh)(void) = ^{
+        FLEXingRefreshTrackedWebAdControllers();
+        [FLEXingNetworkAdBlocker scheduleWebAdInjectionIfNeeded];
+    };
+    if (NSThread.isMainThread) refresh();
+    else dispatch_async(dispatch_get_main_queue(), refresh);
     FLEXingTraceLaunch(@"webad.set.selectors",
         [NSString stringWithFormat:@"count=%lu uptime=%.1f",
             (unsigned long)clean.count, FLEXingProcessUptime()]);
 
-    // 状态先落内存：新建 WebView 在 init 时读选择器挂 document-start 脚本；
-    // 已在屏的旧 WebView 由下面的调度器在安全窗口之后 evaluate 兜底。
-    // 绝不在启动期同步 / 下一 runloop 求值（1.5.1 的重启闪退真凶）。
-    [FLEXingNetworkAdBlocker scheduleWebAdInjectionIfNeeded];
 }
 
 /// 启动期禁止求值：若仍在安全窗口内，只登记一次延迟任务，等窗口结束再注入；
 /// 若 App 早已稳定运行，则下一 runloop 注入（用户保存规则后仍即时生效）。
 + (void)scheduleWebAdInjectionIfNeeded {
-    if (!gFLEXingH5InjectionEnabled) return;
-
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self scheduleWebAdInjectionIfNeeded]; });
+        return;
+    }
     NSTimeInterval uptime = FLEXingProcessUptime();
     if (uptime < kFLEXingWebKitSafeWindow) {
         if (gFLEXingInjectionScheduled) {
@@ -1027,7 +1051,6 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             gFLEXingInjectionScheduled = NO;
-            if (!gFLEXingH5InjectionEnabled) return;
             [FLEXingNetworkAdBlocker reapplyToVisibleWebViews];
         });
         return;
@@ -1037,13 +1060,15 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
     FLEXingTraceLaunch(@"webad.schedule.now",
         [NSString stringWithFormat:@"uptime=%.1f", uptime]);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!gFLEXingH5InjectionEnabled) return;
         [FLEXingNetworkAdBlocker reapplyToVisibleWebViews];
     });
 }
 
 + (void)reapplyToVisibleWebViews {
-    if (!gFLEXingH5InjectionEnabled) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self reapplyToVisibleWebViews]; });
+        return;
+    }
     // 双门禁：任何调用路径（含外部直接调用）都不允许在启动窗口内碰 WebKit。
     if (FLEXingProcessUptime() < kFLEXingWebKitSafeWindow) {
         FLEXingTraceLaunch(@"webad.reapply.blocked-by-window",
@@ -1054,7 +1079,7 @@ static BOOL FLEXingWebAdHooksAllowedInThisProcess(void) {
     FLEXingTraceLaunch(@"webad.reapply.begin",
         [NSString stringWithFormat:@"count=%lu", (unsigned long)webViews.count]);
     for (WKWebView *webView in webViews) {
-        FLEXingPrepareWebView(webView);
+        FLEXingPrepareWebView(webView, YES);
     }
     FLEXingTraceLaunch(@"webad.reapply.done",
         [NSString stringWithFormat:@"count=%lu", (unsigned long)webViews.count]);

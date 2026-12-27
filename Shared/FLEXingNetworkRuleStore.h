@@ -159,7 +159,9 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 // ─── 订阅 CRUD ────────────────────────────────────────────────────────────────
 - (BOOL)saveSubscription:(FLEXingNetworkSubscription *)subscription
                    error:(NSError *__autoreleasing _Nullable *)error;
+/// 调用方先持有方法库 IO 锁；删除回调不得调用网络库。
 - (BOOL)deleteSubscriptionWithID:(NSString *)subscriptionID
+               deleteMethodRules:(BOOL (^)(NSError **))deleteMethodRules
                            error:(NSError *__autoreleasing _Nullable *)error;
 - (BOOL)setSubscriptionEnabled:(BOOL)enabled
                 subscriptionID:(NSString *)subscriptionID
@@ -170,6 +172,13 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
                          errorMessage:(nullable NSString *)errorMessage
                                atDate:(NSDate *)date
                                 error:(NSError *__autoreleasing _Nullable *)error;
+/// 调用方先持有方法库 IO 锁；回调同步执行，不得调用网络库。
+- (BOOL)commitSubscriptionUpdateWithID:(NSString *)subscriptionID
+                                 rules:(nullable NSArray<FLEXingNetworkRule *> *)newRules
+                          errorMessage:(nullable NSString *)errorMessage
+                                atDate:(NSDate *)date
+                     commitMethodRules:(BOOL (^ _Nullable)(FLEXingNetworkSubscription *, NSError **))commitMethodRules
+                                 error:(NSError *__autoreleasing _Nullable *)outError;
 /// 合并导入订阅（按 URL 去重，保留已有订阅的 ID / 启停状态并合并规则）
 - (NSDictionary<NSString *, NSNumber *> *)mergeSubscriptions:(NSArray<FLEXingNetworkSubscription *> *)subscriptions;
 

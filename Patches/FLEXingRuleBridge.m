@@ -2713,6 +2713,7 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
 
 // MARK: - Ads/Net 弹窗诊断
 static void FLEXingPresentToolbarPanel(UIViewController *host, UINavigationController *nav, NSString *panel) {
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
     CFTimeInterval start = NSProcessInfo.processInfo.systemUptime;
     FLEXingTraceLaunch(@"panel.present.begin", [NSString stringWithFormat:@"panel=%@ key=%d", panel, host.viewIfLoaded.window.isKeyWindow]);
     [host presentViewController:nav animated:YES completion:^{
@@ -2751,7 +2752,6 @@ static void FLEXingPresentToolbarPanel(UIViewController *host, UINavigationContr
     // 直接引用同 dylib 内已声明的类方法；NSClassFromString 仅用于给出友好提示。
     UIViewController *scout = [FLEXingGlobalAdScoutController scoutController];
     UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:scout];
-    nav.modalPresentationStyle = UIModalPresentationFormSheet;
     FLEXingPresentToolbarPanel(host, nav, @"ads");
 }
 
@@ -2772,7 +2772,6 @@ static void FLEXingPresentToolbarPanel(UIViewController *host, UINavigationContr
     FLEXingNetworkMonitorController *monitor =
         [[FLEXingNetworkMonitorController alloc] initForCurrentBundle];
     UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:monitor];
-    nav.modalPresentationStyle = UIModalPresentationFormSheet;
     FLEXingPresentToolbarPanel(host, nav, @"net");
 }
 

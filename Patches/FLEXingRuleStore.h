@@ -11,6 +11,8 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import "FLEXingRuleModel.h"
 
+@class FLEXingNetworkRule;
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// 本地规则发生变化时 Darwin 通知名
@@ -142,7 +144,16 @@ typedef NS_ENUM(NSInteger, FLEXingRuleOutcomeEvent) {
                                                       deletedKeys:(nullable NSArray<NSString *> *)deletedKeys
                                                             error:(NSError *__autoreleasing _Nullable *)error;
 
-/// 删除某订阅的全部方法规则（删除订阅时调用；不记删除留痕，一次落盘，失败回滚）。
+- (BOOL)commitSubscriptionUpdateWithID:(NSString *)subscriptionID
+                           networkRules:(NSArray<FLEXingNetworkRule *> *)networkRules
+                            methodRules:(NSArray<FLEXingRule *> *)methodRules
+                                 atDate:(NSDate *)date
+                                  error:(NSError *__autoreleasing _Nullable *)error;
+
+- (BOOL)deleteNetworkSubscriptionWithID:(NSString *)subscriptionID
+                                  error:(NSError *__autoreleasing _Nullable *)error;
+
+/// 删除某订阅的全部方法规则（不记删除留痕，一次落盘，失败回滚）。
 - (BOOL)deleteSubscriptionRulesWithID:(NSString *)subscriptionID
                                 error:(NSError *__autoreleasing _Nullable *)error;
 

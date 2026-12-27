@@ -1617,6 +1617,34 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     return count;
 }
 
+- (BOOL)commitSubscriptionUpdateWithID:(NSString *)subscriptionID
+                           networkRules:(NSArray<FLEXingNetworkRule *> *)networkRules
+                            methodRules:(NSArray<FLEXingRule *> *)methodRules
+                                 atDate:(NSDate *)date
+                                  error:(NSError **)error {
+    // 删除方法规则时也会在持有方法库 IO 锁期间写网络库的删除留痕。
+    NSRecursiveLock *ioLock = FLEXingRuleIOLock();
+    [ioLock lock];
+    [self reloadFromDisk];
+    FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
+    BOOL ok = [networkStore commitSubscriptionUpdateWithID:subscriptionID rules:networkRules
+                                             errorMessage:nil atDate:date
+                                        commitMethodRules:^BOOL(FLEXingNetworkSubscription *sub, NSError **outError) {
+        NSError *methodError = nil;
+        NSDictionary *result = [self replaceSubscriptionRules:methodRules subscriptionID:subscriptionID
+                                             subscriptionName:sub.name subscriptionEnabled:sub.enabled
+                                                  deletedKeys:sub.deletedMethodRuleKeys error:&methodError];
+        if ([result[@"ok"] boolValue]) return YES;
+        NSString *message = [NSString stringWithFormat:@"方法规则写入失败：%@",
+                             methodError.localizedDescription ?: @"无法写入规则文件"];
+        *outError = [NSError errorWithDomain:@"FLEXingRuleStore" code:2
+                                   userInfo:@{NSLocalizedDescriptionKey: message}];
+        return NO;
+    } error:error];
+    [ioLock unlock];
+    return ok;
+}
+
 - (NSDictionary<NSString *, NSNumber *> *)replaceSubscriptionRules:(NSArray<FLEXingRule *> *)rules
                                                    subscriptionID:(NSString *)subscriptionID
                                                  subscriptionName:(NSString *)subscriptionName
@@ -1877,6 +1905,18 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
     [self _clearPendingEnabledIfGenerationMatches:enabledGeneration];
     [ioLock unlock];
     return @{@"added": @(added), @"updated": @(updated), @"removed": @(removed), @"skipped": @(skipped), @"ok": @YES};
+}
+
+- (BOOL)deleteNetworkSubscriptionWithID:(NSString *)subscriptionID error:(NSError **)error {
+    NSRecursiveLock *ioLock = FLEXingRuleIOLock();
+    [ioLock lock];
+    [self reloadFromDisk];
+    FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
+    BOOL ok = [networkStore deleteSubscriptionWithID:subscriptionID deleteMethodRules:^BOOL(NSError **outError) {
+        return [self deleteSubscriptionRulesWithID:subscriptionID error:outError];
+    } error:error];
+    [ioLock unlock];
+    return ok;
 }
 
 - (BOOL)deleteSubscriptionRulesWithID:(NSString *)subscriptionID

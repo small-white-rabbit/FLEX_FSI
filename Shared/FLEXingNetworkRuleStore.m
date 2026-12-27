@@ -1203,22 +1203,23 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         if (stamp > self.lastWriteStamp) self.lastWriteStamp = stamp;
     }
     _revision += 1;
-    if (post) {
-        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                             (__bridge CFStringRef)FLEXingNetworkRulesChangedNotification,
-                                             NULL, NULL, YES);
-        if (wroteToProcessLocal) {
-            // 注入侧写了容器镜像：通知管理 App 扫描容器并合并回共享文件。
-            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                                 (__bridge CFStringRef)FLEXingNetworkRulesPendingNotification,
-                                                 NULL, NULL, YES);
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [[NSNotificationCenter defaultCenter] postNotificationName:FLEXingNetworkRuleStoreDidChangeNotification
-                                                                object:nil];
-        });
-    }
+    if (post) [self _postRulesChangeWithMirror:wroteToProcessLocal];
     return YES;
+}
+
+- (void)_postRulesChangeWithMirror:(BOOL)wroteToProcessLocal {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)FLEXingNetworkRulesChangedNotification,
+                                         NULL, NULL, YES);
+    if (wroteToProcessLocal) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             (__bridge CFStringRef)FLEXingNetworkRulesPendingNotification,
+                                             NULL, NULL, YES);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:FLEXingNetworkRuleStoreDidChangeNotification
+                                                            object:nil];
+    });
 }
 
 #pragma mark 写盘失败回滚辅助（调用方必须持有 lock）
@@ -2307,7 +2308,9 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
     return ok;
 }
 
-- (BOOL)deleteSubscriptionWithID:(NSString *)subscriptionID error:(NSError **)outError {
+- (BOOL)deleteSubscriptionWithID:(NSString *)subscriptionID
+               deleteMethodRules:(BOOL (^)(NSError **))deleteMethodRules
+                           error:(NSError **)outError {
     if (subscriptionID.length == 0) return NO;
     [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
@@ -2323,13 +2326,30 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
     }
     if (removedIndex == NSNotFound) {
         [self.lock unlock];
+        if (outError) *outError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:2
+                                                 userInfo:@{NSLocalizedDescriptionKey: @"订阅已删除"}];
         return NO;
     }
     [self.subscriptionStorage removeObjectAtIndex:removedIndex];
-    BOOL ok = [self _persistLocked:YES error:outError];
-    if (!ok && removedSub) {
-        [self.subscriptionStorage insertObject:removedSub
-                                       atIndex:MIN(removedIndex, self.subscriptionStorage.count)];
+    NSError *methodError = nil;
+    BOOL ok = [self _persistLocked:NO error:outError];
+    if (!ok) {
+        [self.subscriptionStorage insertObject:removedSub atIndex:removedIndex];
+    } else if (deleteMethodRules(&methodError)) {
+        [self _postRulesChangeWithMirror:NO];
+    } else {
+        ok = NO;
+        [self.subscriptionStorage insertObject:removedSub atIndex:removedIndex];
+        NSError *rollbackError = nil;
+        if (![self _persistLocked:NO error:&rollbackError]) {
+            [self.subscriptionStorage removeObjectAtIndex:removedIndex];
+            [self _postRulesChangeWithMirror:NO];
+            NSString *message = [NSString stringWithFormat:@"方法规则删除失败：%@；恢复订阅也失败：%@",
+                methodError.localizedDescription, rollbackError.localizedDescription];
+            methodError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:3
+                                         userInfo:@{NSLocalizedDescriptionKey: message}];
+        }
+        if (outError) *outError = methodError;
     }
     [self.lock unlock];
     return ok;
@@ -2362,6 +2382,16 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
                          errorMessage:(NSString *)errorMessage
                                atDate:(NSDate *)date
                                 error:(NSError **)outError {
+    return [self commitSubscriptionUpdateWithID:subscriptionID rules:newRules errorMessage:errorMessage
+                                         atDate:date commitMethodRules:nil error:outError];
+}
+
+- (BOOL)commitSubscriptionUpdateWithID:(NSString *)subscriptionID
+                                 rules:(NSArray<FLEXingNetworkRule *> *)newRules
+                          errorMessage:(NSString *)errorMessage
+                                atDate:(NSDate *)date
+                     commitMethodRules:(BOOL (^)(FLEXingNetworkSubscription *, NSError **))commitMethodRules
+                                 error:(NSError **)outError {
     if (subscriptionID.length == 0) return NO;
     NSTimeInterval now = date ? [date timeIntervalSince1970] : [[NSDate date] timeIntervalSince1970];
     [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
@@ -2376,7 +2406,12 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
             break;
         }
     }
-    if (!target) { [self.lock unlock]; return NO; }
+    if (!target) {
+        [self.lock unlock];
+        if (outError) *outError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:2
+                                                 userInfo:@{NSLocalizedDescriptionKey: @"订阅已删除"}];
+        return NO;
+    }
     FLEXingNetworkSubscription *snapshot = [self _deepCopiedSubscription:target];
     target.lastAttemptAt = now;
     if (errorMessage != nil) {
@@ -2416,9 +2451,30 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         NSTimeInterval interval = target.updateInterval > 0 ? target.updateInterval : FLEXingNetworkDefaultUpdateInterval;
         target.nextUpdateAt = now + interval;
     }
-    BOOL ok = [self _persistLocked:YES error:outError];
-    if (!ok && targetIndex < self.subscriptionStorage.count) {
+    NSError *networkError = nil;
+    BOOL ok = commitMethodRules ? [self _persistLocked:NO error:&networkError]
+                               : [self _persistLocked:YES error:&networkError];
+    if (!ok) {
         self.subscriptionStorage[targetIndex] = snapshot;
+        if (outError) *outError = networkError;
+    } else if (commitMethodRules) {
+        NSError *methodError = nil;
+        if (commitMethodRules(target, &methodError)) {
+            [self _postRulesChangeWithMirror:NO];
+        } else {
+            ok = NO;
+            self.subscriptionStorage[targetIndex] = snapshot;
+            NSError *rollbackError = nil;
+            if (![self _persistLocked:NO error:&rollbackError]) {
+                self.subscriptionStorage[targetIndex] = target;
+                [self _postRulesChangeWithMirror:NO];
+                NSString *message = [NSString stringWithFormat:@"%@；恢复旧网络规则失败：%@",
+                    methodError.localizedDescription, rollbackError.localizedDescription];
+                methodError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:3
+                                             userInfo:@{NSLocalizedDescriptionKey: message}];
+            }
+            if (outError) *outError = methodError;
+        }
     }
     [self.lock unlock];
     return ok;

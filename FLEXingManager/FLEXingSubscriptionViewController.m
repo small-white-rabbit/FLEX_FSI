@@ -509,12 +509,10 @@ static CGFloat FLEXingSubscriptionFooterHeight(NSString *text, UITableView *tabl
             FLEXingSubscriptionDetailViewController *strongSelf = weakSelf;
             if (!strongSelf) return;
             NSError *error = nil;
-            if (![[FLEXingNetworkRuleStore sharedStore] deleteSubscriptionWithID:strongSelf.subscriptionID error:&error]) {
-                FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法写入网络规则文件");
+            if (![[FLEXingRuleStore sharedStore] deleteNetworkSubscriptionWithID:strongSelf.subscriptionID error:&error]) {
+                FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法删除订阅");
                 return;
             }
-            // 同时移除该订阅导入的方法规则（不记删除留痕）。
-            [[FLEXingRuleStore sharedStore] deleteSubscriptionRulesWithID:strongSelf.subscriptionID error:nil];
             [strongSelf.navigationController popViewControllerAnimated:YES];
         });
     } else if (row == clearRow) {
@@ -854,14 +852,12 @@ static CGFloat FLEXingSubscriptionFooterHeight(NSString *text, UITableView *tabl
                             title:@"删除"
                           handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
         NSError *error = nil;
-        BOOL ok = [[FLEXingNetworkRuleStore sharedStore] deleteSubscriptionWithID:sub.subscriptionID error:&error];
+        BOOL ok = [[FLEXingRuleStore sharedStore] deleteNetworkSubscriptionWithID:sub.subscriptionID error:&error];
         if (!ok) {
-            FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法写入网络规则文件");
+            FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"无法删除订阅");
             completionHandler(NO);
             return;
         }
-        // 同时移除该订阅导入的方法规则（不记删除留痕）。
-        [[FLEXingRuleStore sharedStore] deleteSubscriptionRulesWithID:sub.subscriptionID error:nil];
         [weakSelf reloadFromStore];
         completionHandler(YES);
     }];
