@@ -5641,9 +5641,6 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 /// 进度文案按时间节流，避免每一批扫描都重排 tableView。
 @property (nonatomic) NSTimeInterval lastHeaderRefresh;
 @property (nonatomic) NSInteger lastHeaderStage;
-/// 启动 trace 里 ADS 扫描阶段埋点去重：每个阶段只在第一次进入 / 完成时各记一行，
-/// 用来在「打开 ADS 卡死」时定位卡在哪个阶段（有 begin 无 done 即为卡住阶段）。
-@property (nonatomic) NSInteger lastTraceStage;
 /// 页面在扫描启动前就被关闭时，排队的那次 _startScan 必须放弃。
 @property (nonatomic) BOOL pageDismissed;
 /// D7/D8/D9 深度扫描观察窗：用户手动开启、45 秒有界、关闭页面即解除。
@@ -5692,14 +5689,6 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 @property (nonatomic, strong) NSMutableSet<NSString *> *scanRejectedHostClasses;
 @property (nonatomic, strong) NSMutableSet<NSString *> *scanPreciseClasses;
 @property (nonatomic) NSInteger scanPreciseCount;
-/// 阶段 3 全类扫描（启发式全局扫描 + 扩展包推理 + 摇一摇专项）在后台队列预取：
-/// 这三步只读运行时类表 / 字符串，不碰 UIKit，原本同步跑在主线程会让「打开 ADS」
-/// 整页卡死数秒且无法点「停止」。预取完成后回到主线程再做视图相关部分。
-@property (nonatomic) BOOL methodPointPrefetching;
-@property (nonatomic) BOOL methodPointHeavyReady;
-@property (nonatomic, copy) NSArray<FLEXingAdControlSuggestion *> *methodPointGlobalSuggestions;
-@property (nonatomic, copy) NSArray<FLEXingAdControlSuggestion *> *methodPointInferred;
-@property (nonatomic, copy) NSArray<FLEXingAdControlSuggestion *> *methodPointMotion;
 @property (nonatomic, copy) NSArray<NSString *> *staleHostRuleNames;
 @property (nonatomic, strong) NSSet<NSString *> *sdkIntegratedClasses;
 /// 用户导入的外部情报里，本 App 相关的广告类名（已去掉方法前缀 '+'）。
@@ -5802,7 +5791,6 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
     self.scanCursor = 0;
     self.lastHeaderRefresh = 0;
     self.lastHeaderStage = -1;
-    self.lastTraceStage = -1;
     self.scanTextBudget = kScoutTextBudget;
     self.scanTotalCells = 0;
     self.scannedViewCount = 0;
@@ -5822,11 +5810,6 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
     self.countMultiEvidence = 0;
     self.countBehaviorEvidence = 0;
     self.scanPreciseCount = 0;
-    self.methodPointPrefetching = NO;
-    self.methodPointHeavyReady = NO;
-    self.methodPointGlobalSuggestions = nil;
-    self.methodPointInferred = nil;
-    self.methodPointMotion = nil;
     self.staleHostRuleNames = @[];
     // 观察窗会话刻意不清空：深度扫描完成后重扫时要把 D7/D8/D9 带进评分。
     self.dimensionScoreCache = [NSMutableDictionary dictionary];
@@ -5911,7 +5894,6 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
     self.selectAllItem.enabled = NO;
     self.cleanItem.enabled = NO;
     [self _setHeaderText:@"扫描中… 阶段 1/5 · 已扫描 0 视图"];
-    FLEXingTraceLaunch(@"ads.scan.begin", [NSString stringWithFormat:@"bundle=%@", self.bundleID ?: @""]);
     [self _advanceScan];
 }
 
@@ -6310,13 +6292,6 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     label.frame = CGRectMake(16, 10, textWidth, labelHeight);
     container.frame = CGRectMake(0, 0, safeWidth, labelHeight + 20.0);
     // 只有确实变化时才重新赋值，触发 tableView 重算 header 高度。
-    // 布局环检测：正常扫描期间最多十几次赋值；若超过阈值说明 header 布局在互相触发，
-    // 写一条 trace 方便定位「打开 ADS 后界面卡死、按钮无响应」。
-    static NSInteger sHeaderAssignCount = 0;
-    sHeaderAssignCount++;
-    if (sHeaderAssignCount == 200) {
-        FLEXingTraceLaunch(@"ads.header.layout.loop", @"tableHeaderView assigned 200 times");
-    }
     self.tableView.tableHeaderView = container;
 }
 
@@ -6389,14 +6364,6 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     NSTimeInterval elapsed = now - self.scanStart;
     if (elapsed > kScoutTimeout) { [self _finishScanWithReason:@"扫描超时，已自动停止（保留已得到的结果）"]; return; }
 
-    // 阶段埋点：进入新阶段前记 begin，阶段函数返回后再记 done 与耗时。
-    // 真机「打开 ADS 卡死」时 trace 里只会留下最后一条 begin，直接定位卡死阶段。
-    NSInteger traceStage = (NSInteger)self.scanStage;
-    BOOL firstTickOfStage = (traceStage != self.lastTraceStage);
-    NSTimeInterval traceT0 = [NSDate date].timeIntervalSince1970;
-    if (firstTickOfStage) {
-        FLEXingTraceLaunch(@"ads.scan.stage.begin", [NSString stringWithFormat:@"stage=%ld", (long)traceStage + 1]);
-    }
     switch (self.scanStage) {
         case FLEXingScoutStageTree:          [self _scanStageTreeBatch]; break;
         case FLEXingScoutStageCells:         [self _scanStageVisibleCells]; break;
@@ -6404,14 +6371,6 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         case FLEXingScoutStageStaticClasses: [self _scanStageStaticClasses]; break;
         case FLEXingScoutStageEvaluate:      [self _scanStageEvaluateBatch]; break;
         case FLEXingScoutStageDone:          [self _finishScanWithReason:nil]; return;
-    }
-    if (firstTickOfStage) {
-        self.lastTraceStage = traceStage;
-        FLEXingTraceLaunch(@"ads.scan.stage.done",
-            [NSString stringWithFormat:@"stage=%ld elapsedMs=%.0f views=%ld methods=%lu static=%lu",
-             (long)traceStage + 1, ([NSDate date].timeIntervalSince1970 - traceT0) * 1000.0,
-             (long)self.scannedViewCount, (unsigned long)self.methodGroups.count,
-             (unsigned long)self.staticGroups.count]);
     }
 
     // 进度文案按 0.2s 节流（阶段切换时立即刷新）。文案里带耗时，每批都不同，
@@ -6594,59 +6553,23 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
 
 /// 阶段 3：全局方法 / 数据控制点（沿用原有能力，加上信息流插入点与启动结束点）。
 - (void)_scanStageMethodPoints {
-    // 全类扫描（objc_copyClassList + 逐类枚举方法 + 扩展包推理）是阶段 3 的主要耗时，
-    // 且结果只取决于已加载的类表。放到后台队列预取，主线程只负责视图相关部分与合并：
-    // 同步跑在主线程时打开 ADS 会整页无响应、连「停止」都点不动（用户实测卡死）。
+    // 全类扫描（objc_copyClassList + 逐类枚举方法）是阶段 3 的主要耗时，且结果
+    // 只取决于已加载的类表。进程内按 bundleID 缓存，重复打开不再长时间占主线程。
     NSString *suggestionBundleID = self.bundleID ?: @"";
-    if (!self.methodPointHeavyReady) {
-        if (!self.methodPointPrefetching) {
-            self.methodPointPrefetching = YES;
-            NSTimeInterval generation = self.scanStart;
-            NSTimeInterval prefetchT0 = [NSDate date].timeIntervalSince1970;
-            __weak typeof(self) weakSelf = self;
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                @autoreleasepool {
-                    NSArray<FLEXingAdControlSuggestion *> *global = nil;
-                    @synchronized (FLEXingGlobalAdScoutController.class) {
-                        if (gFLEXingScoutGlobalSuggestionsCache &&
-                            [gFLEXingScoutGlobalSuggestionsBundleID isEqualToString:suggestionBundleID]) {
-                            global = gFLEXingScoutGlobalSuggestionsCache;
-                        }
-                    }
-                    if (!global) {
-                        global = [FLEXingAdControlHeuristics scanGlobalControlSuggestionsWithLimit:120];
-                        @synchronized (FLEXingGlobalAdScoutController.class) {
-                            gFLEXingScoutGlobalSuggestionsCache = global;
-                            gFLEXingScoutGlobalSuggestionsBundleID = suggestionBundleID;
-                        }
-                    }
-                    NSArray<FLEXingAdControlSuggestion *> *inferred =
-                        [FLEXingAdIntelligenceEngine inferGlobalControlPointsForBundle:suggestionBundleID limit:180];
-                    NSArray<FLEXingAdControlSuggestion *> *motion =
-                        [FLEXingAdControlHeuristics motionAdSuggestionsWithLimit:24];
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        FLEXingGlobalAdScoutController *strongSelf = weakSelf;
-                        if (!strongSelf) return;
-                        if (!strongSelf.scanning || strongSelf.pageDismissed ||
-                            strongSelf.scanStart != generation) return;
-                        strongSelf.methodPointGlobalSuggestions = global ?: @[];
-                        strongSelf.methodPointInferred = inferred ?: @[];
-                        strongSelf.methodPointMotion = motion ?: @[];
-                        strongSelf.methodPointPrefetching = NO;
-                        strongSelf.methodPointHeavyReady = YES;
-                        FLEXingTraceLaunch(@"ads.scan.prefetch.done",
-                            [NSString stringWithFormat:@"elapsedMs=%.0f global=%lu inferred=%lu motion=%lu",
-                             ([NSDate date].timeIntervalSince1970 - prefetchT0) * 1000.0,
-                             (unsigned long)strongSelf.methodPointGlobalSuggestions.count,
-                             (unsigned long)strongSelf.methodPointInferred.count,
-                             (unsigned long)strongSelf.methodPointMotion.count]);
-                    });
-                }
-            });
+    NSArray<FLEXingAdControlSuggestion *> *globalSuggestions = nil;
+    @synchronized (FLEXingGlobalAdScoutController.class) {
+        if (gFLEXingScoutGlobalSuggestionsCache &&
+            [gFLEXingScoutGlobalSuggestionsBundleID isEqualToString:suggestionBundleID]) {
+            globalSuggestions = gFLEXingScoutGlobalSuggestionsCache;
         }
-        return;
     }
-    NSArray<FLEXingAdControlSuggestion *> *globalSuggestions = self.methodPointGlobalSuggestions ?: @[];
+    if (!globalSuggestions) {
+        globalSuggestions = [FLEXingAdControlHeuristics scanGlobalControlSuggestionsWithLimit:120];
+        @synchronized (FLEXingGlobalAdScoutController.class) {
+            gFLEXingScoutGlobalSuggestionsCache = globalSuggestions;
+            gFLEXingScoutGlobalSuggestionsBundleID = suggestionBundleID;
+        }
+    }
     NSMutableArray<FLEXingAdControlSuggestion *> *suggestions = [globalSuggestions mutableCopy];
     NSMutableSet<NSString *> *suggestionKeys = [NSMutableSet set];
     for (FLEXingAdControlSuggestion *s in globalSuggestions) {
@@ -6835,7 +6758,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     // 高确定性控制点并入方法控制点池。同方法若已在原池里，用推理建议替换（动作经真实编码校验，
     // 且附带确定性分值与依据）。覆盖内嵌 Framework 与类名不含英文 Ad 词的业务宿主类。
     self.packInferredControlCount = 0;
-    NSArray<FLEXingAdControlSuggestion *> *packInferred = self.methodPointInferred ?: @[];
+    NSArray<FLEXingAdControlSuggestion *> *packInferred =
+        [FLEXingAdIntelligenceEngine inferGlobalControlPointsForBundle:suggestionBundleID limit:180];
     if (packInferred.count > 0) {
         NSMutableDictionary<NSString *, NSNumber *> *indexByKey = [NSMutableDictionary dictionary];
         for (NSUInteger i = 0; i < suggestions.count; i++) {
@@ -6864,7 +6788,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     // 全局 120 条上限容易被信息流数据层建议占满，这里专项补扫「广告语境 + 运动/传感器语义」类，
     // 把停止传感器监测 / 摇动触发的入口并进方法控制点池，用户可在清单里逐条勾选或改用右上角
     // 「摇一摇屏蔽」一键开关（不写常驻规则）。这些建议带 optional 语义，不会混进启动链路收敛。
-    NSArray<FLEXingAdControlSuggestion *> *motionSuggestions = self.methodPointMotion ?: @[];
+    NSArray<FLEXingAdControlSuggestion *> *motionSuggestions =
+        [FLEXingAdControlHeuristics motionAdSuggestionsWithLimit:24];
     if (motionSuggestions.count > 0) {
         NSMutableSet<NSString *> *existingKeys = [NSMutableSet set];
         for (FLEXingAdControlSuggestion *s in suggestions) {
@@ -6882,33 +6807,6 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         suggestions = merged;
     }
     self.motionAdDetectedCount = (NSInteger)[FLEXingMotionAdShield detectedMotionAdClassNames].count;
-
-    // 分级拦截「开屏展示/请求入口及状态 setter / 运行时编排动词」的自动控制建议
-    // （覆盖全局扫描、内置包线索、启动链路与结束点候选）：
-    // 只在「完整启动状态机链路」类上排除——同类具备计时/跳过 + 撤容器/收尾 + 请求等
-    // 伴随信号，或已确认落在当前启动链路家族（此时 Skip 或把开关写 NO 会打断
-    // 「结束回调 → 撤启动图 → 进主页」而卡在开屏 logo）。
-    // 简单开关型 App 用 isShowingStartAD 返回 NO / setShowingStartAD: 写 NO 关广告有效，
-    // 不能按 selector 名一刀切（用户反馈无条件排除会砍掉大量有效建议）。
-    // 先做便宜的字符串判定，再查类级链路（有缓存），避免每个候选都枚举类方法导致卡顿。
-    NSUInteger preSafeCount = suggestions.count;
-    NSMutableArray<FLEXingAdControlSuggestion *> *safeSuggestions = [NSMutableArray array];
-    for (FLEXingAdControlSuggestion *candidate in suggestions) {
-        if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector) ||
-            (FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(candidate.selector) &&
-             !FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(candidate.selector))) {
-            BOOL coupled = FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(candidate.className) ||
-                (self.scanLaunchRoots.count > 0 &&
-                 FLEXingScoutClassInLaunchChain(candidate.className, launchFamilies));
-            if (coupled) continue;
-        }
-        [safeSuggestions addObject:candidate];
-    }
-    suggestions = safeSuggestions;
-    FLEXingTraceLaunch(@"ads.scan.filter",
-        [NSString stringWithFormat:@"merged=%lu safe=%lu inferred=%lu motion=%lu",
-         (unsigned long)preSafeCount, (unsigned long)suggestions.count,
-         (unsigned long)packInferred.count, (unsigned long)motionSuggestions.count]);
 
     NSMutableDictionary<NSString *, FLEXingGlobalAdMethodGroup *> *groupByClass =
         [NSMutableDictionary dictionary];
@@ -6936,18 +6834,6 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
             }
             return [a.className compare:b.className];
         }];
-    {
-        NSMutableArray<NSString *> *parts = [NSMutableArray array];
-        for (FLEXingGlobalAdMethodGroup *group in self.methodGroups) {
-            if (parts.count >= 24) break;
-            [parts addObject:[NSString stringWithFormat:@"%@:%lu", group.className,
-                              (unsigned long)group.suggestions.count]];
-        }
-        FLEXingTraceLaunch(@"ads.scan.methods",
-            [NSString stringWithFormat:@"groups=%lu list=%@",
-             (unsigned long)self.methodGroups.count,
-             [parts componentsJoinedByString:@","]]);
-    }
     self.scanStage = FLEXingScoutStageStaticClasses;
 }
 
@@ -7478,12 +7364,6 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
 - (void)_finishScanWithReason:(nullable NSString *)reason {
     self.scanning = NO;
     self.scanElapsed = [NSDate date].timeIntervalSince1970 - self.scanStart;
-    FLEXingTraceLaunch(@"ads.scan.end",
-        [NSString stringWithFormat:@"reason=%@ elapsedMs=%.0f methods=%lu groups=%lu static=%lu",
-         reason ?: @"done", self.scanElapsed * 1000.0,
-         (unsigned long)(self.methodGroups ?: @[]).count,
-         (unsigned long)(self.groups ?: @[]).count,
-         (unsigned long)(self.staticGroups ?: @[]).count]);
     self.reportItem.title = @"清单";
     self.selectAllItem.enabled = YES;
 
@@ -7693,21 +7573,15 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         if (group.conflicted) self.countConflict++;
     }
 
-    FLEXingTraceLaunch(@"ads.finish.step", @"1.refreshApplied");
     [self _refreshAppliedState];
-    FLEXingTraceLaunch(@"ads.finish.step", @"2.evidence");
     @try { [self _rebuildEvidenceRows]; } @catch (__unused NSException *exception) { self.evidenceRows = @[]; }
-    FLEXingTraceLaunch(@"ads.finish.step", @"3.defaultSelection");
     [self _applyDefaultSelection];
-    FLEXingTraceLaunch(@"ads.finish.step", @"4.reloadData");
     [self.tableView reloadData];
-    FLEXingTraceLaunch(@"ads.finish.step", @"5.cleanButton");
     [self _updateCleanButton];
-    FLEXingTraceLaunch(@"ads.finish.step", @"6.summary");
+
     NSString *summary = [self _scanSummaryText];
     [self _setHeaderText:reason.length > 0
         ? [NSString stringWithFormat:@"%@\n%@", reason, summary] : summary];
-    FLEXingTraceLaunch(@"ads.finish.step", @"7.done");
 
     if (self.groups.count == 0 && self.methodGroups.count == 0 &&
         self.staticGroups.count == 0 && !self.didShowEmptyAlert) {
@@ -9173,8 +9047,6 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
 
 - (void)_cleanSelected {
     NSArray<NSIndexPath *> *selected = self.tableView.indexPathsForSelectedRows;
-    FLEXingTraceLaunch(@"ads.clean.begin",
-        [NSString stringWithFormat:@"selected=%lu", (unsigned long)selected.count]);
     if (selected.count == 0) {
         [self _showAlertWithTitle:@"未选择"
                           message:@"请先勾选要清扫的广告类或控制点。"
@@ -9475,14 +9347,10 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
     }
 
     BOOL saved = YES;
-    FLEXingTraceLaunch(@"ads.clean.save",
-        [NSString stringWithFormat:@"newRules=%lu existing=%ld unsupported=%ld",
-         (unsigned long)rulesToSave.count, (long)skippedExisting, (long)skippedUnsupported]);
     if (rulesToSave.count > 0) {
         NSError *error = nil;
         saved = [[FLEXingRuleStore sharedStore] saveLocalRulesMerged:rulesToSave error:&error];
     }
-    FLEXingTraceLaunch(@"ads.clean.saved", saved ? @"ok" : @"failed");
     // 保存成功后立刻按 store 内存快照重算「已加入」状态（saveLocalRulesMerged 已在锁内
     // 更新内存表，不依赖 0.15s 后的热重载通知），保证原列表马上出现「已加入 / 已停用」变化。
     [self _refreshAppliedState];
@@ -9499,7 +9367,6 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
     // 页头摘要与分区标题里的「已加入 N」同步刷新，不能只刷新行。
     [self _setHeaderText:[self _scanSummaryText]];
     [[FLEXingRuleInstaller sharedInstaller] reloadRules];
-    FLEXingTraceLaunch(@"ads.clean.end", @"reloaded");
 
     NSString *skipResult = [self _adSkipFallbackEnabled]
         ? [NSString stringWithFormat:@"（备用跳过已开：关闭方法 %ld 次 / 跳过控件 %ld 次，失败均隐藏兜底）",

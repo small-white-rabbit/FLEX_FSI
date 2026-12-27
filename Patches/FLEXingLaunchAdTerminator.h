@@ -67,44 +67,6 @@ BOOL FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction(void);
 BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString * _Nullable className,
                                                               NSString * _Nullable selector);
 
-/// 判定 selector 是否属于「开屏/启动广告展示入口及状态 setter」（showStartADView /
-/// setShowingStartADView: / loadStartAdInfo / showLaunchAd / showSplashAd 等）。
-/// 这只是「入口候选」标记，不等于一定危险：是否要排除，必须再结合
-/// FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 判断该类是否处于完整启动状态机链路。
-/// 纯字符串判定，与 tools/inference_mirror.py 的 is_launch_show_entry 严格对齐。
-BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString * _Nullable selector);
-
-/// 判定 selector 是否为「开屏请求/加载入口」（loadStartAdInfo / requestSplashAd /
-/// preloadStartAd / fetchStartAd 等：启动广告词 + load/request/preload/fetch/download，
-/// 且不含 show/present/display 展示动词）。
-/// 与展示入口不同，跳过请求入口时广告从未进入「展示 → 计时 → 撤启动图」状态机，
-/// 属于用户要优先尝试的「请求层拦截」，在耦合链路上也应保留为 Skip 建议。
-BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(NSString * _Nullable selector);
-
-/// 判定目标类（含最多 4 层非系统父类链）是否具备完整的启动广告状态机链路特征：
-/// 同类方法里既有开屏展示/请求入口（showStartADView: / loadStartAdInfo 等），又有
-/// 「广告语境 token + 计时/跳过/收尾伴随信号」的方法（adTimerOperate: /
-/// removeAdContainerView: / splashAdClosed: 等），才算完整链路（如淘股吧 GBAdManager）。
-/// 只沿非系统父类链上溯（不进入 UIKit 等系统类），且伴随信号必须带广告语境 token：
-/// 早期用 timer/finish/request 三类宽信号 >=2 类，会让 UIViewController / UIView /
-/// AFURLSessionManager / FMDatabase 等普通类凭 completion/request/close 被误判耦合，
-/// 导致 ADS 大量有效建议被排除（用户实测识别骤减）。
-/// 只有这类耦合链路上，无条件 Skip 展示入口或把展示开关写 NO 才会打断
-/// 「结束回调 → 移除启动图 → 进主页」而卡在开屏 logo；简单开关型 App（类上只有
-/// isShowingStartAD / setShowingStartAD:、没有收尾链路）用 ReturnValue NO / SetArgument NO
-/// 就能干净关掉启动广告，不应被一刀切排除。
-/// 只读 class_copyMethodList，不触发 +initialize，无副作用；结果按类名缓存（有上限）。
-BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString * _Nullable className);
-
-/// 判定 selector 是否为「启动/开屏运行时编排动词」（show/present/display/load/start/
-/// request/prepare/open/run/begin/launch/attemp 等），排除关闭/结束/跳过、倒计时/计时
-/// 以及 setup/build/create 这类构建期安全 Skip 点。
-/// 与 FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 组合使用：处于完整启动状态机
-/// 链路上的类，其任意编排动词做无条件 Skip 都可能打断「结束回调 → 撤启动图 → 进主页」，
-/// 不必再逐个维护方法名词表（覆盖 openSplash: / presentADController 等未收录命名）。
-/// 与 tools/inference_mirror.py 的 is_launch_orchestration 严格对齐。
-BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(NSString * _Nullable selector);
-
 /// 判定 selector 是否为「关闭/退出类动作」（adClose / closeAd / dismissAd / adDismiss / closeSplashAd /
 /// splashAdClosed: / onSplashAdClose / adViewDidDismissScreen: / handleSkipVideo / skipAd /
 /// removeAdView / destroySplashView / forceQuit 等）：跳过或改写返回值会阻止广告关闭流程执行，

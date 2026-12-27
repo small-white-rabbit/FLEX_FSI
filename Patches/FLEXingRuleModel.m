@@ -5,9 +5,6 @@
 
 #import "FLEXingRuleModel.h"
 #import "FLEXingTypeEncoding.h"
-#ifndef FLEXING_MANAGER_APP
-#import "FLEXingLaunchAdTerminator.h"
-#endif
 #import <UIKit/UIKit.h>
 #include <string.h>
 
@@ -1163,18 +1160,6 @@ static BOOL FLEXingRuleIsGenericSystemViewClass(NSString *cls) {
             [selLower rangeOfString:@"closead"].location != NSNotFound ||
             [selLower rangeOfString:@"dismissad"].location != NSNotFound;
 
-#ifndef FLEXING_MANAGER_APP
-        if (action == FLEXingRuleActionSkip &&
-            FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(cls) &&
-            FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(sel) &&
-            !FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(sel)) {
-            return [NSString stringWithFormat:
-                @"跳过 %@.%@：该类具备完整启动状态机链路（请求 / 展示 / 计时跳过 / 撤启动图），"
-                @"跳过此运行时编排方法会让「结束回调 → 移除启动图 → 进主页」断链，直接卡在开屏 logo；"
-                @"建议改用修改参数 / 覆盖返回值、倒计时归零，或带 homeTransition 兜底的 launchFlow。",
-                cls, sel];
-        }
-#endif
         if (isInitSelector) {
             return [NSString stringWithFormat:
                 @"跳过 / 覆盖 %@.%@：对象初始化被拦截（调用方可能拿到 nil 或未初始化实例）；"

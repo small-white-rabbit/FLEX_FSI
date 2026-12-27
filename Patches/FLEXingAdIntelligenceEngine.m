@@ -242,9 +242,7 @@ static BOOL FLEXingInferHardBlocked(NSString *sel, NSSet<NSString *> *tokens, NS
             @"settransform", @"setuserinteractionenabled", @"setcontentmode", @"setopaque",
             @"addsubview", @"insertsubview", @"removefromsuperview", @"bringSubviewToFront", @"sendSubviewToBack",
             @"layout", @"drawrect", @"setneeds", @"sizetofit", @"awake", @"encode", @"initwith",
-            @"loadview", @"viewdid", @"viewwill", @"willmoveto", @"didmoveto", @"willtransition",
-            @"viewsafearea", @"viewlayoutmargins", @"updateviewconstraints",
-            @"traitcollection", @"prepareforsegue", @"shouldperformsegue",
+            @"viewdid", @"viewwill", @"willmoveto", @"didmoveto", @"willtransition",
             @"setdelegate", @"setdatasource", @"constraintsvisualformat", @"addconstraint", @"removeconstraint",
             @"observevalue", @"willchangevalue", @"didchangevalue",
             @"methodsignature", @"forwardinvocation", @"resolvesinstance", @"resolveinstance",
@@ -1428,19 +1426,7 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
     // 不在此拦截；信息流有效的 didFinishLoad 数据分发拦截也不在此列。与 inference_mirror make_sug 一致。
     if (matchedHint == nil && plan.action == FLEXingRuleActionSkip &&
         (FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector) ||
-         FLEXingLaunchAdTerminatorSelectorIsSetterName(selector) ||
-         ((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
-           (FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector) &&
-            !FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(selector))) &&
-          FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName)))) {
-        return nil;
-    }
-    // 仅「完整启动状态机链路」上的展示状态 setter / 入口禁止泛化改写
-    // （setShowingStartADView: 写 NO 与 Skip showStartADView: 一体两面，都会让启动图常驻）；
-    // 简单开关型 App 用 SetArgument NO 直接关掉启动广告是有效做法，不能一刀切排除。
-    if (matchedHint == nil && plan.action == FLEXingRuleActionSetArgument &&
-        FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) &&
-        FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName)) {
+         FLEXingLaunchAdTerminatorSelectorIsSetterName(selector))) {
         return nil;
     }
 

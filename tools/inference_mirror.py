@@ -28,9 +28,7 @@ BAD_PREFIXES = [
     "settransform", "setuserinteractionenabled", "setcontentmode", "setopaque",
     "addsubview", "insertsubview", "removefromsuperview", "bringsubviewtofront", "sendsubviewtoback",
     "layout", "drawrect", "setneeds", "sizetofit", "awake", "encode", "initwith",
-    "loadview", "viewdid", "viewwill", "willmoveto", "didmoveto", "willtransition",
-    "viewsafearea", "viewlayoutmargins", "updateviewconstraints",
-    "traitcollection", "prepareforsegue", "shouldperformsegue",
+    "viewdid", "viewwill", "willmoveto", "didmoveto", "willtransition",
     "setdelegate", "setdatasource", "constraintsvisualformat", "addconstraint", "removeconstraint",
     "observevalue", "willchangevalue", "didchangevalue",
     "methodsignature", "forwardinvocation", "resolvesinstance", "resolveinstance",
@@ -802,123 +800,6 @@ def is_exit_critical_callback(cls_name: str, sel: str) -> bool:
     return False
 
 
-LAUNCH_SHOW_ENTRY_TOKENS = (
-    "startad", "launchad", "splashad", "splashview", "kaipingad", "openscreenad", "startsplash",
-)
-# 展示/状态编排动词（setupLaunchAd 属构建期安全 Skip 点，不在此列）。
-LAUNCH_SHOW_ENTRY_VERBS = ("show", "present", "display", "start", "prepare")
-# 请求/加载动词：跳过它们时广告从未进入展示/计时状态机，属于「请求层拦截」。
-LAUNCH_REQUEST_ENTRY_VERBS = ("load", "request", "preload", "fetch", "download")
-
-
-def is_launch_request_entry(sel: str) -> bool:
-    """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry 严格对齐。
-
-    开屏请求/加载入口（loadStartAdInfo / requestSplashAd / preloadStartAd 等）：
-    启动广告词 + load/request/preload/fetch/download，且不含 show/present/display。
-    在完整启动链路上这类 Skip 属于用户要优先尝试的「请求层拦截」：广告从未进入
-    「展示 → 计时 → 撤启动图」状态机，不会卡在开屏 logo。
-    """
-    if not isinstance(sel, str) or len(sel) < 8:
-        return False
-    low = sel.lower()
-    if not any(t in low for t in LAUNCH_SHOW_ENTRY_TOKENS):
-        return False
-    if any(v in low for v in ("show", "present", "display")):
-        return False
-    return any(v in low for v in LAUNCH_REQUEST_ENTRY_VERBS)
-
-
-def is_launch_show_entry(sel: str) -> bool:
-    """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry 严格对齐（纯子串口径）。
-
-    识别开屏展示/状态入口及状态 setter（showStartADView / setShowingStartADView: /
-    setShowingStartAD: / showLaunchAd / showSplashAd 等）；请求/加载入口
-    （loadStartAdInfo 等）由 is_launch_request_entry 判定，不算展示入口。
-    是否真的与宿主启动状态机耦合，须再结合 launch_state_machine_signals /
-    ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 的类方法链路证据。
-    耦合类上的展示/状态入口与 setter 不自动推荐 Skip / 写 NO（会卡开屏 logo），
-    但请求/加载入口仍保留为 Skip 建议（请求层拦截）；简单开关型 App 照常放行。
-    """
-    if not isinstance(sel, str) or len(sel) < 8:
-        return False
-    if is_launch_request_entry(sel):
-        return False
-    low = sel.lower()
-    if not any(t in low for t in LAUNCH_SHOW_ENTRY_TOKENS):
-        return False
-    return any(v in low for v in LAUNCH_SHOW_ENTRY_VERBS)
-
-
-# 启动链路耦合判据（与 ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 对齐）：
-# 只有「同类既有开屏展示/请求入口，又有广告语境下的计时/跳过或撤容器/收尾伴随方法」才算
-# 完整链路（如淘股吧 GBAdManager：showStartADView: / loadStartAdInfo + adTimerOperate: /
-# removeAdContainerView:）。此前用 timer/finish/request 三类宽信号 >=2 类，会让
-# UIViewController / AFURLSessionManager / FMDatabase 等普通类凭 completion/request/close
-# 被误判为耦合，把 ADS 大量有效建议排除掉（用户实测识别骤减）。
-LAUNCH_SM_AD_SCOPE = (
-    "startad", "launchad", "splashad", "splashview", "startsplash", "kaiping", "openscreen",
-    "flashscreen", "adcontainer", "adtimer", "adtime", "adinterval", "adview", "admanager",
-    "adcontroller", "adcell", "adslot", "removead", "closead", "dismissad", "hidead",
-    "skipad", "adclose", "addismiss", "adskip", "adsplash",
-)
-LAUNCH_SM_COMPANION = (
-    "timer", "countdown", "dismiss", "skip", "remove", "close", "finish",
-    "complete", "timeup", "cleanup", "enterapp", "enterhome", "hide", "destroy",
-)
-
-
-def launch_state_machine_signals(methods) -> dict:
-    """与 ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 严格对齐的纯函数判据。
-
-    返回 {"entry", "companion", "coupled"}：同类方法里既命中开屏展示/请求入口
-    （is_launch_show_entry 或 is_launch_request_entry），又命中「广告语境 token +
-    计时/跳过/收尾伴随信号」时，认定该类处于完整启动状态机链路（coupled=True）。
-    此时 Skip 展示入口或把展示开关写 NO 会打断结束回调、卡在开屏 logo；
-    请求/加载入口（loadStartAdInfo）仍允许 Skip（请求层拦截）。
-    简单开关型 App（只有 isShowingStartAD / setShowingStartAD:）coupled=False，
-    允许用 ReturnValue NO / SetArgument NO 干净关闭。
-    """
-    lows = [str(m).lower() for m in (methods or [])]
-    entry = any(is_launch_show_entry(str(m)) or is_launch_request_entry(str(m))
-                for m in (methods or []))
-    companion = any(any(a in s for a in LAUNCH_SM_AD_SCOPE) and
-                    any(t in s for t in LAUNCH_SM_COMPANION) for s in lows)
-    return {
-        "entry": entry,
-        "companion": companion,
-        "coupled": entry and companion,
-    }
-
-
-LAUNCH_ORCHESTRATION_VERBS = (
-    "show", "present", "display", "load", "start", "request",
-    "prepare", "open", "run", "begin", "launch", "attemp",
-)
-LAUNCH_ORCHESTRATION_EXCLUDES = (
-    "timer", "countdown", "tick", "duration", "timeout",
-    "finish", "complete", "timeup", "setup", "build",
-    "create", "make", "construct", "assemble",
-)
-
-
-def is_launch_orchestration(sel: str) -> bool:
-    """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration 严格对齐。
-
-    仅识别启动/开屏「运行时编排动词」，排除关闭/结束、倒计时/计时与构建期 setup/build/create。
-    必须与 launch_state_machine_signals(methods)["coupled"] 组合判断，不能单独用于封禁
-    （简单开关型 App 上 Skip 这类方法可能是有效去广告手段）。
-    """
-    if not isinstance(sel, str) or len(sel) < 4:
-        return False
-    low = sel.lower()
-    if any(x in low for x in LAUNCH_ORCHESTRATION_EXCLUDES):
-        return False
-    if is_close_or_exit_action(sel):
-        return False
-    return any(v in low for v in LAUNCH_ORCHESTRATION_VERBS)
-
-
 def is_setter_selector(sel: str) -> bool:
     """与 ObjC FLEXingLaunchAdTerminatorSelectorIsSetterName 一致：set 前缀 + 第 4 字符大写。
 
@@ -987,10 +868,7 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
     has_block = _has_block_arg(args)
 
     def make_sug(pl: Plan, confidence: float, evidence: str, source_kind: str) -> Optional[Dict[str, Any]]:
-        # 与 ObjC 出口门禁一致：只拦泛化 Skip 的退出收尾回调与 setter（精确 matched_hint 是已验证线索）。
-        # 展示入口 / 运行时编排动词是否排除取决于运行期类是否具备完整启动状态机链路
-        # （ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine + is_launch_orchestration）；
-        # 离线镜像无类表，不做无条件拦截，以免误伤简单开关型 App 的有效建议。
+        # 与 ObjC 出口门禁一致：只拦泛化 Skip（精确 matched_hint 是已验证线索，豁免）。
         if matched_hint is None and pl[0] == ACT_SKIP and (
             is_exit_critical_callback(cls_name, sel) or is_setter_selector(sel)
         ):
