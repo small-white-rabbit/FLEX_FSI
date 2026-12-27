@@ -2002,6 +2002,32 @@ def main() -> int:
           "if ([store setRulesEnabled:enabled forRules:mismatched bundleID:self.bundleID error:&retryError])" in probe_m and
           "NSArray<FLEXingNetworkRule *> *mismatched = [self rulesNotMatchingEnabled:enabled from:targets];" in probe_m,
           "FLEX 面板批量启停缺少写后逐条校验 / 重放 / 不一致诊断（批量开关被旧快照压回回归）")
+    # 3.10.7：FLEX 面板改动丢失的残余路径 —— 管理端写盘把共享文件 savedAt 刷得比待导入镜像还新时，
+    # 旧逻辑把镜像整份当 stale 丢弃并删除；改为按「每属主镜像导入水位（mirrorImports）」判定待导入，
+    # 并用镜像自带的 ownerBundle 兜底属主；同时启动重载写 netrules.store 诊断 trace。
+    check("BOOL tableKnown = store.mirrorImportsKnown;" in ns_store_m and
+          "BOOL pending = mirrorSavedAt > watermark + 0.0005;" in ns_store_m and
+          "pending = mirrorSavedAt > sharedModified + 0.0005 || mirrorSavedAt + 600 >= sharedModified;" in ns_store_m and
+          "if (mirrorSavedAt + 0.0005 < sharedModified) {" not in ns_store_m and
+          "dict[@\"mirrorImports\"] = [self.mirrorImportStorage copy];" in ns_store_m and
+          "mirrorImportsFound:&importsFound" in ns_store_m and
+          "@\"mirrorImports\": [self.mirrorImportStorage mutableCopy]" in ns_store_m and
+          "NSTimeInterval watermark = [store _mirrorWatermarkForOwner:owner];" in ns_store_m and
+          "if (t > watermark + 0.0005) return YES;" in ns_store_m,
+          "镜像导入未按属主水位判定待导入 / 管理端写盘后旧镜像被当 stale 丢弃（FLEX 面板改动永久丢失回归）")
+    check("if (owner.length == 0) {\n            id ob = dict[@\"ownerBundle\"];" in ns_store_m and
+          "NSString *ownerBundle = [[NSBundle mainBundle] bundleIdentifier] ?: @\"\";" in ns_store_m and
+          "if (ownerBundle.length > 0) dict[@\"ownerBundle\"] = ownerBundle;" in ns_store_m,
+          "容器镜像属主取不到时未用镜像自带 ownerBundle 兜底（覆盖表 / 专属启停被跳过回归）")
+    ns_store_h = (ROOT / "Shared/FLEXingNetworkRuleStore.h").read_text(encoding="utf-8")
+    net_runtime_m = (ROOT / "Patches/FLEXingNetworkFilterRuntime.m").read_text(encoding="utf-8")
+    check("- (NSString *)diagnosticsTraceSummaryForBundle:(nullable NSString *)bundleID;" in ns_store_h and
+          "- (NSString *)diagnosticsTraceSummaryForBundle:(NSString *)bundleID {" in ns_store_m and
+          "localDetail=[%@]" in ns_store_m and
+          "importsKnown=%d" in ns_store_m and
+          'FLEXingTraceLaunch(@"netrules.store", [store diagnosticsTraceSummaryForBundle:bundleID]);' in net_runtime_m and
+          'FLEXingTraceLaunch(@"netrules.import",' in ns_store_m,
+          "启动重载缺少 netrules.store 状态诊断 trace（无法定位规则重启回关的具体原因）")
     check("BOOL returnsBlock = rtRaw && rtRaw[0] == '@' && rtRaw[1] == '?';" in ue_m and
           "返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃，已拦截安装）" in ue_m and
           "if (rt != '@' || blockReturn) return nil;" in ue_m and

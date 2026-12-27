@@ -343,6 +343,9 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
         [NSString stringWithFormat:@"bundle=%@ rules=%lu block=%@",
             bundleID, (unsigned long)effective.count,
             matcher.hasBlockRules ? @"YES" : @"NO"]);
+    // 网络规则存储状态摘要：记录本地规则（如用户自加的 taobao.com）的 enabled / 作用域 / 当前 App 覆盖、
+    // 共享与容器镜像快照时间、镜像导入水位，便于排查「重启后某条规则变回关闭」时定位是哪份快照 / 覆盖导致的。
+    FLEXingTraceLaunch(@"netrules.store", [store diagnosticsTraceSummaryForBundle:bundleID]);
 }
 
 + (void)stop {

@@ -275,6 +275,14 @@ static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
 /// 仅对某个 App 生效的启停覆盖：bundleID → dedupeKey → BOOL。
 /// 只用于「全局规则在某一个 App 里单独关掉 / 打开」，不影响其它 App 与规则自身 enabled。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *appOverrideStorage;
+/// 每个属主 App 已导入过的容器镜像快照时间（bundleID → savedAt）。
+/// 用来区分「从未导入过的待合并镜像」与「已合并过的历史旧镜像」：即使管理端某次写盘把共享文件
+/// 的 savedAt 刷得比待导入镜像更新，只要该属主的镜像时间大于这里记录的水位，导入时仍会合并它的
+/// 覆盖表 / 专属规则启停，不再因为「比共享文件旧」就整份丢弃导致 FLEX 面板改动永久丢失。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *mirrorImportStorage;
+/// 读到的快照里是否已带 mirrorImports 表（旧版本快照没有，首次升级时按旧规则只认比共享新的镜像，
+/// 避免把升级前遗留的陈旧镜像当成待导入改动回滚当前状态）。
+@property (nonatomic, assign) BOOL mirrorImportsKnown;
 @property (nonatomic, assign) BOOL loadedOnce;
 /// 内存数据版本号：每次成功写盘或 reloadFromDisk 自增，供 UI 判断是否需要重新拷贝规则 / 重建匹配器。
 @property (nonatomic, assign) NSUInteger revision;
@@ -298,6 +306,10 @@ static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
                                                     ownerBundle:(NSString *)ownerBundle;
 /// 用一份覆盖表替换单个 App 的覆盖项（其它 App 的覆盖原样保留），返回是否有变化（不落盘）。
 - (BOOL)_replaceOverridesLockedForBundle:(NSString *)bundleID map:(nullable id)json;
+/// 某个属主 App 已导入过的镜像水位（没有记录返回 0）。调用方无需持锁。
+- (NSTimeInterval)_mirrorWatermarkForOwner:(NSString *)owner;
+/// 启动 / 重载时写入 trace 的网络规则状态摘要（定位「某条规则重启后变回关闭」用）。
+- (NSString *)diagnosticsTraceSummaryForBundle:(nullable NSString *)bundleID;
 @end
 
 static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
@@ -354,6 +366,7 @@ static NSArray<NSString *> *FLEXingNetPathCandidates(NSString *resolvedPath) {
         _localStorage = [NSMutableArray array];
         _subscriptionStorage = [NSMutableArray array];
         _appOverrideStorage = [NSMutableDictionary dictionary];
+        _mirrorImportStorage = [NSMutableDictionary dictionary];
         // 注入进程启动即放开旧镜像文件的权限，管理 App 才能跨容器导入；管理端此调用是空操作。
         [FLEXingNetworkRuleStore relaxProcessLocalStoreFilePermissions];
     }
@@ -559,12 +572,16 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
     BOOL anyChange = NO;
 
     // 先收集所有容器镜像。每个镜像都是注入侧写出的完整快照：
-    //   · 比共享文件新且时间戳最大的那个是权威快照 —— 它的 enabled 生效；
-    //   · 每个镜像的「仅此 App 启停」覆盖表只对它的属主 App 生效，按属主分别替换，
-    //     绝不整表替换（否则某个 App 的旧镜像会把别的 App 刚切换的开关覆盖回关闭）；
-    //   · 比共享文件旧的镜像是已合并过的历史快照：整份忽略（不覆盖启停、不补回已删除的规则）。
+    //   · 每个属主 App 只认它自己最新的那份镜像 —— 它的 enabled / 覆盖表才是该 App 的最新视角；
+    //   · 判断镜像是否「待导入」不再只看它是否比共享文件新，而是看它是否比该属主 App 已导入过的
+    //     水位（mirrorImports[bundle]）更新：管理端某次写盘可能把共享文件 savedAt 刷得比镜像还新
+    //     （例如订阅到期刷新 / 竞态下的写盘），若仍按「比共享旧就整份丢弃」，FLEX 面板刚改的覆盖表 /
+    //     专属规则启停会被当成 stale 删掉并永久丢失 —— 表现为重启后该规则又变回关闭；
+    //   · 比水位旧（或等于水位）的镜像是已合并过的历史快照：整份忽略并清理。
+    BOOL tableKnown = store.mirrorImportsKnown;
     NSMutableArray<NSDictionary *> *mirrors = [NSMutableArray array];
     NSMutableArray<NSDictionary *> *staleMirrors = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSNumber *> *watermarkUpdates = [NSMutableDictionary dictionary];
     for (NSDictionary *containerStore in [self pendingContainerStores]) {
         NSString *path = containerStore[@"path"];
         NSString *owner = containerStore[@"bundle"] ?: @"";
@@ -573,12 +590,29 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![json isKindOfClass:NSDictionary.class]) continue;
         NSDictionary *dict = json;
+        // 容器属主取不到时（LSApplicationWorkspace / 容器元数据都失败）用镜像快照自带的 ownerBundle 兜底：
+        // 属主为空会让该 App 的覆盖表替换与专属规则启停合并被整段跳过，管理端落盘时仍沿用共享文件里的
+        // 旧状态（如旧的停用覆盖），表现为重启后规则又变回关闭。
+        if (owner.length == 0) {
+            id ob = dict[@"ownerBundle"];
+            if ([ob isKindOfClass:NSString.class] && ((NSString *)ob).length > 0) owner = ob;
+        }
         NSTimeInterval mirrorSavedAt = FLEXingNetSnapshotTimestamp(dict, path);
         if (mirrorSavedAt <= 0) {
             NSDate *mirrorModified = [fm attributesOfItemAtPath:path error:nil][NSFileModificationDate];
             if (mirrorModified) mirrorSavedAt = [mirrorModified timeIntervalSince1970];
         }
-        if (mirrorSavedAt + 0.0005 < sharedModified) {
+        NSString *ownerKey = owner.length > 0 ? owner : @"<unknown>";
+        NSTimeInterval watermark = 0;
+        NSNumber *storedWatermark = store.mirrorImportStorage[ownerKey];
+        if (storedWatermark) watermark = storedWatermark.doubleValue;
+        BOOL pending = mirrorSavedAt > watermark + 0.0005;
+        if (pending && !tableKnown) {
+            // 旧版本快照还没有 mirrorImports 水位表：首次升级只把「比共享新」或「与共享快照时间接近
+            // （10 分钟内）」的镜像当成待导入改动，避免升级前遗留的陈旧镜像把当前状态回滚。
+            pending = mirrorSavedAt > sharedModified + 0.0005 || mirrorSavedAt + 600 >= sharedModified;
+        }
+        if (!pending) {
             [staleMirrors addObject:@{@"path": path, @"modified": @(mirrorSavedAt)}];
             continue;
         }
@@ -595,19 +629,24 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
             rule.subscriptionName = nil;
             [rules addObject:rule];
         }
-        BOOL mirrorNewer = mirrorSavedAt > sharedModified + 0.0005;
         BOOL hasOverrides = dict[@"appOverrides"] != nil;
-        if (rules.count == 0 && !hasOverrides) continue;
+        // 即使镜像里既没有规则也没有覆盖表也要收进来：导入后照样推进该属主水位并清理镜像文件，
+        // 否则它会一直留在容器里被反复扫描。
         id overridesValue = hasOverrides ? dict[@"appOverrides"] : (id)[NSNull null];
         [mirrors addObject:@{
             @"path": path,
             @"bundle": owner,
+            @"ownerKey": ownerKey,
             @"rules": rules,
             @"overrides": overridesValue,
             @"hasOverrides": @(hasOverrides),
             @"modified": @(mirrorSavedAt),
-            @"newer": @(mirrorNewer),
+            @"newer": @(YES),
         }];
+        NSNumber *existingUpdate = watermarkUpdates[ownerKey];
+        if (!existingUpdate || mirrorSavedAt > existingUpdate.doubleValue) {
+            watermarkUpdates[ownerKey] = @(mirrorSavedAt);
+        }
     }
 
     // 按快照时间从新到旧排序：每个属主 App 只取它自己最新的那份镜像（规则 enabled / 覆盖表都以它为准）。
@@ -664,6 +703,22 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         if ([store _replaceOverridesLockedForBundle:owner map:ownerMap]) anyChange = YES;
     }
 
+    // 推进每个属主的镜像导入水位：随快照落盘，之后同属主更旧的镜像都视为已合并过的历史快照。
+    // 水位变化本身也要落盘（即使规则 / 覆盖表没有变化），否则同一份镜像会被反复当成待导入。
+    for (NSString *ownerKey in watermarkUpdates) {
+        NSNumber *old = store.mirrorImportStorage[ownerKey];
+        NSNumber *nowStamp = watermarkUpdates[ownerKey];
+        if (!old || nowStamp.doubleValue > old.doubleValue) {
+            store.mirrorImportStorage[ownerKey] = nowStamp;
+            anyChange = YES;
+        }
+    }
+    if (watermarkUpdates.count > 0 && !store.mirrorImportsKnown) {
+        // 首次写出水位表：让下一次导入改用精确水位判定（不再走升级兼容窗口）。
+        store.mirrorImportsKnown = YES;
+        anyChange = YES;
+    }
+
     // 所有镜像在内存里合并完只落盘一次、广播一次，避免 N 个镜像触发 N 轮写盘 + Darwin 通知风暴。
     // 写盘前再核对一次共享文件：如果导入期间另一个进程（管理端 / 注入侧）刚写了更新的共享文件，
     // 本次合并结果已经过期，放弃写盘并保留镜像，等下一次同步重新导入，避免用旧快照把新状态盖掉。
@@ -695,6 +750,13 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         [store.lock unlock];
         return 0;
     }
+    FLEXingTraceLaunch(@"netrules.import",
+        [NSString stringWithFormat:@"mirrors=%lu stale=%lu changed=%d savedAt=%.3f owners=%@",
+            (unsigned long)mirrors.count,
+            (unsigned long)staleMirrors.count,
+            anyChange ? 1 : 0,
+            persistSavedAt,
+            [replacedBundles.allObjects componentsJoinedByString:@","]]);
     gFLEXingNetImportInProgress = NO;
     [store.lock unlock];
     // 只删除本次实际读到的那个版本；如果导入期间该 App 又写了更新的镜像，保留给下一轮导入。
@@ -725,14 +787,24 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
     return newest;
 }
 
-/// 是否存在比共享文件更新的容器镜像待导入（管理端写盘前快速判断用）。
+/// 是否存在尚未导入的容器镜像（管理端写盘前快速判断用）。
+/// 以每个属主 App 的镜像导入水位为准：只要镜像比水位新就算待导入（即使它已经比共享文件旧 ——
+/// 那是管理端某次写盘把共享 savedAt 刷到镜像之后的时间倒挂，不导入就会把 FLEX 面板的改动丢掉）。
+/// 属主未知时退回「比共享文件新」的旧判据（导入时还会用镜像自带的 ownerBundle 兜底识别属主）。
 + (BOOL)hasNewerPendingContainerMirror {
+    FLEXingNetworkRuleStore *store = [self sharedStore];
     NSTimeInterval sharedModified = [self _newestSharedSnapshotTimestamp];
     for (NSDictionary *containerStore in [self pendingContainerStores]) {
         NSString *path = containerStore[@"path"];
         if (!FLEXingPathExists(path)) continue;
         NSTimeInterval t = FLEXingNetStoreFileTimestamp(path);
-        if (t > sharedModified + 0.0005) return YES;
+        NSString *owner = containerStore[@"bundle"] ?: @"";
+        if (owner.length > 0) {
+            NSTimeInterval watermark = [store _mirrorWatermarkForOwner:owner];
+            if (t > watermark + 0.0005) return YES;
+        } else if (t > sharedModified + 0.0005) {
+            return YES;
+        }
     }
     return NO;
 }
@@ -772,8 +844,11 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
                       locals:(NSMutableArray<FLEXingNetworkRule *> *)locals
                subscriptions:(NSMutableArray<FLEXingNetworkSubscription *> *)subs
                    overrides:(NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *)overrides
+               mirrorImports:(NSMutableDictionary<NSString *, NSNumber *> *)mirrorImports
+            mirrorImportsFound:(BOOL *)outMirrorImportsFound
                      savedAt:(NSTimeInterval *)outSavedAt {
     if (outSavedAt) *outSavedAt = 0;
+    if (outMirrorImportsFound) *outMirrorImportsFound = NO;
     if (path.length == 0) return;
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (data.length == 0) return;
@@ -781,6 +856,22 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
     if (![json isKindOfClass:NSDictionary.class]) return;
     NSDictionary *dict = json;
     if (outSavedAt) *outSavedAt = FLEXingNetSnapshotTimestamp(dict, path);
+    // 每属主镜像导入水位表：只增不减地并入（同一属主取更大值），避免旧快照里的水位把新水位回退。
+    if (mirrorImports && [dict[@"mirrorImports"] isKindOfClass:NSDictionary.class]) {
+        if (outMirrorImportsFound) *outMirrorImportsFound = YES;
+        NSDictionary *rawImports = dict[@"mirrorImports"];
+        for (id ownerKey in rawImports) {
+            if (![ownerKey isKindOfClass:NSString.class]) continue;
+            id value = rawImports[ownerKey];
+            if (![value respondsToSelector:@selector(doubleValue)]) continue;
+            NSTimeInterval stamp = [value doubleValue];
+            if (stamp <= 0) continue;
+            NSNumber *existing = mirrorImports[ownerKey];
+            if (!existing || stamp > existing.doubleValue) {
+                mirrorImports[ownerKey] = @(stamp);
+            }
+        }
+    }
     NSArray *rawRules = [dict[@"networkRules"] isKindOfClass:NSArray.class]
         ? dict[@"networkRules"]
         : ([dict[@"localRules"] isKindOfClass:NSArray.class] ? dict[@"localRules"] : @[]);
@@ -848,7 +939,17 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         // 管理 App：只有共享文件一份数据源，取最新的候选路径（兼容 rootless / roothide 挂载点）。
         NSString *path = [self _newestExistingPath];
         NSTimeInterval sharedSaved = 0;
-        if (path.length > 0) [self _loadStoreFileAtPath:path locals:locals subscriptions:subs overrides:overrides savedAt:&sharedSaved];
+        BOOL importsFound = NO;
+        if (path.length > 0) {
+            [self _loadStoreFileAtPath:path
+                                locals:locals
+                         subscriptions:subs
+                             overrides:overrides
+                         mirrorImports:self.mirrorImportStorage
+                  mirrorImportsFound:&importsFound
+                               savedAt:&sharedSaved];
+        }
+        if (importsFound) self.mirrorImportsKnown = YES;
         self.lastSharedPath = path ?: @"";
         self.lastSharedSavedAt = sharedSaved;
         self.lastMirrorSavedAt = 0;
@@ -876,7 +977,9 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         NSMutableArray<FLEXingNetworkRule *> *sharedLocals = [NSMutableArray array];
         NSMutableArray<FLEXingNetworkSubscription *> *sharedSubs = [NSMutableArray array];
         NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *sharedOverrides = [NSMutableDictionary dictionary];
-        if (sharedPath) [self _loadStoreFileAtPath:sharedPath locals:sharedLocals subscriptions:sharedSubs overrides:sharedOverrides savedAt:&sharedDate];
+        BOOL sharedImportsFound = NO;
+        BOOL mirrorImportsFound = NO;
+        if (sharedPath) [self _loadStoreFileAtPath:sharedPath locals:sharedLocals subscriptions:sharedSubs overrides:sharedOverrides mirrorImports:self.mirrorImportStorage mirrorImportsFound:&sharedImportsFound savedAt:&sharedDate];
         BOOL sharedHasData = sharedLocals.count > 0 || sharedSubs.count > 0 || sharedOverrides.count > 0;
 
         NSMutableArray<FLEXingNetworkRule *> *mirrorLocals = [NSMutableArray array];
@@ -884,8 +987,9 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *mirrorOverrides = [NSMutableDictionary dictionary];
         NSTimeInterval mirrorDate = 0;
         if (FLEXingPathExists(localPath)) {
-            [self _loadStoreFileAtPath:localPath locals:mirrorLocals subscriptions:mirrorSubs overrides:mirrorOverrides savedAt:&mirrorDate];
+            [self _loadStoreFileAtPath:localPath locals:mirrorLocals subscriptions:mirrorSubs overrides:mirrorOverrides mirrorImports:self.mirrorImportStorage mirrorImportsFound:&mirrorImportsFound savedAt:&mirrorDate];
         }
+        if (sharedImportsFound || mirrorImportsFound) self.mirrorImportsKnown = YES;
         BOOL mirrorHasData = mirrorLocals.count > 0 || mirrorSubs.count > 0 || mirrorOverrides.count > 0;
         BOOL mirrorNewer = mirrorHasData && (!sharedHasData || mirrorDate > sharedDate);
         self.lastSharedPath = sharedPath ?: @"";
@@ -999,14 +1103,27 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         self.lastPersistStamp = now;
         savedAt = now;
     }
-    return @{
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:@{
         @"version": @1,
         @"updatedAt": @(now),
         @"savedAt": @(savedAt),
         @"networkRules": rules,
         @"subscriptions": subs,
         @"appOverrides": overrides,
-    };
+    }];
+    // 每属主镜像导入水位表：随快照一起落盘，管理端下次导入据此判断某个容器镜像是「待合并的新改动」
+    // 还是「已合并过的历史旧快照」，避免共享文件 savedAt 被写新后把待导入镜像当成 stale 丢弃。
+    if (self.mirrorImportStorage.count > 0 || self.mirrorImportsKnown) {
+        dict[@"mirrorImports"] = [self.mirrorImportStorage copy];
+    }
+#ifndef FLEXING_MANAGER_APP
+    // 容器镜像的属主标识兜底：管理端扫描容器拿不到属主 bundle 时（LSApplicationWorkspace /
+    // 容器元数据都取不到），用镜像内自带的 ownerBundle 判断该镜像属于哪个 App，
+    // 否则该 App 的「仅此 App 启停」覆盖表 / 专属规则启停会因属主未知而被跳过。
+    NSString *ownerBundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    if (ownerBundle.length > 0) dict[@"ownerBundle"] = ownerBundle;
+#endif
+    return [dict copy];
 }
 
 /// 调用方必须持有 lock。写入成功返回 YES；post=YES 时广播本地 + Darwin 通知。
@@ -1171,6 +1288,8 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         @"local": [self _deepCopiedRules:self.localStorage],
         @"subs": [subs copy],
         @"overrides": [self _deepCopiedOverrides],
+        @"mirrorImports": [self.mirrorImportStorage mutableCopy] ?: @{},
+        @"mirrorImportsKnown": @(self.mirrorImportsKnown),
     };
 }
 
@@ -1184,6 +1303,18 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
     for (NSString *bundle in overrides) {
         self.appOverrideStorage[bundle] = [overrides[bundle] mutableCopy];
     }
+    NSDictionary<NSString *, NSNumber *> *imports = snapshot[@"mirrorImports"];
+    [self.mirrorImportStorage removeAllObjects];
+    if ([imports isKindOfClass:NSDictionary.class]) {
+        for (NSString *owner in imports) {
+            id value = imports[owner];
+            if ([value respondsToSelector:@selector(doubleValue)]) {
+                self.mirrorImportStorage[owner] = @([value doubleValue]);
+            }
+        }
+    }
+    id known = snapshot[@"mirrorImportsKnown"];
+    if ([known respondsToSelector:@selector(boolValue)]) self.mirrorImportsKnown = [known boolValue];
 }
 
 #pragma mark 读取
@@ -1416,6 +1547,69 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
         self.lastMirrorSavedAt,
         self.lastReloadUsedMirror ? 1 : 0,
         self.lastSharedPath ?: @"-"];
+    [self.lock unlock];
+    return summary;
+}
+
+- (NSTimeInterval)_mirrorWatermarkForOwner:(NSString *)owner {
+    if (owner.length == 0) return 0;
+    [self.lock lock];
+    NSNumber *value = self.mirrorImportStorage[owner];
+    NSTimeInterval stamp = value ? value.doubleValue : 0;
+    [self.lock unlock];
+    return stamp;
+}
+
+/// 启动 / 重载时写入 trace 的网络规则状态摘要（一行，定位「某条规则重启后变回关闭」用）：
+/// 本地规则数 / 生效数、订阅数 / 订阅规则数、当前 App 的覆盖条数、共享与镜像快照时间、是否用了镜像、
+/// 水位表是否已知与当前 App 的水位，以及本地规则明细（key|enabled|scope|override）。
+- (NSString *)diagnosticsTraceSummaryForBundle:(NSString *)bundleID {
+    [self.lock lock];
+    [self _ensureLoadedLocked];
+    NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
+    NSUInteger localOn = 0;
+    NSMutableArray<NSString *> *details = [NSMutableArray array];
+    NSUInteger detailLimit = 8;
+    NSDictionary<NSString *, NSNumber *> *bundleOverrides =
+        bundle.length > 0 ? self.appOverrideStorage[bundle] : nil;
+    for (FLEXingNetworkRule *rule in self.localStorage) {
+        BOOL effective = bundle.length > 0
+            ? [self _effectiveEnabledLocked:rule bundle:bundle]
+            : rule.enabled;
+        if (effective) localOn++;
+        if (details.count < detailLimit) {
+            NSString *key = [rule dedupeKey] ?: @"";
+            if (key.length > 40) key = [[key substringToIndex:40] stringByAppendingString:@"…"];
+            NSNumber *ov = bundleOverrides[[rule dedupeKey]];
+            [details addObject:[NSString stringWithFormat:@"%@|%d|%@|%@",
+                key,
+                effective ? 1 : 0,
+                FLEXingNetStoreNormalizedScope(rule.appScope),
+                ov ? (ov.boolValue ? @"YES" : @"NO") : @"-"]];
+        }
+    }
+    NSUInteger subRuleCount = 0;
+    NSUInteger enabledSubs = 0;
+    for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
+        if (sub.enabled) enabledSubs++;
+        subRuleCount += sub.rules.count;
+    }
+    NSNumber *watermark = bundle.length > 0 ? self.mirrorImportStorage[bundle] : nil;
+    NSString *summary = [NSString stringWithFormat:
+        @"bundle=%@ local=%lu localOn=%lu subs=%lu enabledSubs=%lu subRules=%lu overrides=%lu sharedAt=%.3f mirrorAt=%.3f usedMirror=%d watermark=%.3f importsKnown=%d localDetail=[%@]",
+        bundle.length > 0 ? bundle : @"-",
+        (unsigned long)self.localStorage.count,
+        (unsigned long)localOn,
+        (unsigned long)self.subscriptionStorage.count,
+        (unsigned long)enabledSubs,
+        (unsigned long)subRuleCount,
+        (unsigned long)bundleOverrides.count,
+        self.lastSharedSavedAt,
+        self.lastMirrorSavedAt,
+        self.lastReloadUsedMirror ? 1 : 0,
+        watermark ? watermark.doubleValue : 0,
+        self.mirrorImportsKnown ? 1 : 0,
+        [details componentsJoinedByString:@";"]];
     [self.lock unlock];
     return summary;
 }
