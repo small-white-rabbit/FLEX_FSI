@@ -1,0 +1,20 @@
+Package: com.roothide.flexpatch
+Name: FlexPatch Beta
+Pre-Depends: firmware (>= 15.0)
+Depends: ellekit
+Conflicts: libflex
+Replaces: libflex
+Description: FlexPatch: FLEX4 UI explorer + Flex3-style method hooks + ad blocking (rootful / roothide / rootless).
+Maintainer: FlexPatch
+Author: FlexPatch
+Section: Tweaks
+Architecture: iphoneos-arm64e
+Version: 3.10.8
+Installed-Size: 6180
+Filename: debs/com.roothide.flexpatch_3.10.8_iphoneos-arm64e.deb
+Size: 1776856
+MD5sum: f51933befb679a872b4637b94c3415a5
+SHA1: b626204a9661b8b612e40717bc42f0c304b48c90
+SHA256: 6933bafbe22ba63408d1fcfd59c71ccce82c539a6b56e6536b4c45e47505beb3
+SHA512: 0b12cef6501b1d085e37af3811515be5842124d0f8a361a9fcf4a17e3448bba1bb197f28d522fa1996855f9ce6c056b6639cb65fd4badd5b1c6822c189ef0bbc
+

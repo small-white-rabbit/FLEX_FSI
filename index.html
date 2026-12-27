@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlexPatch 越狱源</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f5f8; --card: #ffffff; --text: #17191f; --muted: #5f6672;
+  --line: #e2e5ea; --accent: #2f6fed; --accent-ink: #ffffff; --code-bg: #eef1f5;
+  --ok: #1a7f37;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115; --card: #171a21; --text: #e8eaee; --muted: #9aa2ae;
+    --line: #272c36; --accent: #5b8cff; --accent-ink: #0b1020; --code-bg: #1e232c;
+    --ok: #4cc46a;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+main { max-width: 720px; margin: 0 auto; padding: 36px 18px 56px; }
+header { margin-bottom: 20px; }
+h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: -0.01em; }
+header p { margin: 0; color: var(--muted); }
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  padding: 18px 18px 16px; margin-bottom: 16px;
+}
+.card h2 { margin: 0 0 12px; font-size: 15px; color: var(--muted); font-weight: 600; }
+.url-row { display: flex; gap: 8px; align-items: stretch; }
+.url-row code {
+  flex: 1 1 auto; min-width: 0; background: var(--code-bg); border-radius: 10px;
+  padding: 11px 12px; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-x: auto; white-space: nowrap; display: flex; align-items: center;
+}
+button.copy {
+  flex: 0 0 auto; border: 0; border-radius: 10px; padding: 0 16px; cursor: pointer;
+  background: var(--accent); color: var(--accent-ink); font-size: 14px; font-weight: 600;
+}
+button.copy.ok { background: var(--ok); color: #fff; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+a.btn {
+  display: inline-block; text-decoration: none; border-radius: 10px; padding: 9px 14px;
+  font-size: 14px; font-weight: 600; border: 1px solid var(--line); color: var(--text);
+}
+a.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.hint { margin: 12px 0 0; color: var(--muted); font-size: 13.5px; }
+.pkg + .pkg { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+.pkg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.pkg-head h3 { margin: 0; font-size: 17px; }
+.ver { font-weight: 600; color: var(--accent); }
+.meta { margin-top: 4px; color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tag {
+  border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px;
+  font-size: 12px; color: var(--muted);
+}
+.pkg p.desc { margin: 8px 0 10px; color: var(--text); }
+.files { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.files a { color: var(--accent); text-decoration: none; word-break: break-all; }
+.files span.size { color: var(--muted); margin-left: 6px; }
+ul.notes { margin: 0; padding-left: 20px; color: var(--muted); }
+ul.notes li + li { margin-top: 4px; }
+code { background: var(--code-bg); border-radius: 5px; padding: 1px 5px; font-size: 0.92em; }
+footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 22px; }
+footer a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>FlexPatch 越狱源</h1>
+    <p>FLEX4 UI 探查 × Flex3 式方法 Hook × 去广告 · iOS 15+ · roothide / rootless</p>
+  </header>
+
+  <section class="card">
+    <h2>源地址</h2>
+    <div class="url-row">
+      <code id="repo-url">https://small-white-rabbit.github.io/FLEX_FSI/</code>
+      <button class="copy" id="copy" type="button">复制</button>
+    </div>
+    <div class="buttons">
+      <a class="btn primary" href="sileo://source/https://small-white-rabbit.github.io/FLEX_FSI/">在 Sileo 中添加</a>
+      <a class="btn" href="zbra://sources/add/https://small-white-rabbit.github.io/FLEX_FSI/">在 Zebra 中添加</a>
+    </div>
+    <p class="hint">手动添加：Sileo →「源」→ 右上角 + → 粘贴源地址；Zebra →「源」→ + → 输入源地址。之后在源里刷新，点「更新 / 升级」即可直接安装新版本，无需再用浏览器下载 deb。</p>
+  </section>
+
+  <section class="card">
+    <h2>包</h2>
+    <article class="pkg">
+      <div class="pkg-head">
+        <h3>FlexPatch Beta</h3>
+        <span class="ver">v3.10.8</span>
+      </div>
+      <div class="meta"><code>com.roothide.flexpatch</code> <span class="tag">iphoneos-arm64e</span></div>
+      <p class="desc">FlexPatch: FLEX4 UI explorer + Flex3-style method hooks + ad blocking (rootful / roothide / rootless).</p>
+      <div class="files">
+      <div><a href="debs/com.roothide.flexpatch_3.10.8_iphoneos-arm64e.deb">com.roothide.flexpatch_3.10.8_iphoneos-arm64e.deb</a><span class="size">1.7 MB</span></div>
+      </div>
+    </article>
+  </section>
+
+  <section class="card">
+    <h2>说明</h2>
+    <ul class="notes">
+      <li>本页与 Packages / Release 索引由 GitHub Actions 在每次构建成功后自动重建，刷新源即可拿到新版本。</li>
+      <li>roothide 设备安装 <code>iphoneos-arm64e</code> 包，rootless 设备安装 <code>iphoneos-arm64</code> 包，源会按设备架构自动匹配；rootful 包仍需按 README 手动构建安装。</li>
+      <li>安装或更新后请 respring；首次使用请打开桌面上的「FLEXing」App，按首页引导添加需要加载 FLEX 的应用。</li>
+    </ul>
+  </section>
+
+  <footer>自动生成 · <a href="https://github.com/small-white-rabbit/FLEX_FSI">源码与 Releases</a></footer>
+</main>
+<script>
+(function () {
+  var btn = document.getElementById("copy");
+  var code = document.getElementById("repo-url");
+  if (!btn || !code) return;
+  function flash(ok) {
+    var old = btn.getAttribute("data-label") || btn.textContent;
+    btn.setAttribute("data-label", old);
+    btn.textContent = ok ? "已复制" : "复制失败";
+    btn.classList.toggle("ok", ok);
+    setTimeout(function () {
+      btn.textContent = old;
+      btn.classList.remove("ok");
+    }, 1600);
+  }
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+  btn.addEventListener("click", function () {
+    var text = code.textContent.replace(/\s+$/g, "");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { flash(true); }, function () { flash(fallbackCopy(text)); });
+    } else {
+      flash(fallbackCopy(text));
+    }
+  });
+})();
+</script>
+</body>
+</html>
