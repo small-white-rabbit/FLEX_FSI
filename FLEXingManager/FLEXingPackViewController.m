@@ -49,10 +49,10 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
         NSMutableArray<NSString *> *intelParts = [NSMutableArray arrayWithObject:@"识别推理包（不直接装规则）"];
         if (priors > 0) [intelParts addObject:[NSString stringWithFormat:@"先验 %lu", (unsigned long)priors]];
         if (patterns > 0) [intelParts addObject:[NSString stringWithFormat:@"模式 %lu", (unsigned long)patterns]];
-        if (hintApps > 0) [intelParts addObject:[NSString stringWithFormat:@"%lu App / %lu 条方法线索", (unsigned long)hintApps, (unsigned long)hintMethods]];
+        if (hintApps > 0) [intelParts addObject:[NSString stringWithFormat:@"线索 %lu 条（%lu 个 App 案例）", (unsigned long)hintMethods, (unsigned long)hintApps]];
         if (ad > 0) [intelParts addObject:[NSString stringWithFormat:@"画像 %lu 类", (unsigned long)ad]];
         if (lfPats > 0) [intelParts addObject:[NSString stringWithFormat:@"流程跳过模式 %lu", (unsigned long)lfPats]];
-        if (lfProfiles > 0) [intelParts addObject:[NSString stringWithFormat:@"流程画像 %lu App", (unsigned long)lfProfiles]];
+        if (lfProfiles > 0) [intelParts addObject:[NSString stringWithFormat:@"流程画像 %lu 个 App 案例", (unsigned long)lfProfiles]];
         return [intelParts componentsJoinedByString:@" · "];
     }
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
@@ -274,27 +274,30 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
     NSDictionary *jb = pack[@"jailbreak"] ?: @{};
     NSUInteger tpl = [jb[@"methodTemplates"] count];
 
-    NSMutableSet<NSString *> *bundles = [NSMutableSet set];
+    // 真正按 App 绑定作用域的集合（规则 / 网络规则 / 越狱与流程画像）与知识覆盖的 App 案例分开统计：
+    // 知识全局通用，画像/线索覆盖的 App 只是参考来源，不是「生效目标 App」。
+    NSMutableSet<NSString *> *boundBundles = [NSMutableSet set];
+    NSMutableSet<NSString *> *coverageBundles = [NSMutableSet set];
     for (NSDictionary *r in pack[@"methodRules"] ?: @[]) {
-        if ([r[@"bundleIdentifier"] isKindOfClass:NSString.class]) [bundles addObject:r[@"bundleIdentifier"]];
+        if ([r[@"bundleIdentifier"] isKindOfClass:NSString.class]) [boundBundles addObject:r[@"bundleIdentifier"]];
     }
     for (NSDictionary *r in pack[@"networkRules"] ?: @[]) {
         NSString *s = r[@"appScope"];
-        if ([s isKindOfClass:NSString.class] && s.length > 0 && ![s isEqualToString:@"*"]) [bundles addObject:s];
+        if ([s isKindOfClass:NSString.class] && s.length > 0 && ![s isEqualToString:@"*"]) [boundBundles addObject:s];
     }
     for (NSArray *map in @[k[@"adClasses"] ?: @{}, k[@"launchClasses"] ?: @{}]) {
         if ([map isKindOfClass:NSDictionary.class]) {
-            for (NSString *key in (NSDictionary *)map) if (![key isEqualToString:@"*"]) [bundles addObject:key];
+            for (NSString *key in (NSDictionary *)map) if (![key isEqualToString:@"*"]) [coverageBundles addObject:key];
         }
     }
-    for (NSString *key in jb[@"profiles"] ?: @{}) [bundles addObject:key];
-    for (NSString *b in jb[@"autoBundles"] ?: @[]) [bundles addObject:b];
+    for (NSString *key in jb[@"profiles"] ?: @{}) [boundBundles addObject:key];
+    for (NSString *b in jb[@"autoBundles"] ?: @[]) [boundBundles addObject:b];
     NSDictionary *intel = [pack[@"intelligence"] isKindOfClass:NSDictionary.class] ? pack[@"intelligence"] : @{};
     NSDictionary *bh = [intel[@"bundleHints"] isKindOfClass:NSDictionary.class] ? intel[@"bundleHints"] : @{};
-    for (NSString *b in bh) if (![b isEqualToString:@"*"]) [bundles addObject:b];
+    for (NSString *b in bh) if (![b isEqualToString:@"*"]) [coverageBundles addObject:b];
     NSDictionary *lf = [intel[@"launchFlow"] isKindOfClass:NSDictionary.class] ? intel[@"launchFlow"] : @{};
     NSDictionary *lfProf = [lf[@"bundleProfiles"] isKindOfClass:NSDictionary.class] ? lf[@"bundleProfiles"] : @{};
-    for (NSString *b in lfProf) if (![b isEqualToString:@"*"]) [bundles addObject:b];
+    for (NSString *b in lfProf) if (![b isEqualToString:@"*"]) [boundBundles addObject:b];
     BOOL isInferencePack = (intel.count > 0);
 
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
@@ -304,10 +307,10 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
     if (intel.count > 0) {
         NSUInteger hintMethodsTotal = 0;
         for (NSDictionary *h in bh.allValues) hintMethodsTotal += [h[@"m"] count];
-        [lines addObject:[NSString stringWithFormat:@"识别推理模型：selector 先验 %lu 条 · 方法模式 %lu 个 · 按 App 方法线索 %lu 条（覆盖 %lu 个 App）",
+        [lines addObject:[NSString stringWithFormat:@"识别推理模型：selector 先验 %lu 条 · 方法模式 %lu 个 · 方法线索 %lu 条（来自 %lu 个 App 案例，全局复用）",
                           (unsigned long)[intel[@"selectorPriors"] count],
                           (unsigned long)[intel[@"methodPatterns"] count],
-                          (unsigned long)                          hintMethodsTotal, (unsigned long)bh.count]];
+                          (unsigned long)hintMethodsTotal, (unsigned long)bh.count]];
         NSUInteger lfPats = [lf[@"patterns"] count], lfProfCount = lfProf.count;
         if (lfPats > 0 || lfProfCount > 0) {
             [lines addObject:[NSString stringWithFormat:@"启动流程跳过（launchFlow）：%lu 条定位模式 · %lu 个 App 精确 bundleProfiles", (unsigned long)lfPats, (unsigned long)lfProfCount]];
@@ -316,14 +319,21 @@ static NSString *FLEXingPackStatsLine(NSDictionary *pack) {
     [lines addObject:[NSString stringWithFormat:@"直接写入的方法规则 %lu 条 · 网络规则 %lu 条", (unsigned long)[pack[@"methodRules"] count], (unsigned long)[pack[@"networkRules"] count]]];
     [lines addObject:[NSString stringWithFormat:@"广告类画像 %lu · 开屏画像 %lu · SDK 分组 %lu", (unsigned long)adClasses, (unsigned long)launchClasses, (unsigned long)sdkGroups]];
     if (jb.count > 0) {
-        NSString *jbLine = [NSString stringWithFormat:@"越狱模板 %lu 条 · 专属路径画像 %lu 个 App",
+        NSString *jbLine = [NSString stringWithFormat:@"越狱模板 %lu 条 · 越狱路径画像 %lu 个 App 案例",
                             (unsigned long)tpl, (unsigned long)[jb[@"profiles"] count]];
         if ([jb[@"autoBundles"] count] > 0) {
             jbLine = [jbLine stringByAppendingFormat:@" · 自动绑定 %lu 个 App", (unsigned long)[jb[@"autoBundles"] count]];
         }
         [lines addObject:jbLine];
     }
-    [lines addObject:[NSString stringWithFormat:@"涉及目标 App：%lu 个", (unsigned long)bundles.count]];
+    if (boundBundles.count > 0) {
+        [lines addObject:[NSString stringWithFormat:@"规则/画像作用域绑定的目标 App：%lu 个", (unsigned long)boundBundles.count]];
+    } else {
+        [lines addObject:@"知识全局通用：不绑定任何 App（不按 App 限制生效）"];
+    }
+    if (coverageBundles.count > 0) {
+        [lines addObject:[NSString stringWithFormat:@"画像/线索覆盖的 App 案例：%lu 个（仅作参考来源，不按 App 绑定）", (unsigned long)coverageBundles.count]];
+    }
 
     NSDictionary *filterStats = pack[@"filterStats"];
     NSUInteger skippedM = [filterStats[@"skippedMethod"] integerValue];

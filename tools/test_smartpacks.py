@@ -2374,6 +2374,28 @@ def main() -> int:
           "cell.selectionStyle = UITableViewCellSelectionStyleNone;" in pvc_m and
           "已安装扩展包只保留总开关，不进入详情子页" in pvc_m,
           "已安装扩展包列表必须移除详情子页/按 App 绑定入口，仅保留总开关")
+    # 详情子页删除后遗留的 App 绑定文案与 App 名单字段必须同步清理
+    check("按 App 方法线索" not in pvc_m and "涉及目标 App" not in pvc_m and
+          "覆盖 %lu 个 App" not in pvc_m and "专属路径画像" not in pvc_m and
+          "知识全局通用：不绑定任何 App" in pvc_m and
+          "方法线索 %lu 条（来自 %lu 个 App 案例，全局复用）" in pvc_m and
+          "画像/线索覆盖的 App 案例：%lu 个（仅作参考来源，不按 App 绑定）" in pvc_m and
+          "线索 %lu 条（%lu 个 App 案例）" in pvc_m,
+          "扩展包页/导入预览仍残留详情子页时代的按 App 文案（按 App 方法线索 / 涉及目标 App / 覆盖 N 个 App）")
+    pm_src_clean = (ROOT / "Shared/FLEXingPackManager.m").read_text(encoding="utf-8")
+    pm_hdr_clean = (ROOT / "Shared/FLEXingPackManager.h").read_text(encoding="utf-8")
+    check('s[@"targetBundles"]' not in pm_src_clean and 'hasJailbreak' not in pm_src_clean and
+          "targetBundlesForPackID" not in pm_src_clean and "targetBundlesForPackID" not in pm_hdr_clean and
+          "setPackEnabled:(BOOL)enabled forBundleID:" not in pm_src_clean and
+          "clearBundleOverrideForPackID" not in pm_src_clean and
+          "bindJailbreakPackToBundles" not in pm_src_clean and
+          "unbindJailbreakPackFromBundles" not in pm_src_clean and
+          '@"bundleOverrides", @"jailbreakBindings"' not in pm_src_clean and
+          "targetBundles" not in pm_hdr_clean,
+          "PackManager 摘要/接口仍暴露已移除详情子页的 App 名单（targetBundles）或按 App 覆盖写入口")
+    check("兼容读取旧索引残留的 bundleOverrides" in pm_hdr_clean and
+          "isPackEnabled:(NSString *)packID forBundle:(NSString *)bundleID" in pm_src_clean,
+          "PackManager 应保留旧索引 bundleOverrides 只读兼容（升级后残留状态不影响老包）")
     appdel_legacy = (ROOT / "FLEXingManager/FLEXingAppDelegate.m").read_text(encoding="utf-8")
     check('@"ad-intel-engine-cn", @"jailbreak-bypass-generic", @"jailbreak-bypass-abc"' in appdel_legacy and
           "uninstallPackWithID:legacyID" in appdel_legacy, "自动同步未清理被合并取代的旧拆分内置包")

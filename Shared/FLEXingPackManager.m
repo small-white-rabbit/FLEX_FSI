@@ -1015,15 +1015,6 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
     return set.array;
 }
 
-- (NSArray<NSString *> *)targetBundlesForPackID:(NSString *)packID {
-    [self.lock lock];
-    NSDictionary *entry = [self _entryFromIndexLocked:packID];
-    NSDictionary *pack = entry ? [self _packFromDiskForID:packID error:nil] : nil;
-    NSArray *result = pack ? [FLEXingPackManager _computeTargetBundlesForPack:pack entry:entry] : @[];
-    [self.lock unlock];
-    return result;
-}
-
 - (NSArray<NSString *> *)installedPackSummaries {
     [self.lock lock];
     NSDictionary *idx = [self _indexLocked];
@@ -1034,16 +1025,15 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
         if (![entry isKindOfClass:NSDictionary.class]) continue;
         NSDictionary *pack = [self _packFromDiskForID:pid error:nil] ?: @{};
         NSDictionary *stats = [self _statsForPack:pack entry:entry];
+        // 摘要只保留列表页展示所需字段：不再计算/返回按 App 划分的目标名单、
+        // bundleOverrides、jailbreakBindings 等详情子页遗留字段。
         NSMutableDictionary *s = [NSMutableDictionary dictionary];
         for (NSString *key in @[@"id", @"version", @"title", @"summary", @"category", @"author", @"enabled",
-                                @"installedAt", @"updatedAt", @"bundleOverrides", @"jailbreakBindings"]) {
+                                @"installedAt", @"updatedAt"]) {
             if (entry[key]) s[key] = entry[key];
         }
         s[@"id"] = pid;
         s[@"stats"] = stats;
-        s[@"targetBundles"] = [FLEXingPackManager _computeTargetBundlesForPack:pack entry:entry];
-        s[@"hasJailbreak"] = @(([pack[@"jailbreak"] isKindOfClass:NSDictionary.class] &&
-                                ((NSDictionary *)pack[@"jailbreak"]).count > 0) || s[@"jailbreakBindings"] != nil);
         [out addObject:s];
     }
     [self.lock unlock];
@@ -1350,142 +1340,6 @@ static void FLEXingPackDarwinCallback(CFNotificationCenterRef center, void *obse
         packs[packID] = entry;
         ok = [self _persistIndexLocked:packs error:outError];
     }
-    [self.lock unlock];
-    if (ok) [self _broadcastChange];
-    return ok;
-}
-
-- (BOOL)setPackEnabled:(BOOL)enabled forBundleID:(NSString *)bundleID packID:(NSString *)packID error:(NSError **)outError {
-    if (!FLEXingPackValidBundleID(bundleID)) {
-        if (outError) *outError = FLEXingPackError(25, @"Bundle ID 不合法。");
-        return NO;
-    }
-    [self.lock lock];
-    NSDictionary *idx = [self _indexLocked];
-    NSMutableDictionary *packs = [idx[@"packs"] mutableCopy];
-    NSDictionary *oldEntry = [packs[packID] isKindOfClass:NSDictionary.class] ? packs[packID] : nil;
-    if (!oldEntry) {
-        [self.lock unlock];
-        if (outError) *outError = FLEXingPackError(24, @"扩展包未安装。");
-        return NO;
-    }
-    NSMutableDictionary *entry = [oldEntry mutableCopy];
-    NSMutableDictionary *overrides = [entry[@"bundleOverrides"] isKindOfClass:NSDictionary.class]
-        ? [entry[@"bundleOverrides"] mutableCopy] : [NSMutableDictionary dictionary];
-    overrides[bundleID] = @(enabled);
-    entry[@"bundleOverrides"] = overrides;
-    entry[@"updatedAt"] = @([[NSDate date] timeIntervalSince1970]);
-    BOOL ok = [self _applyEnabledOnlyForEntry:entry packID:packID error:outError];
-    if (ok) {
-        packs[packID] = entry;
-        ok = [self _persistIndexLocked:packs error:outError];
-    }
-    [self.lock unlock];
-    if (ok) [self _broadcastChange];
-    return ok;
-}
-
-- (BOOL)clearBundleOverrideForPackID:(NSString *)packID bundleID:(NSString *)bundleID error:(NSError **)outError {
-    [self.lock lock];
-    NSDictionary *idx = [self _indexLocked];
-    NSMutableDictionary *packs = [idx[@"packs"] mutableCopy];
-    NSDictionary *oldEntry = [packs[packID] isKindOfClass:NSDictionary.class] ? packs[packID] : nil;
-    if (!oldEntry) {
-        [self.lock unlock];
-        if (outError) *outError = FLEXingPackError(24, @"扩展包未安装。");
-        return NO;
-    }
-    NSMutableDictionary *entry = [oldEntry mutableCopy];
-    NSMutableDictionary *overrides = [entry[@"bundleOverrides"] isKindOfClass:NSDictionary.class]
-        ? [entry[@"bundleOverrides"] mutableCopy] : [NSMutableDictionary dictionary];
-    [overrides removeObjectForKey:bundleID];
-    entry[@"bundleOverrides"] = overrides;
-    entry[@"updatedAt"] = @([[NSDate date] timeIntervalSince1970]);
-    BOOL ok = [self _applyEnabledOnlyForEntry:entry packID:packID error:outError];
-    if (ok) {
-        packs[packID] = entry;
-        ok = [self _persistIndexLocked:packs error:outError];
-    }
-    [self.lock unlock];
-    if (ok) [self _broadcastChange];
-    return ok;
-}
-
-- (BOOL)bindJailbreakPackToBundles:(NSArray<NSString *> *)bundleIDs
-                           packID:(NSString *)packID
-                             error:(NSError **)outError {
-    [self.lock lock];
-    NSDictionary *idx = [self _indexLocked];
-    NSMutableDictionary *packs = [idx[@"packs"] mutableCopy];
-    NSDictionary *oldEntry = [packs[packID] isKindOfClass:NSDictionary.class] ? packs[packID] : nil;
-    NSDictionary *pack = [self _packFromDiskForID:packID error:outError];
-    if (!oldEntry || !pack) {
-        [self.lock unlock];
-        if (outError) *outError = FLEXingPackError(24, @"扩展包未安装或内容读取失败。");
-        return NO;
-    }
-    NSArray *templates = pack[@"jailbreak"][@"methodTemplates"];
-    if (![templates isKindOfClass:NSArray.class] || templates.count == 0) {
-        [self.lock unlock];
-        if (outError) *outError = FLEXingPackError(26, @"该扩展包没有可绑定的越狱规则模板（jailbreak.methodTemplates）。");
-        return NO;
-    }
-    NSMutableDictionary *entry = [oldEntry mutableCopy];
-    NSMutableDictionary *bindings = [entry[@"jailbreakBindings"] isKindOfClass:NSDictionary.class]
-        ? [entry[@"jailbreakBindings"] mutableCopy] : [NSMutableDictionary dictionary];
-    NSMutableDictionary *overrides = [entry[@"bundleOverrides"] isKindOfClass:NSDictionary.class]
-        ? [entry[@"bundleOverrides"] mutableCopy] : [NSMutableDictionary dictionary];
-    for (id item in bundleIDs) {
-        NSString *b = FLEXingPackTrimmedString(item);
-        if (!b || !FLEXingPackValidBundleID(b)) continue;
-        bindings[b] = @YES;
-        overrides[b] = @YES; // 用户显式绑定某个 App → 该 App 立即生效
-    }
-    entry[@"jailbreakBindings"] = bindings;
-    entry[@"bundleOverrides"] = overrides;
-    entry[@"enabled"] = @YES; // 绑定时同步开启包总开关；未覆盖的其它 App 没有绑定不会生成模板规则
-    entry[@"updatedAt"] = @([[NSDate date] timeIntervalSince1970]);
-    if (![self _syncAllRulesForPack:pack entry:entry error:outError]) {
-        [self.lock unlock];
-        return NO;
-    }
-    entry[@"stats"] = [self _statsForPack:pack entry:entry];
-    packs[packID] = entry;
-    BOOL ok = [self _persistIndexLocked:packs error:outError];
-    [self.lock unlock];
-    if (ok) [self _broadcastChange];
-    return ok;
-}
-
-- (BOOL)unbindJailbreakPackFromBundles:(NSArray<NSString *> *)bundleIDs
-                               packID:(NSString *)packID
-                                 error:(NSError **)outError {
-    [self.lock lock];
-    NSDictionary *idx = [self _indexLocked];
-    NSMutableDictionary *packs = [idx[@"packs"] mutableCopy];
-    NSDictionary *oldEntry = [packs[packID] isKindOfClass:NSDictionary.class] ? packs[packID] : nil;
-    NSDictionary *pack = [self _packFromDiskForID:packID error:outError];
-    if (!oldEntry || !pack) {
-        [self.lock unlock];
-        if (outError) *outError = FLEXingPackError(24, @"扩展包未安装或内容读取失败。");
-        return NO;
-    }
-    NSMutableDictionary *entry = [oldEntry mutableCopy];
-    NSMutableDictionary *bindings = [entry[@"jailbreakBindings"] isKindOfClass:NSDictionary.class]
-        ? [entry[@"jailbreakBindings"] mutableCopy] : [NSMutableDictionary dictionary];
-    for (id item in bundleIDs) {
-        NSString *b = FLEXingPackTrimmedString(item);
-        if (b) [bindings removeObjectForKey:b];
-    }
-    entry[@"jailbreakBindings"] = bindings;
-    entry[@"updatedAt"] = @([[NSDate date] timeIntervalSince1970]);
-    if (![self _syncAllRulesForPack:pack entry:entry error:outError]) {
-        [self.lock unlock];
-        return NO;
-    }
-    entry[@"stats"] = [self _statsForPack:pack entry:entry];
-    packs[packID] = entry;
-    BOOL ok = [self _persistIndexLocked:packs error:outError];
     [self.lock unlock];
     if (ok) [self _broadcastChange];
     return ok;

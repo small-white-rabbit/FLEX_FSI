@@ -248,7 +248,7 @@ static void FLEXingLoadRuntimeSnapshot(void) {
         [result addObject:presence];
     }
 
-    // 智能扩展包提供的 SDK 画像：精确类 + 前缀 + Framework 镜像名三路并查（按 App 生效包）。
+    // 智能扩展包提供的 SDK 画像：精确类 + 前缀 + Framework 镜像名三路并查（总开关开启的包，兼容旧索引 bundleOverrides）。
     NSArray<NSDictionary<NSString *, id> *> *packSDKGroups = FLEXingPackSDKGroupsForBundle(bundleID);
     for (NSDictionary<NSString *, id> *group in packSDKGroups) {
         NSString *name = group[@"displayName"];

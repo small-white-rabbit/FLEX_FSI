@@ -100,17 +100,15 @@ BOOL FLEXingPackHasLaunchFlowProfileForBundle(NSString * _Nullable bundleID);
 + (nullable NSDictionary *)parsePackData:(NSData *)data
                                    error:(NSError * _Nullable * _Nullable)outError;
 
-/// 已安装扩展包摘要数组（供列表页直接展示，含 id/version/title/summary/category/enabled/各计数/targetBundles 等）。
+/// 已安装扩展包摘要数组（供列表页直接展示，含 id/version/title/summary/category/enabled/各计数；
+/// 不再返回按 App 划分的目标名单或按 App 覆盖状态等详情子页遗留字段，列表页只保留总开关）。
 - (NSArray<NSDictionary<NSString *, id> *> *)installedPackSummaries;
 
 /// 读取已安装包完整归一化内容（含 methodRules / knowledge / jailbreak 等）。
 - (nullable NSDictionary *)installedPackWithID:(NSString *)packID;
 
-/// 包在某 App 上是否实际生效：bundleOverrides[bundle] 优先，否则取包总开关 enabled。
+/// 包在某 App 上是否实际生效：兼容读取旧索引残留的 bundleOverrides[bundle]，否则取包总开关 enabled。
 - (BOOL)isPackEnabled:(NSString *)packID forBundle:(NSString *)bundleID;
-
-/// 与某包有关的目标 App 全集（方法规则 bundle、网络规则 appScope、画像 bundle、越狱绑定 bundle 的并集）。
-- (NSArray<NSString *> *)targetBundlesForPackID:(NSString *)packID;
 
 /// App bundle 内随包分发的内置扩展包（FLEXingManager/Resources/SmartPacks 或 .app 根目录）。
 /// 返回元素 @{@"path", @"pack"}（pack 为 parse 结果；解析失败的文件自动跳过）。
@@ -122,32 +120,11 @@ BOOL FLEXingPackHasLaunchFlowProfileForBundle(NSString * _Nullable bundleID);
                       enableImmediately:(BOOL)enableImmediately
                                   error:(NSError * _Nullable * _Nullable)outError;
 
-/// 包总开关（切换时清空按 App 覆盖，保证总开关即最终状态，与网络规则总开关口径一致）。
+/// 包总开关（切换时清空旧索引残留的按 App 覆盖，保证总开关即最终状态，与网络规则总开关口径一致）。
+/// 已移除按 App 覆盖 / 越狱绑定写入口：知识对所有已授权 App 通用，不再按 App 单独约束。
 - (BOOL)setPackEnabled:(BOOL)enabled
              forPackID:(NSString *)packID
                  error:(NSError * _Nullable * _Nullable)outError;
-
-/// 单独设置某 App 的生效状态（记录覆盖，不改动包总开关，其它 App 不受影响）。
-- (BOOL)setPackEnabled:(BOOL)enabled
-         forBundleID:(NSString *)bundleID
-               packID:(NSString *)packID
-                 error:(NSError * _Nullable * _Nullable)outError;
-
-/// 清除某 App 的覆盖，恢复跟随包总开关。
-- (BOOL)clearBundleOverrideForPackID:(NSString *)packID
-                             bundleID:(NSString *)bundleID
-                                 error:(NSError * _Nullable * _Nullable)outError;
-
-/// 越狱包绑定 App：把 jailbreak.methodTemplates 实例化为该 bundle 的 L1 规则，
-/// 并开启该 bundle 的 C 层路径隐藏画像（paths / schemes 来自包 jailbreak 段）。
-/// 绑定时会同时把该 bundle 的按 App 覆盖设为启用（用户显式操作，预期立即生效）。
-- (BOOL)bindJailbreakPackToBundles:(NSArray<NSString *> *)bundleIDs
-                           packID:(NSString *)packID
-                             error:(NSError * _Nullable * _Nullable)outError;
-
-- (BOOL)unbindJailbreakPackFromBundles:(NSArray<NSString *> *)bundleIDs
-                               packID:(NSString *)packID
-                                 error:(NSError * _Nullable * _Nullable)outError;
 
 /// 卸载：只删除 `pack:<id>` 方法规则和账本中本包拥有的网络规则 UUID，不碰用户本地规则。
 - (BOOL)uninstallPackWithID:(NSString *)packID

@@ -412,7 +412,7 @@
 
 - **推理包（`intelligence` 非空，内置整合包即此类）**：安装即推荐开启。单独导入时按钮显示「安装并开启识别增强」（也可选「仅安装」）。开启后推理增强立即生效，**不自动 Hook 任何广告方法**；内置 2.5.1 整合包 0 静态规则、0 按 App 约束，知识（`xapp-*` 模式）按真实类/方法签名在所有已授权 App 中跨 App 复用。
 - **纯规则包（不含 `intelligence`）**：新安装默认关闭（`enabled = NO`），需手动开启总开关。升级已有包时保留原总开关。
-- **已安装扩展包 UI**：列表只保留包总开关，无详情子页、无按 App 生效开关、无越狱绑定页；切换总开关会清空历史 `bundleOverrides`。底层 `FLEXingPackManager` 仍兼容读取旧索引中的 `bundleOverrides` 以免升级后残留状态影响老包。
+- **已安装扩展包 UI**：列表只保留包总开关，无详情子页、无按 App 生效开关、无越狱绑定页；切换总开关会清空历史 `bundleOverrides`。底层 `FLEXingPackManager` 仍兼容读取旧索引中的 `bundleOverrides` 以免升级后残留状态影响老包；`installedPackSummaries` 不再返回 `targetBundles` / `hasJailbreak` / `bundleOverrides` / `jailbreakBindings`，`targetBundlesForPackID:`、`setPackEnabled:forBundleID:packID:`、`clearBundleOverrideForPackID:bundleID:`、`bindJailbreakPackToBundles:`、`unbindJailbreakPackFromBundles:` 等按 App 写接口已删除。扩展包页与导入预览文案同步去掉「按 App 方法线索 / 涉及目标 App / 覆盖 N 个 App / 专属路径画像」，改为「方法线索来自 N 个 App 案例，全局复用」「知识全局通用：不绑定任何 App」「画像/线索覆盖的 App 案例（仅作参考来源，不按 App 绑定）」。
 - **卸载**：只删本包归属规则与账本记录的网络规则 UUID。用户在规则列表手动删除的包内规则键记入账本 `removedMethodKeys`，重装/升级不复活。
 - **跨进程热刷新**：Darwin 通知 `com.github.devnoname120.flexing.packschanged` 触发各进程清空推理模型 / 画像 / 先验缓存；`FLEXingLaunchFlowSkipper` 同时自监听同一 Darwin 通知（先确保 PackManager 已初始化以优先清缓存）并做幂等调和；单 App 偏好开关变化经 RuleInstaller 热重载调和。窗口结束后改包只记录 `launchflow.late` 或不武装，不为已启动进程强拆热路径以外的钩子。
 
@@ -790,6 +790,7 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
   - `xapp-ad-*` 从 13 条收敛为 3 条（`adModel`、`adType`、`setupLaunchAd`）：删除 6 条 setter 死模式（setter 门禁本就会拦截 skipVoid）、删除 5 条与策展模式同策略重复的低分模式；匹配方式由裸子串改为 `tokensAll` 整词 + `tokensNot`（set/close/dismiss/remove/destroy/exit/quit/skip），消除 `downloadModel` / `__startDownloadVideoWithPreloadModel` / `threadType` / `showAddressBook` / `downloadAdaptorType` 误伤。
   - `xapp-jb-*` 分数下限提到 80（`score*0.78 ≥ 62`，无类上下文也能触发）；`xapp-jb-info-empty-dict` 改用新策略 `returnEmptyDict`（返回 `{}` 空字典而非 `nil`，与农行原规则语义一致），同步补齐引擎 / PackManager 策略白名单 / Python 镜像。
   - `_is_close_or_dismiss` 过滤后 cleanGT 更干净：LOO 召回 45/53 = 84.9%、类覆盖 29/32 = 90.6%、本 App 线索召回 84/84 = 100%、动作兼容 100%，负样本 0 误报。
+- **移除子页遗留清理**：`FLEXingPackManager` 删除已无调用方的按 App 覆盖 / 越狱绑定写接口与摘要里的 App 名单字段（`targetBundles` / `hasJailbreak` / `bundleOverrides` / `jailbreakBindings`），仅保留旧索引只读兼容；`FLEXingPackViewController` 列表统计与导入预览文案去掉「按 App」「涉及目标 App」「覆盖 N 个 App」等表述，改为知识全局通用 + App 案例来源说明；测试新增对应静态断言。
 - **产物**：`flexing-smart-pack-cn` 升 `2.5.1`：580 个先验、27 个方法模式（19 策展 + 8 `xapp-*`）、1,483 条线索（90 个 bundle / 553 个类类型）、727 广告类 / 372 开屏类、9 条 `launchFlow` 模式、0 方法规则 / 0 网络规则 / 0 按 App 约束；gzip 39,951 B / raw 218,408 B；`Shared/FLEXingBuiltInPackData.h` 与两份 `.fxpack` 已重建，**33,555 项断言通过、0 失败**。
 
 ### v2.5.0：知识化改造 —— 跨 App 通用解法取代按 App 预制规则（2026-12-27，包 `2.5.0`，插件 3.10.10）
