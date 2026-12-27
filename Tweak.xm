@@ -502,7 +502,8 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
                     endings = 0;
                 }
                 if (begins < 8 || endings < 8) {
-                    UINavigationBar *bar = ((UINavigationController *)presented).navigationBar;
+                    UINavigationController *nav = (UINavigationController *)presented;
+                    UINavigationBar *bar = nav.navigationBar;
                     for (UITouch *touch in event.allTouches) {
                         BOOL began = touch.phase == UITouchPhaseBegan;
                         BOOL cancelled = touch.phase == UITouchPhaseCancelled;
@@ -516,11 +517,14 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
                         NSString *step = began ? @"panel.touch.began" :
                             (cancelled ? @"panel.touch.cancelled" : @"panel.touch.ended");
                         FLEXingTraceLaunch(step, [NSString stringWithFormat:
-                            @"panel=%@ touch=%p window=%@ view=%@ inPanel=%d inNavBar=%d flexKey=%d",
+                            @"panel=%@ touch=%p window=%@ view=%@ inPanel=%d inNavBar=%d flexKey=%d inToolbar=%d pointInNavBar=%d hitParent=%@",
                             panel, (__bridge void *)touch, window ? NSStringFromClass(window.class) : @"none",
                             view ? NSStringFromClass(view.class) : @"none",
                             panelView && [view isDescendantOfView:panelView],
-                            bar && [view isDescendantOfView:bar], flexWindow.isKeyWindow]);
+                            bar && [view isDescendantOfView:bar], flexWindow.isKeyWindow,
+                            nav.toolbar && [view isDescendantOfView:nav.toolbar],
+                            bar.window == window && window && CGRectContainsPoint(bar.bounds, [touch locationInView:bar]),
+                            view.superview ? NSStringFromClass(view.superview.class) : @"none"]);
                     }
                 }
             }
