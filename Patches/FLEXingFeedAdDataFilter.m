@@ -707,6 +707,9 @@ static NSUInteger FLEXingDFInstallHooksForClass(Class cls) {
         IMP prev = FLEXingHookRegistryInstall(method, cls, method_getName(method), NO, key, newIMP);
         if (!prev) continue;
         hook.originalIMP = prev;
+        // trampoline 每次从 hook.originalIMP 取前驱：登记回写口，撤销链中间节点时前驱会重链到下层。
+        FLEXingHookRegistrySetPreviousSink(cls, method_getName(method), NO, key,
+                                           ^(IMP newPrevious) { hook.originalIMP = newPrevious; });
 
         [FLEXingDFLock() lock];
         [FLEXingDFHookKeys() addObject:key];

@@ -312,6 +312,9 @@ static void FLEXingPSInstallPageDataSource(id dataSource) {
         });
         orig = (PageIMP)FLEXingHookRegistryInstall(m, cls, sel, NO, label, imp);
         if (!orig) continue;
+        // trampoline 每次从 orig 取前驱：登记回写口，撤销链中间节点时前驱会重链到下层。
+        FLEXingHookRegistrySetPreviousSink(cls, sel, NO, label,
+                                           ^(IMP newPrevious) { orig = (PageIMP)newPrevious; });
         FLEXingPSRegister(m, (IMP)orig, label, cls, sel, NO);
         FLEXingPSNote(@"pageslot.page.install", clsName);
     }
@@ -401,6 +404,9 @@ static void FLEXingPSTryTakeover(UICollectionView *cv, NSIndexPath *adIP) {
         });
         orig = (GetterIMP)FLEXingHookRegistryInstall(m, dsCls, sel, NO, key, imp);
         if (!orig) continue;
+        // trampoline 每次从 orig 取前驱：登记回写口，撤销链中间节点时前驱会重链到下层。
+        FLEXingHookRegistrySetPreviousSink(dsCls, sel, NO, key,
+                                           ^(IMP newPrevious) { orig = (GetterIMP)newPrevious; });
         FLEXingPSHook *h = [FLEXingPSHook new];
         h.method = m; h.original = (IMP)orig; h.label = key;
         h.host = dsCls; h.selector = sel; h.isClassMethod = NO;
@@ -508,15 +514,27 @@ static void FLEXingPSHookedCVSetDataSource(UICollectionView *self_, SEL _cmd, id
         FLEXingPSNote(@"pageslot.stable", @"");
     });
     Method pm = class_getInstanceMethod(UIPageViewController.class, @selector(setDataSource:));
-    if (pm && !gPSOrigPageSetDS)
+    if (pm && !gPSOrigPageSetDS) {
         gPSOrigPageSetDS = FLEXingHookRegistryInstall(pm, UIPageViewController.class, @selector(setDataSource:), NO,
                                                       @"pageslot.pvc.setDataSource",
                                                       (IMP)FLEXingPSHookedPageSetDataSource);
+        if (gPSOrigPageSetDS) {
+            FLEXingHookRegistrySetPreviousSink(UIPageViewController.class, @selector(setDataSource:), NO,
+                                               @"pageslot.pvc.setDataSource",
+                                               ^(IMP newPrevious) { gPSOrigPageSetDS = newPrevious; });
+        }
+    }
     Method cm = class_getInstanceMethod(UICollectionView.class, @selector(setDataSource:));
-    if (cm && !gPSOrigCVSetDS)
+    if (cm && !gPSOrigCVSetDS) {
         gPSOrigCVSetDS = FLEXingHookRegistryInstall(cm, UICollectionView.class, @selector(setDataSource:), NO,
                                                     @"pageslot.cv.setDataSource",
                                                     (IMP)FLEXingPSHookedCVSetDataSource);
+        if (gPSOrigCVSetDS) {
+            FLEXingHookRegistrySetPreviousSink(UICollectionView.class, @selector(setDataSource:), NO,
+                                               @"pageslot.cv.setDataSource",
+                                               ^(IMP newPrevious) { gPSOrigCVSetDS = newPrevious; });
+        }
+    }
     if (!gPSTimer) {
         gPSTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) { FLEXingPSTick(); }];
         gPSTimer.tolerance = 0.5;

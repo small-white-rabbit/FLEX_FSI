@@ -1697,6 +1697,9 @@ static NSUInteger FLEXingDFInstallListHook(Class targetClass, SEL sel, NSString 
     IMP previous = FLEXingHookRegistryInstall(method, implementer, sel, NO, owner, imp);
     if (!previous) return 0;
     hook.orig = previous;
+    // trampoline 每次从 hook.orig 取前驱：登记回写口，撤销链中间节点时前驱会重链到下层。
+    FLEXingHookRegistrySetPreviousSink(implementer, sel, NO, owner,
+                                       ^(IMP newPrevious) { hook.orig = newPrevious; });
 
     [gDataFlowLock lock];
     [gDFListHookKeys addObject:owner];
@@ -1717,7 +1720,7 @@ static void FLEXingDFRestoreListHooks(void) {
         if (FLEXingHookRegistryRestore(hook.cls, hook.sel, NO, hook.owner)) {
             restored++;
         } else {
-            // 别的模块在链顶：登记表已标记撤销，等链顶离开时自动跳过；在此之前钩子只直通。
+            // 没有登记（例如从未装上或被外部模块接管）：只记一次，避免误算成已还原。
             deferred++;
         }
     }

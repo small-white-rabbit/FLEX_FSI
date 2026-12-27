@@ -1000,15 +1000,6 @@ static BOOL FLEXingHealerMemoryNoteAmbiguousClass(NSString *bundleID, NSString *
     return YES;
 }
 
-static void FLEXingHealerMemoryReset(void) {
-    gPersistedMemoryLoaded = NO;
-    gPersistedBlankClasses = [NSMutableSet set];
-    gAmbiguousClasses = [NSMutableSet set];
-    gFlatHeaderClasses = [NSMutableSet set];
-    gFlatHeaderHeights = [NSMutableDictionary dictionary];
-    gTrustedAdCellClasses = [NSMutableSet set];
-}
-
 #pragma mark 1.9.11：表头「入口压实」——对象级 frame 约束
 
 /// 被压平过的表头容器对象（弱引用）。只在主线程访问：

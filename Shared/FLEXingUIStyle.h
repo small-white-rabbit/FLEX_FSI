@@ -98,8 +98,11 @@ static inline BOOL FLEXingUIIsInvisibleColor(UIColor *color) {
 /// 每个宿主 App 的每个视图入窗都会走一次，必须避免 NSString 分配。
 static inline BOOL FLEXingIsFLEXWindow(UIWindow *window) {
     if (!window) return NO;
+    // libFLEX 可能晚于首次调用才 dlopen：用 objc_getClass（dyld 类名表查找，零 NSString
+    // 分配）做「查到即固定、没查到下次再试」的自愈缓存，避免 NSClassFromString 在
+    // libFLEX 未就绪期间被每个宿主视图的 didMoveToWindow 反复调用。
     static Class flexWindowClass = Nil;
-    if (!flexWindowClass) flexWindowClass = NSClassFromString(@"FLEXWindow");
+    if (!flexWindowClass) flexWindowClass = objc_getClass("FLEXWindow");
     if (flexWindowClass && [window isKindOfClass:flexWindowClass]) return YES;
     // 兜底：FLEX 的窗口类名都以 FLEX 开头。class_getName 返回 C 字符串，
     // 前缀比较零分配。

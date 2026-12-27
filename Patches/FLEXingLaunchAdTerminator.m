@@ -857,6 +857,9 @@ static void FLEXingLATHookTimerFactory(SEL sel, BOOL scheduled) {
     });
     orig = (Factory)FLEXingHookRegistryInstall(m, NSTimer.class, sel, YES, owner, imp);
     if (!orig) return;
+    // trampoline 每次从 orig 取前驱：登记回写口，撤销链中间节点时前驱会重链到下层。
+    FLEXingHookRegistrySetPreviousSink(NSTimer.class, sel, YES, owner,
+                                       ^(IMP newPrevious) { orig = (Factory)newPrevious; });
     (void)scheduled;
     FLEXingLATRegister(m, (IMP)orig, owner, YES, NSTimer.class, sel, YES);
 }

@@ -25,6 +25,7 @@
 #import <HBLog.h>
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
+#import <dlfcn.h>
 
 #if TARGET_OS_SIMULATOR
 #import <UIKit/UIFunctions.h>
@@ -182,32 +183,6 @@ inline BOOL isSpringBoardProcess() {
     // Settings -> FLEX 4 Beta. 保留函数名：构建期 flex4-autoflex-option-a.py
     // 的 %ctor 补丁按这些调用点做锚点匹配。
     return NO;
-}
-
-static NSString *FLEXingDisplayNameForCurrentProcess(void) {
-    NSString *displayName = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
-    if (displayName.length == 0) {
-        displayName = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"];
-    }
-    if (displayName.length == 0) {
-        displayName = currentBundleIdentifier ?: @"Current App";
-    }
-    return displayName;
-}
-
-static NSString *FLEXingCurrentBundleIdentifier(void) {
-    return currentBundleIdentifier.length ? currentBundleIdentifier : (NSBundle.mainBundle.bundleIdentifier ?: @"");
-}
-
-static id FLEX4BetaPerformNoArg(id target, NSString *selectorName) {
-    SEL selector = NSSelectorFromString(selectorName);
-    if (!target || ![target respondsToSelector:selector]) {
-        return nil;
-    }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-    return [target performSelector:selector];
-#pragma clang diagnostic pop
 }
 
 // ─── FlexPatch 新模块启动（集中在此，%ctor 只调用一次）────────────────────────
@@ -966,9 +941,13 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
         // FLEXing.dylib itself does not hard-link against libFLEX.dylib,
         // instead libFLEX.dylib provides getters for the relevant class
         // objects so that it can be updated independently of THIS tweak.
-            FLXGetManager = (id(*)())dlsym(handle, "FLXGetManager");
-            FLXRevealSEL = (SEL(*)())dlsym(handle, "FLXRevealSEL");
-            FLXWindowClass = (Class(*)())dlsym(handle, "FLXWindowClass");
+            // libFLEX 也可能已被其它 tweak 预先加载（此时 handle == NULL，dlopen 未执行）。
+            // Apple dyld 只把 dlopen 返回值 / RTLD_DEFAULT / RTLD_NEXT 定义为合法 handle，
+            // 传 NULL 属于未定义行为；显式回退到 RTLD_DEFAULT 才能稳定查到全局符号。
+            void *symHandle = handle ?: RTLD_DEFAULT;
+            FLXGetManager = (id(*)())dlsym(symHandle, "FLXGetManager");
+            FLXRevealSEL = (SEL(*)())dlsym(symHandle, "FLXRevealSEL");
+            FLXWindowClass = (Class(*)())dlsym(symHandle, "FLXWindowClass");
 
             FLEXingTraceLaunch(@"flex.symbols",
             [NSString stringWithFormat:@"getManager=%@ revealSEL=%@ windowClass=%@",

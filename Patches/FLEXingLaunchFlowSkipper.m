@@ -1023,6 +1023,9 @@ static BOOL FLEXingLFSInstallMethod(Method m, Class registryClass, SEL sel, BOOL
         return NO;
     }
     box.imp = prev;
+    // trampoline 每次从 box.imp 取前驱：登记回写口，撤销链中间节点时前驱会被重链到下层。
+    FLEXingHookRegistrySetPreviousSink(registryClass, sel, isClassMethod, owner,
+                                       ^(IMP newPrevious) { box.imp = newPrevious; });
 
     FLEXingLFSHookRecord *rec = [FLEXingLFSHookRecord new];
     rec.method = m;

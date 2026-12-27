@@ -74,7 +74,7 @@ static Class (*LazyFLXWindowClass)(void) = NULL;
                selector:@selector(_windowBecameKey:)
                    name:UIWindowDidBecomeKeyNotification
                  object:nil];
-        NSLog(@"[FlexPatch] LazyLoad 方案A：等待 UIWindow 就绪", bundleID);
+        NSLog(@"[FlexPatch] LazyLoad 方案A：等待 UIWindow 就绪 (%@)", bundleID);
     } else {
         // 方案B：在主队列注册极轻量手势监听
         // 实际手势安装延迟到第一个 UIWindow 出现，用通知触发一次性安装

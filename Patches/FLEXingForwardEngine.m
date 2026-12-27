@@ -817,6 +817,12 @@ NSString *FLEXingForwardEngineInstall(Class lookupClass, SEL sel, BOOL isClassMe
         return @"钩子仲裁拒绝安装";
     }
     if (outPreviousIMP) *outPreviousIMP = previous;
+    // 以仲裁返回的前驱为准（链上已存在其它 owner 时可能与安装前的 current 不同）。
+    record.originalIMP = previous;
+    // -forwardInvocation: 每次都从 record.originalIMP 取前驱：登记回写口后，撤销链中间节点
+    // （例如先装的转发规则被停用、上面还压着 typed 钩子）才能把前驱重链到下层。
+    FLEXingHookRegistrySetPreviousSink(lookupClass, sel, isClassMethod, owner,
+                                       ^(IMP newPrevious) { record.originalIMP = newPrevious; });
     return nil;
 }
 

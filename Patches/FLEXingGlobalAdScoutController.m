@@ -3541,14 +3541,6 @@ static Method FLEXingScoutFindOneArgMethod(Class cls, NSString *name) {
     return NULL;
 }
 
-static BOOL FLEXingScoutInvokeZeroArg(id obj, SEL sel) {
-    if (!obj || !sel) return NO;
-    @try {
-        ((void (*)(id, SEL))objc_msgSend)(obj, sel);
-        return YES;
-    } @catch (__unused NSException *e) { return NO; }
-}
-
 /// 跳过 / 关闭入口类名（跳过计时视图、跳过按钮、关闭按钮等）。类名含业务词
 /// （列表 / Cell / 信息流 / 阅读器）的即使带 skip 也不算，避免误伤首页控件。
 static BOOL FLEXingScoutLooksLikeSkipEntryClass(NSString *className) {

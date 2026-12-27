@@ -2731,6 +2731,51 @@ def main() -> int:
           "https://small-white-rabbit.github.io/FLEX_FSI/extras/" in readme_text,
           "README 缺少 extras 子源发布说明")
 
+    # ── 2026-12-27 全项目代码审计回归：格式串、动态符号查找、已清理死代码 ──
+    tweak_m = (ROOT / "Tweak.xm").read_text(encoding="utf-8")
+    check("void *symHandle = handle ?: RTLD_DEFAULT;" in tweak_m and
+          "dlsym(handle," not in tweak_m,
+          "Tweak.xm 在 libFLEX 被其它 tweak 预加载时不得把 NULL handle 传给 dlsym")
+    objc_sources = [ROOT / "Tweak.xm", ROOT / "SpringBoard.xm"]
+    for rel in ("Shared", "Patches", "FLEXingManager"):
+        objc_sources.extend(sorted((ROOT / rel).glob("*.m")))
+    for src in objc_sources:
+        code = src.read_text(encoding="utf-8")
+        for m in re.finditer(r'\bNSLog\s*\(\s*(@"(?:\\.|[^"\\])*")\s*,', code):
+            fmt = m.group(1)[2:-1]
+            specs = [s for s in re.findall(r'%(?:%|[\d.*#+\- ]*[hlqLzjtf]*[@dDiuUxXoOfeEgGcCsSpaAF])', fmt) if s != "%%"]
+            check(len(specs) > 0, f"{src.relative_to(ROOT)}: NSLog 格式串无占位符却传了额外参数")
+    dead_symbols = (
+        "FLEXingDisplayNameForCurrentProcess", "FLEXingCurrentBundleIdentifier",
+        "FLEX4BetaPerformNoArg", "FLEXingScoutInvokeZeroArg", "FLEXingHealerMemoryReset",
+    )
+    for src in objc_sources:
+        code = src.read_text(encoding="utf-8")
+        for symbol in dead_symbols:
+            check(symbol not in code, f"{src.relative_to(ROOT)}: 审计已确认的死代码 {symbol} 不得回退")
+
+    # ── 2026-12-27 审计 P2-2：撤销链中间节点必须重链前驱，否则停用的 Hook 仍被执行 ──
+    check("IMP FLEXingHookRelinkLocked(NSMutableDictionary *chain)" in hr_m and
+          "IMP newTop = FLEXingHookRelinkLocked(chain);" in hr_m and
+          "FLEXingHookChainOwnsIMPLocked(chain, method_getImplementation(m))" in hr_m and
+          "method_setImplementation(m, newTop);" in hr_m and
+          "BOOL isTop = (current == mine.installed);" not in hr_m,
+          "HookRegistryRestore 撤销中间节点时只标 revoked、不重链前驱（停用后 Hook 仍会执行）")
+    check("FLEXingHookRegistrySetPreviousSink(" in hr_h and
+          "e.previousSink = sink;" in hr_m and
+          "FLEXingHookRegistrySetPreviousSink(lookupClass, sel, rule.isClassMethod, registryOwner," in ue_m and
+          "FLEXingHookRegistrySetPreviousSink(lookupClass, sel, isClassMethod, owner," in fe_m,
+          "HookRegistry 前驱回写口未声明或未落地，规则引擎 / 转发引擎撤销中间节点后无法重链")
+    for rel in ("Patches/FLEXingLaunchFlowSkipper.m", "Patches/FLEXingFeedAdDataFilter.m",
+                "Patches/FLEXingDataFlowAnalyzer.m", "Patches/FLEXingPageAdSlotTakeover.m"):
+        check("FLEXingHookRegistrySetPreviousSink(" in (ROOT / rel).read_text(encoding="utf-8"),
+              f"{rel}: trampoline 每次读可变前驱，必须登记前驱回写口")
+
+    # ── 2026-12-27 审计 P2-3：FLEXWindow 类缓存不得退回 NSClassFromString 热路径查找 ──
+    uis_h = (ROOT / "Shared/FLEXingUIStyle.h").read_text(encoding="utf-8")
+    check('objc_getClass("FLEXWindow")' in uis_h and 'NSClassFromString(@"FLEXWindow")' not in uis_h,
+          "FLEXingIsFLEXWindow 必须用 objc_getClass 做自愈缓存，避免 libFLEX 未就绪时反复字符串查类")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0
 

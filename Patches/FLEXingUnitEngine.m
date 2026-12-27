@@ -776,6 +776,12 @@ static void FLEXingRestoreDirectUnitRecord(FLEXingUnitRecord *record) {
 
     // SetArgument 的 IMP 需要调用原实现，把原 IMP 注入回盒子里。
     impHolder.imp = originalIMP;
+    // trampoline 每次都从 holder.imp 取前驱：告知仲裁器，撤销链中间节点时才能把本 owner
+    // 的前驱重链到下层，避免停用后仍调用到已撤销的 Hook。
+    if (registryOwner) {
+        FLEXingHookRegistrySetPreviousSink(lookupClass, sel, rule.isClassMethod, registryOwner,
+                                           ^(IMP previous) { impHolder.imp = previous; });
+    }
 
     // 记录
     FLEXingUnitRecord *record = [FLEXingUnitRecord new];
