@@ -10,13 +10,13 @@ Author: FlexPatch
 Section: Tweaks
 Architecture: iphoneos-arm
 Version: 3.10.10
-Installed-Size: 6248
+Installed-Size: 6212
 Filename: debs/com.roothide.flexpatch_3.10.10_iphoneos-arm.deb
-Size: 1819980
-MD5sum: 21b8cbc44b33ee01e897bc0e96456181
-SHA1: 9e73bb75ff9345ddc50d8e19e7f23ee89ae7333e
-SHA256: 464bcf4f77cbfbdf5fc6807772cd25f6079f39c8496fed477859c0edb5b6c118
-SHA512: 515b0bd14f8918188d193b6167b1756906dfab795d773418a5a5a1806ca037a6dc7b347cf8de1a75db7cbde900e65b1a9ab790cfea481ee6ddb62cd06f5d30f3
+Size: 1805826
+MD5sum: e02435036a923eae660f040c8567ef83
+SHA1: 097de60be9df9ac6211098c296aaf0f37c6da78b
+SHA256: 9b03e97427154fc46062a6b3bc98b2fcfb2fb952e4e5d44c4f91ea8ed586214d
+SHA512: 786bbbb30c3aa1be4544d33ccb17088d0b0b89f027ab5b4e8921125e617d59923c46d6de5ccba92a92425b0c9d1a60f0363be44b04a6aef5f561be0c94ab774f
 
 Package: com.roothide.flexpatch
 Name: FlexPatch Beta
@@ -50,13 +50,13 @@ Author: FlexPatch
 Section: Tweaks
 Architecture: iphoneos-arm64
 Version: 3.10.10
-Installed-Size: 12680
+Installed-Size: 12628
 Filename: debs/com.roothide.flexpatch_3.10.10_iphoneos-arm64.deb
-Size: 2887610
-MD5sum: fd6c30f4ee1799689a8a1b4944542ab2
-SHA1: a5d1dac3a8399cfa3cc93ebb3e8c7ed9c0c1eb4d
-SHA256: 97ff5dcbb81b7857adcc9cc455b3db292aceb0b565fd24c6efb39fe044a1305e
-SHA512: ae54e62a97536ae963da7be6a9246797dc5e508a70655c56b27457fc8324aed047c13580f96d1d93ba51b47e18d8bbc6b25c8fd63567d968b6946fa273e5bfd6
+Size: 2864366
+MD5sum: ad9da22f196744b5fd5931fcdf96b1e7
+SHA1: 58e250927735211eeb0bc80d58a255016e377747
+SHA256: 553c44503ae175175c3f02b40eea83577b1aa5b63ec173dbe25275a9d399df94
+SHA512: 54b4e39628c6e901f1dfc3c63133838c6a07c2ff616b31e6ae5d111b38db5f1acf35ba47b612d1d6953dd9f3eb1e7934b74d2a7bf8a9cc5f430480deae76ab9d
 
 Package: com.roothide.flexpatch
 Name: FlexPatch Beta
@@ -90,13 +90,13 @@ Author: FlexPatch
 Section: Tweaks
 Architecture: iphoneos-arm64e
 Version: 3.10.10
-Installed-Size: 6196
+Installed-Size: 6176
 Filename: debs/com.roothide.flexpatch_3.10.10_iphoneos-arm64e.deb
-Size: 1772684
-MD5sum: f212b2c1abacf06800a5dcf6882eaf81
-SHA1: c4618554a18486c5d0eb36562e41a8e0a703d659
-SHA256: 4d8ba9cf6d65aab10215692c3d39e44848641fcfd1d903789a84309f7feee16a
-SHA512: 503dbffb2b89d54aedbc622d8cd0f588401353e24f4bdaf61fd5e96d965a6f7c558bd4d07c387d84d2596adbfa33900bdf2d6bf61cc7905cefb790b5caa85994
+Size: 1774646
+MD5sum: 10dc17959310bd92c13b698afc9e6259
+SHA1: cda7cb8f12daf52b9c8eb85f29f774a8250a174c
+SHA256: c4b15d27f6b4348d98fb435796a83b0705c8cd92c2430f0ab3bce942e6c5e8a6
+SHA512: 4d72fcba4bcbcf428be45d9b56384207494c942d15e17e1dde3f4c7a8e19f68ecdf2299b86ff9ba8cac953c32873ef27f67acfaa6f5414aa7c1b97d6ea8152cb
 
 Package: com.roothide.flexpatch
 Name: FlexPatch Beta
