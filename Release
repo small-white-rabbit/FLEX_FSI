@@ -5,7 +5,7 @@ Version: 1.0
 Codename: ios
 Architectures: iphoneos-arm64e
 Components: main
-Description: FlexPatch (FLEX 4 Beta): FLEX4 UI explorer + Flex3-style method hooks + ad blocking (roothide / rootless)
+Description: FlexPatch (FLEX 4 Beta): FLEX4 UI explorer + Flex3-style method hooks + ad blocking (roothide / rootless / rootful)
 MD5Sum:
  5a11bb3690fa65337bdf948d65f6f9e1 1512 Packages
  4fc06b8c8fbe7269635810909f9d4c87 699 Packages.gz
