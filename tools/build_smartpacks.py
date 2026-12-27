@@ -1435,12 +1435,121 @@ def curated_launch_flow() -> Dict[str, Any]:
     }
 
 
+def build_cross_app_patterns(collected: Optional[Dict[str, Any]],
+                             stats: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """跨 App 通用知识模式：同类事件复用，不按 bundle 约束。
+
+    来源两条：
+      1) 农行 ABC 逆向规则抽象为「越狱检测形态 → 通用解法」，任何 App 出现同类
+         isJailbroken / dangerousEnvs / proxy 检测签名时优先复用；
+      2) 新收集 226 个 App 逆向语料中「多个 App 反复 Hook 且已有先验支撑」的 selector，
+         提炼为跨 App 方法家族模式（关联 / 发散推荐），供任意 App 命中时参考。
+    全部走现有 methodPatterns 全局匹配通道，不物化任何规则。
+    """
+    patterns: List[Dict[str, Any]] = []
+    seen_ids: set = set()
+
+    def add(pid: str, label: str, strategy: str, substrings: List[str],
+            score: int, return_chars: Optional[List[str]] = None,
+            max_params: int = 2, tokens_not: Optional[List[str]] = None,
+            need_ad_context: bool = False) -> None:
+        if pid in seen_ids or not substrings:
+            return
+        seen_ids.add(pid)
+        patterns.append({
+            "id": pid[:60], "label": label[:80], "strategy": strategy,
+            "tokensAny": [], "tokensAll": [], "tokensNot": tokens_not or [],
+            "substringsAny": [s.lower()[:40] for s in substrings[:30]],
+            "paramTypeTokens": [], "paramIndex": 1,
+            "returnChars": return_chars or [], "maxParams": min(3, max(0, max_params)),
+            "score": max(10, min(100, score)),
+            "needAdContext": need_ad_context, "excludeUIView": False,
+        })
+
+    # 1) 越狱检测形态 → 通用解法（农行已验证案例，跨 App 复用）
+    jb_noise = ["close", "dismiss", "skip", "click", "tap", "report", "track", "present", "alert"]
+    add("xapp-jb-bool-isjailbroken",
+        "跨 App 复用 · 越狱检测布尔判定返回 NO（农行/讯飞等已验证）",
+        "returnBoolNo",
+        ["isjailbroken", "checkisjailbreak", "phoneisjailbreak", "checkprisonbreak",
+         "p_checkprisonbreak", "jailbreaktools", "isjailbreak", "jailbreakstatus"],
+        84, ["B", "c"], 1, jb_noise)
+    add("xapp-jb-env-empty-array",
+        "跨 App 复用 · 越狱环境/镜像列表返回空数组（农行已验证）",
+        "emptyArrayOrFilter",
+        ["dangerousenvs", "dangerouslinkfiles", "dangerousimages", "jailbreakimages"],
+        82, ["@"], 1, jb_noise)
+    add("xapp-jb-info-empty-dict",
+        "跨 App 复用 · 越狱取证信息返回空字典（农行已验证）",
+        "returnNilObject",
+        ["getjailbreakinfos", "jailbreakinfo", "riskinfo"],
+        78, ["@"], 1, jb_noise)
+    add("xapp-jb-proxy-zero",
+        "跨 App 复用 · 代理/VPN 检测归零（农行 RYTConfig/RiskStub 已验证）",
+        "returnZero",
+        ["getproxystatus", "abcgetproxystatus", "checkhttpproxystatus", "checkvpnproxystatus"],
+        76, ["B", "c", "i", "q"], 2, jb_noise)
+    add("xapp-jb-risk-alert-skip",
+        "跨 App 复用 · 风险/代理弹窗展示跳过（农行已验证）",
+        "skipVoid",
+        ["proxydetectionandshowalert", "showjailbreakalert", "showriskalert"],
+        74, ["v"], 3, ["login", "pay", "purchase", "order"])
+
+    # 2) 新逆向语料中跨 App 重复出现的广告控制点 selector（关联/发散）
+    if collected and isinstance(collected.get("bundles"), dict):
+        priors = (stats.get("_priors_snapshot") or {})
+        sel_bundles: Dict[str, set] = collections.defaultdict(set)
+        for b, e in collected["bundles"].items():
+            if not isinstance(e, dict):
+                continue
+            for s in (e.get("selectors") or []):
+                if isinstance(s, str) and s in priors:
+                    sel_bundles[s].add(b)
+        candidates = [(s, len(bs)) for s, bs in sel_bundles.items() if len(bs) >= 3]
+        candidates.sort(key=lambda x: (-x[1], x[0]))
+        for sel, support in candidates[:24]:
+            low = sel.lower().rstrip(":")
+            # 只收明确广告语义的 selector（按驼峰分词，避免 load/forward 等含 "oad" 的泛化方法污染）
+            if not (set(camel_tokens(sel)) & (COLLECTED_AD_CLASS_TOKENS | {"launchad", "openad", "startad", "kaiping"})):
+                continue
+            if im.hard_blocked(sel) or _is_close_or_dismiss(sel):
+                continue
+            row = priors[sel]
+            act, vt, val = int(row[1]), int(row[2]), row[3]
+            if act == 1:
+                strategy, ret_chars = "skipVoid", ["v"]
+            elif act == 0:
+                if vt == 2:
+                    strategy, ret_chars = "returnBoolNo", ["B", "c"]
+                elif vt in (3, 4):
+                    strategy, ret_chars = "returnZero", ["B", "c", "i", "q", "f", "d"]
+                elif vt in (9, 1) and val == "[]":
+                    strategy, ret_chars = "emptyArrayOrFilter", ["@"]
+                elif vt == 9 and val == "{}":
+                    strategy, ret_chars = "returnNilObject", ["@"]
+                else:
+                    strategy, ret_chars = "returnNilObject", ["@"]
+            else:
+                continue
+            label = f"跨 App 复用 · {sel}（{support} 个 App 案例）"
+            add(f"xapp-ad-{re.sub(r'[^a-z0-9]+', '-', low)[:40]}",
+                label, strategy, [low], min(82, 64 + support), ret_chars, 2,
+                ["login", "pay", "purchase", "vip"])
+    stats["cross_app_patterns"] = len(patterns)
+    return patterns
+
+
 def build_intelligence_block(measured: List[Dict[str, Any]], flex3_rules: List[Dict[str, Any]],
-                             exclude_bundle: Optional[str] = None) -> Dict[str, Any]:
+                             exclude_bundle: Optional[str] = None,
+                             collected: Optional[Dict[str, Any]] = None,
+                             stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    pats = curated_method_patterns()
+    if stats is not None:
+        pats.extend(build_cross_app_patterns(collected, stats))
     intel: Dict[str, Any] = {
         "version": 1,
         "selectorPriors": build_selector_priors(measured, flex3_rules, exclude_bundle),
-        "methodPatterns": curated_method_patterns(),
+        "methodPatterns": pats,
         "bundleHints": build_bundle_hints(measured, flex3_rules, exclude_bundle),
         "launchFlow": curated_launch_flow(),
     }
@@ -1448,9 +1557,13 @@ def build_intelligence_block(measured: List[Dict[str, Any]], flex3_rules: List[D
 
 
 def build_pack_ad_intelligence_engine(knowledge_pack: Dict[str, Any], measured: List[Dict[str, Any]],
-                                      flex3_pack: Dict[str, Any], stats: Dict[str, Any]) -> Dict[str, Any]:
+                                      flex3_pack: Dict[str, Any], stats: Dict[str, Any],
+                                      collected: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """旗舰纯识别推理包：0 条 methodRules / networkRules，只有 intelligence + knowledge。"""
-    intel = build_intelligence_block(measured, flex3_pack.get("methodRules") or [])
+    stats["_priors_snapshot"] = build_selector_priors(measured, flex3_pack.get("methodRules") or [])
+    intel = build_intelligence_block(measured, flex3_pack.get("methodRules") or [],
+                                     collected=collected, stats=stats)
+    stats.pop("_priors_snapshot", None)
     priors = intel["selectorPriors"]
     pats = intel["methodPatterns"]
     hints = intel["bundleHints"]
@@ -1484,22 +1597,17 @@ def build_pack_ad_intelligence_engine(knowledge_pack: Dict[str, Any], measured: 
 
 def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str, Any],
                                jb_abc: Dict[str, Any], stats: Dict[str, Any]) -> Dict[str, Any]:
-    """唯一 App 内置整合包：广告识别推理 + 通用越狱模板 + 农行 ABC 专项规则合并到一个包。
+    """唯一 App 内置整合包：纯跨 App 通用知识（0 预置规则、0 网络规则、0 按 App 约束）。
 
-    作用域保证：
-    - intelligence / knowledge 对该包生效的 App 提供识别增强，不物化任何广告拦截规则；
-    - methodRules 只放 ABC 专项规则（全部 bundleIdentifier = com.bankabc.iphonerelease），0 网络规则；
-    - 通用越狱 methodTemplates 仅对用户手动绑定（jailbreakBindings）的 App 实例化；
-      不设 autoBundles，避免模板与 ABC 静态规则键冲突，也避免未确认的 App 被静默改写越狱检测结果；
-    - ABC 专属 C 路径 profiles 只匹配 com.bankabc.iphonerelease；其它 App 的通用 C 路径需手动绑定后开启。
+    知识化保证：
+    - 所有识别与越狱检测解法都在 intelligence.methodPatterns 中以「事件/特征形态 → 通用解法」
+      表达（xapp-*），按真实类/方法签名在任意 App 命中复用，不按 bundleId 锁死；
+    - methodRules / networkRules 为 0，jailbreak.profiles 为 {}，不设 autoBundles；
+    - 保留通用越狱 methodTemplates 定义供外部包引用，不自动实例化；
+    - ABC 逆向已抽象为跨 App 越狱检测知识模式（含已验证案例来源），不再是农行专属规则。
     """
-    abc_bundle = "com.bankabc.iphonerelease"
     jb_g = jb_generic.get("jailbreak") or {}
     jb_a = jb_abc.get("jailbreak") or {}
-    abc_rules = list(jb_abc.get("methodRules") or [])
-    for r in abc_rules:
-        assert r.get("bundleIdentifier") == abc_bundle, "整合包内预置规则只能属于 ABC 越狱专项"
-
     paths: List[str] = []
     for p in (jb_g.get("paths") or []) + (jb_a.get("paths") or []):
         if p not in paths and p not in TOO_BROAD_PATHS:
@@ -1513,46 +1621,46 @@ def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str
     knowledge = engine_pack["knowledge"]
     priors = len(intel.get("selectorPriors") or {})
     pats = len(intel.get("methodPatterns") or [])
+    xapp_pats = sum(1 for p in (intel.get("methodPatterns") or []) if str(p.get("id") or "").startswith("xapp-"))
     hints = intel.get("bundleHints") or {}
     hint_m_total = sum(len(h.get("m") or []) for h in hints.values())
     lf = intel.get("launchFlow") or {}
     lf_pats = len(lf.get("patterns") or [])
     lf_profiles = len(lf.get("bundleProfiles") or {})
 
-    stats["unified_builtin_method_rules"] = len(abc_rules)
+    stats["unified_builtin_method_rules"] = 0
     stats["unified_builtin_templates"] = len(jb_g.get("methodTemplates") or [])
     stats["unified_builtin_jb_paths"] = len(paths)
 
     return {
         "format": PACK_FORMAT,
         "id": "flexing-smart-pack-cn",
-        "version": "2.4.0",
-        "title": "FLEXing 智能增强包（广告识别推理 + 启动流程跳过 + 越狱兼容）",
+        "version": "2.5.0",
+        "title": "FLEXing 智能增强包（跨 App 通用知识 + 启动流程跳过 + 越狱检测复用）",
         "summary": (
-            f"内置唯一整合包（0 条广告拦截规则、0 网络规则）：① 识别推理情报（{priors} 个 selector 先验、{pats} 条方法模式、"
-            f"{len(hints)} 个 App 的 {hint_m_total} 条方法线索，bundleID 保留原始大小写）与广告/开屏类画像、SDK 指纹，配合广告基类源头会话/加载推理增强 ADS 全局探索与智能识别中心；"
-            f"② 启动流程跳过情报 launchFlow（{lf_pats} 条 adGate/stageEntry/homeTransition/completion 模式、{lf_profiles} 个精确 App 画像），"
-            "配合运行期状态机把「冷启动→开屏→首页」推进为「冷启动→首页」，并支持顺序多套开屏；"
-            "③ 内置通用越狱兼容模板（手动绑定 App 后生效）与农行 ABC 专项越狱规则（只作用于农行 App）。"
+            f"内置唯一整合包（0 条拦截规则、0 网络规则、0 按 App 约束）：① 跨 App 通用知识（{xapp_pats} 条 xapp-* 复用模式，"
+            f"含农行越狱检测形态抽象与 226 个 App 逆向的广告控制点家族，按真实类/方法签名命中即复用或发散推荐）与识别推理情报"
+            f"（{priors} 个 selector 先验、{pats} 条方法模式、{len(hints)} 个 App 的 {hint_m_total} 条方法线索）及广告/开屏类画像、SDK 指纹；"
+            f"② 启动流程跳过情报 launchFlow（{lf_pats} 条 adGate/stageEntry/homeTransition/completion 模式、{lf_profiles} 个精确 App 画像）；"
+            "③ 通用越狱路径/scheme 特征与模板定义（不自动落盘、不绑定特定 App）。"
         ),
         "category": "mixed",
         "author": "FLEXing 内置",
         "builtAt": BUILT_AT,
         "intelligence": intel,
         "knowledge": knowledge,
-        "methodRules": abc_rules,
+        "methodRules": [],
         "networkRules": [],
         "jailbreak": {
             "paths": paths,
             "schemes": schemes,
             "methodTemplates": jb_g.get("methodTemplates") or [],
-            "profiles": jb_a.get("profiles") or {},
+            "profiles": {},
             "notes": [
-                "广告识别推理由 intelligence 提供：开启后对所有已授权注入的 App 生效，只增强 ADS 与智能识别中心的候选推荐，不写入任何广告拦截规则。",
-                "intelligence.launchFlow 提供启动流程关键方法定位模式：在单 App 开启「启动广告处理」（AdSkipFallbackEnabled）或含精确 bundleProfiles 画像时生效，不写入常驻规则，时间窗外自动停用。",
-                f"包内 {len(abc_rules)} 条越狱兼容规则与专属 C 路径画像仅作用于 {abc_bundle}，可在「按 App 生效状态」里单独关闭。",
-                "其它 App 需要通用越狱兼容时，在下方「越狱规则模板绑定」里手动绑定目标 App：绑定后会实例化 fileExistsAtPath: / canOpenURL: 条件规则并开启通用 C 路径隐藏。",
-                "C 层路径隐藏只匹配以 / 开头的路径并放行 flexing/libflex 等自身文件；通用包不自动 Hook sysctl 或 dyld 镜像枚举。",
+                "知识默认对所有已授权注入的 App 生效：intelligence.methodPatterns 中的 xapp-* 模式按真实运行时类/方法/签名命中，同类事件跨 App 复用，不按 bundleId 设限。",
+                "intelligence.launchFlow 提供启动流程关键方法定位模式，在单 App 开启「启动广告处理」（AdSkipFallbackEnabled）时生效，不写入常驻规则，时间窗外自动停用。",
+                "本包不预置任何方法/网络规则，也不含按 App 专属越狱绑定；通用越狱路径与模板仅作为知识/模板定义保留，不自动改写宿主越狱检测结果。",
+                "C 层路径隐藏只匹配以 / 开头的绝对路径并放行 flexing/libflex 等自身文件；不自动 Hook sysctl 或 dyld 镜像枚举。",
             ],
         },
     }
@@ -1797,8 +1905,10 @@ def main() -> int:
     knowledge_pack = build_pack_knowledge(reverse_dir, measured, stats)
     measured_pack = build_pack_measured(measured, stats)
     flex3_pack = build_pack_flex3(reverse_dir / "patches.plist", stats)
-    engine_pack = build_pack_ad_intelligence_engine(knowledge_pack, measured, flex3_pack, stats)
-    apply_collected_intel(engine_pack, load_collected_intel(collected_path), stats)
+    collected = load_collected_intel(collected_path)
+    engine_pack = build_pack_ad_intelligence_engine(knowledge_pack, measured, flex3_pack, stats,
+                                                     collected=collected)
+    apply_collected_intel(engine_pack, collected, stats)
     jb_generic = build_pack_jb_generic(stats)
     jb_abc = build_pack_jb_abc(abc_dir, stats)
     unified_pack = build_pack_unified_builtin(engine_pack, jb_generic, jb_abc, stats)

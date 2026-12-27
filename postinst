@@ -59,7 +59,7 @@ done
 # 推理情报与类画像直接由注入侧从共享索引 + payload 文件读取，因此这里把内置整合包
 # 先写进共享 Preferences（只在没有同名索引文件时写初始索引，避免覆盖用户已有启停）。
 # 初始索引 version 写 0.0.0-seeded，管理 App 下次启动发现与内置版本不一致会自动走一次
-# installPackData 补齐 26 条 ABC 越狱规则落库，同时保留 enabled=YES。
+# installPackData 同步最新内置知识包（0 静态规则、0 按 App 约束），同时保留 enabled=YES。
 PACK_SRC=""
 if [ -n "$APP" ]; then
     for candidate in "$APP/SmartPacks/flexing-smart-pack-cn.fxpack" "$APP/flexing-smart-pack-cn.fxpack"; do

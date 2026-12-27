@@ -1,6 +1,6 @@
 # FLEXing 智能扩展包（`.fxpack`）：识别与推理情报包
 
-> 版本：扩展包格式 `FLEXing.Pack/v1` ｜ 内置整合包 `2.4.0`（插件 3.10.10）｜ 推理引擎 v2.3 ｜ 更新：2026-12-27
+> 版本：扩展包格式 `FLEXing.Pack/v1` ｜ 内置整合包 `2.5.0`（插件 3.10.10）｜ 推理引擎 v2.3 ｜ 更新：2026-12-27
 
 智能扩展包（Smart Pack）的核心定位是：**让 ADS 更快、更准地找到全局广告的关键元素与关键方法控制点，让智能识别中心在选中任意元素后更快找到控制它显示的关键方法**。
 
@@ -26,7 +26,7 @@
 | **类上下文等级（ctxLevel）** | 0 普通业务类；1 类名或结构带广告语义；2 命中精确画像 / 提示类类型 / SDK / 父类继承强画像 / 结构引用已知广告类 |
 | **置信度（`inferenceConfidence`）** | 0~99 的**启发式排序分**，用于列表排序与默认勾选门槛，**不是经过校准的概率**（见 §4.10） |
 | **用途桶（bucket）** | data / time / load / show / config / end / other；同一类内每个用途桶只保留置信度最高的一条建议，防止候选爆炸 |
-| **生效包** | 包总开关为开（或该 App 的 `bundleOverrides[bundleID]` 为 YES）且该包对该 App 有内容 |
+| **生效包** | 包总开关为开（兼容旧索引的 `bundleOverrides[bundleID]`）且该包对该 App 有内容；内置知识包已无按 App 约束 |
 | **launchFlow（启动流程级跳过）** | `intelligence.launchFlow` 中描述「开屏准入判断 → 阶段入口 → 完成回调 → 回首页路由」四类关键方法定位模式与 App 精确画像的情报；运行期由 `FLEXingLaunchFlowSkipper` 消费，目标是跳过广告阶段本身而非点击跳过按钮 |
 | **stage / gate / home / completion** | `launchFlow` 的四种定位角色：`stageEntry`（跳过原实现的阶段入口）、`adGate`（返回 NO 的准入判断）、`homeTransition`（0 参 void 回首页方法）、`completion`（用于在 delegate 上查找完成/关闭/失败回调 selector 的特征，不 hook 回调本身） |
 
@@ -241,7 +241,7 @@
 | --- | --- | --- | --- |
 | `format` | string | 是 | 必须为 `FLEXing.Pack/v1`（也兼容读取旧 `schema` 字段） |
 | `id` | string | 是 | 1~80 位字母/数字/点/下划线/短横线，且以字母数字开头；用作存储文件名与规则归属 `pack:<id>` |
-| `version` | string | 建议 | 0~40 字符，空则回退 `1.0.0`；当前整合包 `2.3.1` |
+| `version` | string | 建议 | 0~40 字符，空则回退 `1.0.0`；当前整合包 `2.5.0` |
 | `title` | string | 建议 | 0~80 字符，空则回退为 `id` |
 | `summary` | string | 否 | 最长 500 字符，超出截断 |
 | `category` | string | 建议 | `ad` / `jailbreak` / `mixed` / `knowledge`，非法回退 `mixed` |
@@ -405,14 +405,14 @@
 - **内置整合包随插件 deb 一起安装，免手动导入文件**，且默认自动生效（三层保障）：
   1. **打包**：`Makefile` `before-package` 显式把 `FLEXingManager/Resources/SmartPacks/*.fxpack` 复制进 `FLEXingManager.app/SmartPacks/` 并强制校验恰好 1 个包（缺失直接让构建报错）；
   2. **装包即预置（`postinst`）**：dpkg 安装时把 `.fxpack` payload 拷到共享 Preferences（含 rootless/roothide 各候选目录，`chmod 0666` + `chown mobile:mobile`）；若尚无任何包索引文件则写入初始索引（`enabled: true`，版本写 `0.0.0-seeded`），目标 App 下次启动即可读取推理情报与画像，**连管理 App 都不用先打开**。已有索引时不改用户索引，交给下一层对齐；
-  3. **管理 App 启动自动对齐（`FLEXingManagerAutoSyncBuiltInPacks`）**：后台静默比对 `builtInPacks` 与已安装版本——未安装则自动 `installPackData` 并开启；版本不同（含 `0.0.0-seeded` 占位版本）则升级补齐 26 条农行规则落库，`installPackData` 会保留用户已有的 `enabled` / `bundleOverrides`（用户手动关掉后不会被重新打开）。整合包安装后自动卸载 `ad-intel-engine-cn`、`jailbreak-bypass-generic`、`jailbreak-bypass-abc` 三个旧拆分包。
+  3. **管理 App 启动自动对齐（`FLEXingManagerAutoSyncBuiltInPacks`）**：后台静默比对 `builtInPacks` 与已安装版本——未安装则自动 `installPackData` 并开启；版本不同（含 `0.0.0-seeded` 占位版本）则升级刷新内置知识包，`installPackData` 会保留用户已有的 `enabled`（用户手动关掉后不会被重新打开）。整合包安装后自动卸载 `ad-intel-engine-cn`、`jailbreak-bypass-generic`、`jailbreak-bypass-abc` 三个旧拆分包。
 - 管理端列表不再单列「内置精选扩展包」分区，也没有一键安装入口：内置整合包由上述预置/自动同步直接出现在「已安装的扩展包」并默认开启；页面只保留从文件 / 剪贴板导入外部包（`flexing://packs` 路由仍可用）。
 
 ### 5.2 启停语义（按是否带 `intelligence` 区分）
 
-- **推理包（`intelligence` 非空，内置整合包即此类）**：安装即推荐开启。单独导入时按钮显示「安装并开启识别增强」（也可选「仅安装」）。开启后推理增强立即生效，**不自动 Hook 任何广告方法**；包内附带的预置规则只按各自声明的 `bundleIdentifier`（内置包内仅农行越狱规则）生效，通用越狱模板只在你手动绑定的 App 上实例化，均可在详情页按 App 单独关闭。
-- **纯规则包（不含 `intelligence`）**：新安装默认关闭（`enabled = NO`），需手动开启总开关或按 App 开启。升级已有包时保留原总开关、`bundleOverrides` 和越狱绑定。
-- **包总开关与按 App 覆盖**：`bundleOverrides[bundleID]` 优先于包总开关；切换包总开关会清空 `bundleOverrides`。点按某 App 行可「恢复跟随包总开关」。
+- **推理包（`intelligence` 非空，内置整合包即此类）**：安装即推荐开启。单独导入时按钮显示「安装并开启识别增强」（也可选「仅安装」）。开启后推理增强立即生效，**不自动 Hook 任何广告方法**；内置 2.5.0 整合包 0 静态规则、0 按 App 约束，知识（`xapp-*` 模式）按真实类/方法签名在所有已授权 App 中跨 App 复用。
+- **纯规则包（不含 `intelligence`）**：新安装默认关闭（`enabled = NO`），需手动开启总开关。升级已有包时保留原总开关。
+- **已安装扩展包 UI**：列表只保留包总开关，无详情子页、无按 App 生效开关、无越狱绑定页；切换总开关会清空历史 `bundleOverrides`。底层 `FLEXingPackManager` 仍兼容读取旧索引中的 `bundleOverrides` 以免升级后残留状态影响老包。
 - **卸载**：只删本包归属规则与账本记录的网络规则 UUID。用户在规则列表手动删除的包内规则键记入账本 `removedMethodKeys`，重装/升级不复活。
 - **跨进程热刷新**：Darwin 通知 `com.github.devnoname120.flexing.packschanged` 触发各进程清空推理模型 / 画像 / 先验缓存；`FLEXingLaunchFlowSkipper` 同时自监听同一 Darwin 通知（先确保 PackManager 已初始化以优先清缓存）并做幂等调和；单 App 偏好开关变化经 RuleInstaller 热重载调和。窗口结束后改包只记录 `launchflow.late` 或不武装，不为已启动进程强拆热路径以外的钩子。
 
@@ -423,9 +423,10 @@
 | 推理增强（ADS / 智能识别中心） | **否**（内置基线常驻；外部扩展包仍需生效） | 是 | — | **否**，用户确认后生成 |
 | 画像类元素先验 / 开屏识别 / SDK 指纹 | **否**（内置基线常驻；外部扩展包仍需生效） | 是（对应功能运行时） | 依原功能门禁 | 否 |
 | **启动流程级跳过（`launchFlow`）** | **否**（内置基线常驻；外部扩展包仍需生效） | **否**（可在只开「启动广告处理」的未准入进程路径运行；已准入 App 同样生效） | — | **否**（只临时装开屏窗口钩子，不落常驻规则） |
-| 包内越狱方法规则（ABC 26 条） | 是 | 是 | — | 包导入时按包开关/按 App 覆盖同步写入规则 `enabled`（不生成广告规则） |
-| 通用越狱模板 | 是 + 该 App 已绑定 | 是 | — | 绑定后实例化 |
-| C 层路径隐藏 | 是（profile 命中或模板已绑定） | 是 | — | 运行期原子表切换生效 |
+| 跨 App 通用知识模式（`xapp-*`） | **否**（内置基线常驻；外部包需总开关开启） | 是 | 按真实类/方法签名命中复用，不按 bundleId 约束 | **否**（只增强推理建议） |
+| 外部包内越狱方法规则 | 是 | 是 | 2.5.0 内置包已无静态规则 | 按包总开关同步写入规则 `enabled` |
+| 通用越狱模板 | 仅定义，不自动实例化 | 是 | 2.5.0 内置包不绑定任何 App | — |
+| C 层路径隐藏 | 是（已安装且总开关开启） | 是 | 运行期原子表切换生效 | — |
 
 > 其它常规对象的实际生效判定：`FLEXingIsBundleAdmittedForPatches(bundleID)` + 包对 App 实际生效（`bundleOverrides` 或总开关）。安全模式已于 2026-12-25 取消（见 §14 补丁 4/5），规则是否生效只由单 App 开关、总开关与逐条启停决定。启动流程级跳过有自己的独立门禁 `FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)`（见下表）。
 
@@ -576,7 +577,7 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
 
 ---
 
-## 8. 构建产物、清洗与实测数据（v2.4.0）
+## 8. 构建产物、清洗与实测数据（v2.5.0）
 
 ### 8.1 唯一产物
 
@@ -587,26 +588,26 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
 
 实测导出规则与 Flex3 `patches.plist` 只在构建脚本内存中清洗后用于提炼 `intelligence`（先验、模式、方法线索）与画像，不单独输出规则包文件。
 
-### 8.2 内置整合包内容（v2.4.0，`builtAt = 2026-12-27T00:00:00Z`）
+### 8.2 内置整合包内容（v2.5.0，`builtAt = 2026-12-27T00:00:00Z`）
 
 | 项目 | 数值 |
 | --- | --- |
-| 格式 / 版本 | `FLEXing.Pack/v1` / `2.4.0`（标题「FLEXing 智能增强包（广告识别推理 + 启动流程跳过 + 越狱兼容）」，category `mixed`） |
-| 体积 | gzip **43,370 B** / raw JSON **242,189 B**（`bundleHints` 保留真实大小写键，含 16 个含大写字母的 App bundleID） |
+| 格式 / 版本 | `FLEXing.Pack/v1` / `2.5.0`（标题「FLEXing 智能增强包（跨 App 通用知识 + 启动流程跳过 + 越狱检测复用）」，category `mixed`） |
+| 体积 | gzip **41,294 B** / raw JSON **228,320 B**（`bundleHints` 保留真实大小写键，含 16 个含大写字母的 App bundleID） |
 | `intelligence.selectorPriors` | **613** 条（新逆向语料仅对已有先验做支持度佐证，不改动作/分值） |
 | `intelligence.launchFlow` | **9** 条通用 `patterns`（`adGate` 3、`stageEntry` 4、`homeTransition` 1、`completion` 1，score 降序/id 升序；window 12s、maxStageSkips 8）；`bundleProfiles: {}`（归一化后键省略，`launchFlowProfiles = 0`） |
-| `intelligence.methodPatterns` | **19** 条（实际使用 7 种策略：`skipVoid`、`returnBoolNo`、`returnNilObject`、`returnZero`、`emptyArrayOrFilter`、`setBoolArgSafe`、`skipAdInsertion`） |
+| `intelligence.methodPatterns` | **37** 条 = 19 条策展模式 + **18 条 `xapp-*` 跨 App 通用知识**（5 条 `xapp-jb-*` 越狱检测形态抽象 + 13 条 `xapp-ad-*` 226 App 逆向广告控制点家族）；实际使用 7 种策略：`skipVoid`、`returnBoolNo`、`returnNilObject`、`returnZero`、`emptyArrayOrFilter`、`setBoolArgSafe`、`skipAdInsertion` |
 | `intelligence.bundleHints` | **90** 个 App、**1,544** 条方法线索（含 80 条逆向精确 hookPairs 线索）、**556** 条类类型图（`c`） |
 | `knowledge.adClasses` | **727** 个类 / **138** 个 App |
 | `knowledge.launchClasses` | **372** 个类 / **113** 个 App |
 | `knowledge.adSDKs` | **7** 组：`reverse.abu`(6 前缀/12 类)、`reverse.baidu`(1/20)、`reverse.csj`(1/42)、`reverse.gdt`(1/81)、`reverse.ksad`(2/8)、`reverse.mediation`(0/37，仅精确类)、`reverse.mtg`(1/9) |
 | `knowledge.adPrefixes` | 0（字段缺省，见 §14） |
-| `methodRules` | **26** 条，全部 `bundleIdentifier == "com.bankabc.iphonerelease"`（ABC 越狱 L1 规则），**0 条广告规则** |
+| `methodRules` | **0** 条（不再物化 ABC 26 条农行静态规则；越狱检测已抽象为 `xapp-jb-*` 通用模式） |
 | `networkRules` | **0** 条 |
-| `jailbreak` | `methodTemplates` **2** 条通用越狱模板（`bundleIdentifier = "$target"`，**不设 `autoBundles`**）；`paths` 21 条通用 C 路径；`profiles` 仅 `com.bankabc.iphonerelease`；`notes` 5 条说明 |
+| `jailbreak` | `methodTemplates` **2** 条通用越狱模板定义（`bundleIdentifier = "$target"`，**不设 `autoBundles`、不自动实例化**）；`paths` 21 条通用 C 路径；`profiles: {}`（无按 App 专属越狱画像）；`notes` 4 条说明 |
 | 广告 SDK 的 `frameworkHints` | 全部为空（解析/合并链路已支持，当前构建未生成数据） |
 
-> 关键约束：内置整合包 `methodRules` 全部为 ABC 专属越狱规则、`networkRules` 为空、通用越狱只以模板存在且无 `autoBundles`；测试对这三条做硬断言。
+> 关键约束：内置整合包 `methodRules` / `networkRules` / `jailbreak.profiles` 全部为空，且无任何按 App 约束；18 条 `xapp-*` 知识模式不携带 bundle 字段或农行包名，走现有 `methodPatterns` 全局匹配通道，在任意 App 上按真实类/方法签名命中复用；测试对此做硬断言且含普通业务方法误伤门禁。
 
 ### 8.3 构建期清洗规则（v2.1 加强）
 
@@ -660,7 +661,7 @@ v2.1 新增单测段落覆盖：
 
 v2.2 新增 `launchFlow` 测试段落覆盖：
 
-1. Schema 白名单：版本、`windowSeconds` 4~30、`maxStageSkips` 1~20、四种 role 白名单、字段集合、`returnChars` 合法字符、`maxParams` 0~6、`score` 10~100、模式非空且 id 唯一、bundleProfiles 非 `*` 合法 bundle 与紧凑行权重范围；整合包 `version == "2.4.0"`、`launchFlow.patterns` 覆盖全部 4 种 role、`bundleProfiles` 为空对象、`build-manifest.json` 的 `launchFlowPatterns`/`launchFlowProfiles`/`intel_launch_flow_patterns` 与包一致。
+1. Schema 白名单：版本、`windowSeconds` 4~30、`maxStageSkips` 1~20、四种 role 白名单、字段集合、`returnChars` 合法字符、`maxParams` 0~6、`score` 10~100、模式非空且 id 唯一、bundleProfiles 非 `*` 合法 bundle 与紧凑行权重范围；整合包 `version == "2.5.0"`、`launchFlow.patterns` 覆盖全部 4 种 role、`bundleProfiles` 为空对象、`build-manifest.json` 的 `launchFlowPatterns`/`launchFlowProfiles`/`intel_launch_flow_patterns` 与包一致。
 2. 归一化与合并镜像（`normalize_launch_flow` / `merge_launch_flow`）：越界参数回退默认、非法 role/空条件/重复 id 丢弃、非法字符/权重回退与去重、禁止 `*` profile、全空块归一化为 `{}`、`homes/classes` 不触发 `hasBundleProfile`、多包 window 取合法最大值且 pattern/method 取高分高权重。
 3. 四角色匹配正反例：camelCase 分词（`canShowSplashAd`、`shouldShowLaunchAd`、`showSplashAd`、`showKaiPingAd`、`startLaunchAd`、`loadAndShowAd`、`enterMain`、`splashAdDidClose:` 等）命中对应角色；`closeSplashAd`、`dismissSplashAd`、`tapSkipAd`、倒计时/点击/埋点、`interstitial/banner/reward` 准入、带参或非 `v` 返回的 home、带 `ad` token 的 home 一律不命中；验证 `ad/ads` 只在 `tokensAny/tokensAll` 互通、`tokensNot` 精确排除。
 4. 开关优先级矩阵：override=NO 最高优先、精确 `stages/gates` profile 默认开启（不依赖 `AdSkipFallbackEnabled`）、仅通用模式跟随 `AdSkipFallbackEnabled`。
@@ -776,6 +777,18 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ---
 
 ## 14. 变更记录
+
+### v2.5.0：知识化改造 —— 跨 App 通用解法取代按 App 预制规则（2026-12-27，包 `2.5.0`，插件 3.10.10）
+
+用户明确「知识」的定义：从外部样本提炼的**同类事件通用解法**，应具备关联性、发散性与跨 App 复用能力，而不是给每个 App 做约束与一堆开关。本轮据此改造：
+
+- **知识抽象（`tools/build_smartpacks.py` `build_cross_app_patterns()`）**：
+  - 农行 ABC 逆向的 26 条越狱检测静态规则抽象为 5 条 `xapp-jb-*` 全局模式（`isJailbroken` → `returnBoolNo`、`dangerousEnvs` → `emptyArrayOrFilter`、`getJailbreakInfos` → `returnNilObject`、`getProxyStatus` → `returnZero`、`proxyDetectionAndShowAlert` → `skipVoid`），不再锁死 `com.bankabc.iphonerelease`；任意 App 出现同类真实类/方法签名即优先复用。
+  - `Packs/collected_intel.json` 的 226 个 App 逆向语料中，按「多 App 重复 selector + 既有 selector 先验支撑 + 明确广告语义」提炼 13 条 `xapp-ad-*` 全局家族模式，供关联/发散推荐。
+  - 全部 18 条 `xapp-*` 走现有 `intelligence.methodPatterns` 全局匹配通道（ObjC `FLEXingInferEvaluateMethod` 分支 B），无需新增运行时 DSL，不携带 bundle 字段、不物化任何规则。
+- **内置包去预制化**：`flexing-smart-pack-cn` 升 `2.5.0`，`methodRules: []`、`networkRules: []`、`jailbreak.profiles: {}`、不设 `autoBundles`；保留 2 条通用越狱 `methodTemplates` 定义与 21 条通用 C 路径但不自动绑定/实例化。常驻识别基线 `Shared/FLEXingBuiltInPackData.h` 重新生成。
+- **去掉已安装扩展包详情子页（`FLEXingManager/FLEXingPackViewController.m`）**：删除 `FLEXingPackDetailViewController` 与 `FLEXingPackAppPickerViewController`，列表点击不再 push 详情页，只保留每个包的总开关（`selectionStyle = None`）；同步更新 footer 与导入预览文案。底层 `FLEXingPackManager` 仍兼容旧索引的 `bundleOverrides`，但内置包不再产生按 App 覆盖。
+- **回归（`tools/test_smartpacks.py`）**：改写旧 2.4.0/ABC 静态规则断言为 2.5.0 的 0 预置规则断言，新增 `xapp-*` 跨 App 复用正反例（在无关第三方 App 上验证越狱检测与广告控制点复用，普通业务/登录/生命周期方法 0 误伤）与 PackViewController 无详情子页静态接线断言；**33,499 项断言通过、0 失败**。
 
 ### v2.3.1 补丁 5：清理安全模式废弃代码（2026-12-25，包仍 `2.3.1`，插件 3.9.0）
 

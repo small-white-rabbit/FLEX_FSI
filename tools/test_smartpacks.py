@@ -1085,24 +1085,24 @@ def main() -> int:
                     check(dk not in static_keys and dk not in tmpl_keys, f"{pid}: 模板与静态规则键冲突 {dk}")
                     tmpl_keys.add(dk)
 
-    # 唯一内置整合包专项断言：广告推理情报 + 越狱兼容合并，0 广告规则、0 网络规则
+    # 唯一内置整合包专项断言：纯跨 App 通用知识，0 静态规则、0 网络规则、0 按 App 约束
     engine = packs_by_id.get("flexing-smart-pack-cn") or {}
-    abc_bundle_id = "com.bankabc.iphonerelease"
     engine_rules = engine.get("methodRules") or []
     check(not engine.get("networkRules"), "flexing-smart-pack-cn 必须 0 网络规则")
-    check(len(engine_rules) == 26 and all(r.get("bundleIdentifier") == abc_bundle_id for r in engine_rules),
-          "整合包内静态 methodRules 只能有 26 条农行专项越狱规则，不得夹带广告规则")
+    check(len(engine_rules) == 0,
+          "内置整合包必须 0 条静态 methodRules（知识全部以 xapp-* 通用模式表达，不得物化按 App 规则）")
     check(bool(engine.get("intelligence")) and bool(engine.get("knowledge")),
           "flexing-smart-pack-cn 必须同时带 intelligence 与 knowledge 画像")
     check(engine.get("category") == "mixed", "整合包 category 应为 mixed")
-    check(engine.get("version") == "2.4.0", f"整合包版本应为 2.4.0，实际 {engine.get('version')}")
-    engine_lf = (engine.get("intelligence") or {}).get("launchFlow") or {}
+    check(engine.get("version") == "2.5.0", f"整合包版本应为 2.5.0，实际 {engine.get('version')}")
+    engine_i = engine.get("intelligence") or {}
+    engine_lf = engine_i.get("launchFlow") or {}
     check(engine_lf.get("bundleProfiles") == {}, "内置整合包 launchFlow.bundleProfiles 必须为空对象，不得伪造未验证精确路由")
     engine_lf_roles = {p.get("role") for p in (engine_lf.get("patterns") or [])}
     check(engine_lf_roles == LFS_ROLES, f"内置 launchFlow 模式必须覆盖全部 4 种 role，实际 {engine_lf_roles}")
     manifest_obj = json.loads((packs_dir / "build-manifest.json").read_text(encoding="utf-8"))
     m_packs = manifest_obj.get("packs") or []
-    check(len(m_packs) == 1 and m_packs[0].get("version") == "2.4.0" and
+    check(len(m_packs) == 1 and m_packs[0].get("version") == "2.5.0" and
           m_packs[0].get("launchFlowPatterns") == len(engine_lf.get("patterns") or []) and
           m_packs[0].get("launchFlowProfiles") == 0 and
           (manifest_obj.get("buildStats") or {}).get("intel_launch_flow_patterns") == len(engine_lf.get("patterns") or []),
@@ -1147,9 +1147,10 @@ def main() -> int:
     check(hint_total > 1000 and hint_accepted == hint_total,
           f"bundleHints 全量可用性 {hint_accepted}/{hint_total} 应 100%")
 
-    # 专项断言：整合包内的通用越狱模板与 ABC 规则/画像作用域
+    # 专项断言：整合包内的通用越狱模板（仅定义，不按 App 绑定）与跨 App 知识模式
     merged_jb = engine["jailbreak"]
     check(not merged_jb.get("autoBundles"), "整合包不应设 autoBundles（避免静默给未确认 App 绑定模板）")
+    check(merged_jb.get("profiles") == {}, "整合包 jailbreak.profiles 必须为空（不得按 App 专属越狱画像）")
     templates = merged_jb["methodTemplates"]
     check(len(templates) == 2, "整合包应有 fileExistsAtPath: 与 canOpenURL: 两个通用模板")
     for t in templates:
@@ -1167,15 +1168,41 @@ def main() -> int:
             for c in conds:
                 check(c.get("cmp") == bs.CMP_HAS_PREFIX and c.get("keyPath") == "absoluteString", "scheme 条件格式错")
 
-    check("com.bankabc.iphonerelease" in (merged_jb.get("profiles") or {}), "整合包缺少 ABC 专属 profiles")
     check(len(merged_jb.get("paths") or []) >= 21, "整合包通用越狱隐藏路径不应少于 21 条")
-    file_rules = [r for r in engine_rules if r["className"] == "NSFileManager" and r["selector"] == "fileExistsAtPath:"]
-    check(len(file_rules) == 1, f"ABC fileExistsAtPath: 规则应恰好 1 条，实际 {len(file_rules)}")
-    for r in file_rules:
-        vals = [c.get("value") for c in (r.get("conditions") or [])]
-        check("jb" not in vals and "Applications/" not in vals, f"ABC 仍残留弱子串：{vals}")
-    check(any(r["selector"] == "canOpenURL:" for r in engine_rules), "整合包缺少 ABC canOpenURL: 规则")
-    check(all(r.get("bundleIdentifier") == abc_bundle_id for r in engine_rules), "ABC 规则 bundleIdentifier 泄漏")
+    check(len(merged_jb.get("schemes") or []) >= 5, "整合包通用越狱 scheme 特征不应少于 5 条")
+
+    # 知识观：同一类事件抽象为「特征形态 → 通用解法」，不按 bundleId 约束，跨 App 复用/关联发散
+    xapp = [p for p in (engine_i.get("methodPatterns") or []) if str(p.get("id") or "").startswith("xapp-")]
+    xapp_jb = [p for p in xapp if p["id"].startswith("xapp-jb-")]
+    xapp_ad = [p for p in xapp if p["id"].startswith("xapp-ad-")]
+    check(len(xapp_jb) >= 5, f"越狱检测知识模式过少：{len(xapp_jb)}")
+    check(len(xapp_ad) >= 10, f"逆向广告控制点跨 App 知识模式过少：{len(xapp_ad)}")
+    check(len({p["id"] for p in xapp}) == len(xapp), "xapp-* 模式 ID 重复")
+    check(all(not any(k in p for k in ("bundleIdentifier", "bundle", "bundleId"))
+              and "com.bankabc" not in json.dumps(p, ensure_ascii=False).lower()
+              for p in xapp), "xapp-* 知识模式不得按 bundle 约束或夹带农行包名")
+    check(all(p.get("strategy") in im.INTEL_PATTERN_STRATEGIES if hasattr(im, "INTEL_PATTERN_STRATEGIES")
+              else isinstance(p.get("strategy"), str) and p.get("substringsAny") for p in xapp),
+          "xapp-* 模式策略或匹配特征缺失")
+    # 在完全无关的第三方 App 上验证跨 App 复用（无该 App 的 bundleHints）
+    other_model = runtime_model(engine, "com.unknown.thirdparty.demo")
+    jb_sug = im.evaluate_method(other_model, "ZZThirdPartyRiskChecker", "isJailbroken", "B16@0:8")
+    check(jb_sug is not None and jb_sug["action"] == im.ACT_RETURN and
+          jb_sug["valueType"] == im.VT_BOOL and jb_sug["value"] in ("0", "NO") and
+          jb_sug["sourceKind"] == "pattern",
+          f"农行越狱检测知识应在任意第三方 App 复用（returnBoolNo），实际 {jb_sug}")
+    env_sug = im.evaluate_method(other_model, "ZZThirdPartyEnvCollector", "dangerousEnvs", "@16@0:8")
+    check(env_sug is not None and env_sug["sourceKind"] == "pattern" and
+          env_sug["action"] == im.ACT_FILTER_ITEMS, f"越狱环境列表知识应跨 App 复用，实际 {env_sug}")
+    ad_sug = im.evaluate_method(other_model, "ZZThirdPartyAdService", "loadAdData", "v16@0:8")
+    check(ad_sug is not None and ad_sug["sourceKind"] == "pattern" and ad_sug["action"] == im.ACT_SKIP,
+          f"逆向广告控制点知识应跨 App 复用，实际 {ad_sug}")
+    # 误伤门禁：普通业务方法不得被 xapp-* 模式命中
+    for n_cls, n_sel, n_enc in (("ZZBankTransferService", "transferToAccount:amount:", "v24@0:8@16q20"),
+                                ("ZZLoginManager", "loginWithPassword:", "v20@0:8@16"),
+                                ("AppDelegate", "application:didFinishLaunchingWithOptions:", "v24@0:8@16@20")):
+        check(im.evaluate_method(other_model, n_cls, n_sel, n_enc) is None,
+              f"xapp-* 模式误伤普通业务方法：{n_cls}.{n_sel}")
 
     # 内置资源与 Packs/ 对应文件字节一致
     for name in expected_builtin:
@@ -2185,6 +2212,11 @@ def main() -> int:
           "一键安装内置智能增强包" not in pvc_m and
           "numberOfSectionsInTableView:(UITableView *)tableView { return 2; }" in pvc_m,
           "PackViewController 应移除独立「内置精选扩展包」分区与一键安装入口，内置包直接出现在已安装列表")
+    check("FLEXingPackDetailViewController" not in pvc_m and "FLEXingPackAppPickerViewController" not in pvc_m and
+          "installedSwitchChanged:" in pvc_m and
+          "cell.selectionStyle = UITableViewCellSelectionStyleNone;" in pvc_m and
+          "已安装扩展包只保留总开关，不进入详情子页" in pvc_m,
+          "已安装扩展包列表必须移除详情子页/按 App 绑定入口，仅保留总开关")
     appdel_legacy = (ROOT / "FLEXingManager/FLEXingAppDelegate.m").read_text(encoding="utf-8")
     check('@"ad-intel-engine-cn", @"jailbreak-bypass-generic", @"jailbreak-bypass-abc"' in appdel_legacy and
           "uninstallPackWithID:legacyID" in appdel_legacy, "自动同步未清理被合并取代的旧拆分内置包")
@@ -2835,7 +2867,7 @@ def main() -> int:
           "collected_intel.json" in build_src, "build_smartpacks.py 未接入逆向情报语料")
     check(engine_lf.get("bundleProfiles") == {}, "新包不得伪造未验证精确启动路由（bundleProfiles 仍须为空）")
 
-    print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
+    print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 
 
