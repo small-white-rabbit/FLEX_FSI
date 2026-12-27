@@ -629,3 +629,20 @@ jobs:
           files: |
             packages/*.deb
             packages/SHA256SUMS
+
+      - name: Publish to jailbreak repo (gh-pages)
+        # 与 Release 同条件：push 必定发布；手动运行看 publish_release 开关。
+        # 每次成功构建都把 deb 推进 gh-pages 并重建 Packages / Release 索引，
+        # Sileo / Zebra 刷新源即可拿到新版本，不再需要手机浏览器下载 deb。
+        if: ${{ github.event_name == 'push' || inputs.publish_release == true }}
+        shell: bash
+        env:
+          REPO_PUSH_TOKEN: ${{ github.token }}
+          REPO_BRANCH: gh-pages
+          REPO_KEEP: '2'
+        run: |
+          set -euo pipefail
+          deb="$(find packages -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          [ -n "$deb" ] || { echo "::error::no .deb found in packages/"; exit 1; }
+          REPO_COMMIT_MESSAGE="Publish $(basename "$deb") (roothide r${{ github.run_number }})" \
+            bash tools/publish_repo.sh "$deb"

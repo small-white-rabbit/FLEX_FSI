@@ -76,6 +76,14 @@ Rules live in each app's own container. The injected process never read-modify-w
 
 ### Install
 
+Add the jailbreak repo in Sileo / Zebra and install **FlexPatch Beta** from there (updates are delivered on refresh):
+
+```text
+https://small-white-rabbit.github.io/FLEX_FSI/
+```
+
+Or install a `.deb` manually:
+
 ```bash
 apt install ./com.roothide.flexpatch_<version>_iphoneos-arm64e.deb
 ```
@@ -454,6 +462,22 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 
 ## 安装
 
+### 越狱源（推荐，Sileo / Zebra 直接更新）
+
+在 Sileo / Zebra 添加源地址：
+
+```text
+https://small-white-rabbit.github.io/FLEX_FSI/
+```
+
+也可以直接打开入口页 <https://small-white-rabbit.github.io/FLEX_FSI/>，点「在 Sileo 中添加 / 在 Zebra 中添加」或复制源地址。
+
+- 每次 `main` 分支构建成功（以及手动发布 rootless 包）后，CI 自动把 `.deb` 推送到 `gh-pages` 分支并重建 `Packages` / `Release` 索引；在源里刷新后点「更新 / 升级」即可，无需再下载 deb。
+- roothide（`iphoneos-arm64e`）与 rootless（`iphoneos-arm64`）共用同一个源，按设备架构自动匹配；每个包只保留最新 2 个版本，旧 deb 自动清理。
+- 首次安装完成后 respring，然后打开桌面上的 **FLEXing** App。
+
+### 手动安装（Releases / Filza）
+
 从 [Releases](https://github.com/small-white-rabbit/FLEX_FSI/releases) 下载 `.deb`：
 
 1. 使用 Sileo / Zebra / Filza 安装，或执行：
@@ -573,7 +597,7 @@ FLEX_FSI/
 ├── Docs/SMART_PACKS.md          # 智能扩展包格式、运行原理与构建说明
 ├── Docs/OPEN_WITH_FLEXING.md    # 「用 FLEXing 打开」导入链路设计
 ├── Docs/FLEXingRules-8个应用-示例.json  # 8 个 App 的 FLEXing 方法规则 JSON 示例
-├── tools/                       # FLEX 补丁、补丁应用脚本、plist / 扩展包构建与测试脚本
+├── tools/                       # FLEX 补丁、补丁应用脚本、plist / 扩展包构建、越狱源发布（build_repo.py / publish_repo.sh）与测试脚本
 ├── libflex/                     # FLEX 子模块（vendored）与 libFLEX 包装
 ├── libreflex/                   # Reflex 子模块（vendored）
 ├── Licenses/                    # 第三方许可证
@@ -594,6 +618,7 @@ FLEX_FSI/
 | `build-rootless-deb.yml` | 仅手动触发 / 可复用工作流 | 构建 `iphoneos-arm64` rootless 包，校验架构，上传 artifact，可选发布 Release |
 
 - roothide 工作流在 push 时**自动发布 Release**（tag `roothide-v<版本>-r<run 号>`，`make_latest: true`）；手动触发由 `publish_release` 开关控制（默认开启）。rootless 手动发布 tag 为 `rootless-<run 号>`。
+- 两个工作流在发布 Release 之后执行 `tools/publish_repo.sh`：把 deb 推到 `gh-pages` 分支，用 `tools/build_repo.py` 重建 Sileo / Zebra 源（`Packages` / `Packages.gz` / `Packages.bz2` / `Release` / `index.html`，每个包保留最新 2 个版本）。GitHub Pages 源为 `gh-pages` 分支根目录，地址 `https://small-white-rabbit.github.io/FLEX_FSI/`；并发发布 push 被拒时会自动重新拉取重试。
 - rootful 包不提供现成工作流，按[从源码构建](#从源码构建)在本地用 `THEOS_PACKAGE_SCHEME=` 构建。
 - 清理历史构建产物可用 `tools/cleanup-github-builds.sh`（默认 DRY-RUN，`APPLY=1` 才真正删除，需要已登录的 `gh`）。
 

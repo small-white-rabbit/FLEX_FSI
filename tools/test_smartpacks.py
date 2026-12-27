@@ -2588,6 +2588,110 @@ def main() -> int:
           "sys.argv[3]" in mk,
           "Makefile 缺少可选版本标签注入（关于页版本 TEST 标识）")
 
+    # ─── 越狱源（Sileo / Zebra，gh-pages）发布链路 ───────────────────────────
+    import contextlib as _contextlib
+    import hashlib as _hashlib
+    import io as _io
+    import shutil as _shutil
+    import tarfile as _tarfile
+    import tempfile as _tempfile
+
+    import build_repo as br  # noqa: E402
+
+    check(br.version_compare("3.10.10", "3.10.8") > 0 and
+          br.version_compare("1.0~beta1", "1.0") < 0 and
+          br.version_compare("1:1.0", "2.0") > 0 and
+          br.version_compare("3.10.8", "3.10.8") == 0,
+          "build_repo.version_compare 不符合 dpkg 版本比较语义")
+
+    def _fake_deb(path: Path, pkg: str, ver: str, arch: str) -> None:
+        ctrl = (f"Package: {pkg}\nName: Test Pkg\nVersion: {ver}\nArchitecture: {arch}\n"
+                "Depends: ellekit\nDescription: desc first line\n second line\n"
+                "Maintainer: T\nSection: Tweaks\n").encode("utf-8")
+        tb = _io.BytesIO()
+        with _tarfile.open(fileobj=tb, mode="w:gz") as tar:
+            info = _tarfile.TarInfo("./control")
+            info.size = len(ctrl)
+            tar.addfile(info, _io.BytesIO(ctrl))
+        ctar = tb.getvalue()
+
+        def _member(name: str, data: bytes) -> bytes:
+            hdr = f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n".encode("ascii")
+            return hdr + data + (b"\n" if len(data) % 2 else b"")
+
+        path.write_bytes(b"!<arch>\n" + _member("debian-binary", b"2.0\n") +
+                         _member("control.tar.gz", ctar))
+
+    tmp_repo = Path(_tempfile.mkdtemp(prefix="flexing-repo-test-"))
+    try:
+        for ver in ("1.0", "1.1", "1.2"):
+            _fake_deb(tmp_repo / f"com.test.p_{ver}_iphoneos-arm64e.deb",
+                      "com.test.p", ver, "iphoneos-arm64e")
+        _fake_deb(tmp_repo / "com.test.p_2.0_iphoneos-arm64.deb", "com.test.p", "2.0", "iphoneos-arm64")
+        out_repo = tmp_repo / "repo"
+        with _contextlib.redirect_stdout(_io.StringIO()):
+            br.main(["--repo-dir", str(out_repo), "--keep", "2",
+                     "--add", str(tmp_repo / "com.test.p_1.0_iphoneos-arm64e.deb"),
+                     "--add", str(tmp_repo / "com.test.p_1.1_iphoneos-arm64e.deb"),
+                     "--add", str(tmp_repo / "com.test.p_1.2_iphoneos-arm64e.deb"),
+                     "--add", str(tmp_repo / "com.test.p_2.0_iphoneos-arm64.deb"),
+                     "--repo-url", "https://example.github.io/FLEX_FSI/"])
+        left = sorted(p.name for p in (out_repo / "debs").glob("*.deb"))
+        packages = (out_repo / "Packages").read_text(encoding="utf-8")
+        release = (out_repo / "Release").read_text(encoding="utf-8")
+        index_html = (out_repo / "index.html").read_text(encoding="utf-8")
+        check(left == ["com.test.p_1.1_iphoneos-arm64e.deb",
+                       "com.test.p_1.2_iphoneos-arm64e.deb",
+                       "com.test.p_2.0_iphoneos-arm64.deb"],
+              "build_repo 未按 (Package, Architecture) 只保留最新 N 个版本")
+        check("Filename: debs/com.test.p_1.2_iphoneos-arm64e.deb" in packages and
+              "SHA256: " in packages and "Size: " in packages and
+              " second line" in packages and
+              packages.count("Package: com.test.p") == 3,
+              "Packages 索引缺少 Filename / Size / SHA256 或丢多行 Description")
+        check("Architectures: iphoneos-arm64 iphoneos-arm64e" in release and
+              "Packages.gz" in release and "Packages.bz2" in release,
+              "Release 缺少多架构或压缩索引条目")
+        check("https://example.github.io/FLEX_FSI/" in index_html and
+              "sileo://source/https://example.github.io/FLEX_FSI/" in index_html,
+              "index.html 缺少源地址或 Sileo 一键添加链接")
+        ok_hash = True
+        rel_lines = release.splitlines()
+        for idx, line in enumerate(rel_lines):
+            if line != "SHA256:":
+                continue
+            j = idx + 1
+            while j < len(rel_lines) and rel_lines[j].startswith(" "):
+                h, size, name = rel_lines[j].split()
+                data = (out_repo / name).read_bytes()
+                if _hashlib.sha256(data).hexdigest() != h or int(size) != len(data):
+                    ok_hash = False
+                j += 1
+        check(ok_hash, "Release 中 Packages 索引的 SHA256 / Size 与实际文件不一致")
+        snapshot = {p.relative_to(out_repo).as_posix(): p.read_bytes()
+                    for p in out_repo.rglob("*") if p.is_file()}
+        with _contextlib.redirect_stdout(_io.StringIO()):
+            br.main(["--repo-dir", str(out_repo), "--keep", "2",
+                     "--add", str(tmp_repo / "com.test.p_1.2_iphoneos-arm64e.deb"),
+                     "--repo-url", "https://example.github.io/FLEX_FSI/"])
+        again = {p.relative_to(out_repo).as_posix(): p.read_bytes()
+                 for p in out_repo.rglob("*") if p.is_file()}
+        check(snapshot == again, "build_repo 重复生成不幂等（会产生无意义的 gh-pages 提交）")
+    finally:
+        _shutil.rmtree(tmp_repo, ignore_errors=True)
+
+    publish_sh = (ROOT / "tools/publish_repo.sh").read_text(encoding="utf-8")
+    roothide_yml = (ROOT / ".github/workflows/build-roothide-deb.yml").read_text(encoding="utf-8")
+    rootless_yml = (ROOT / ".github/workflows/build-rootless-deb.yml").read_text(encoding="utf-8")
+    readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
+    check("\r\n" not in publish_sh and "gh-pages" in publish_sh and
+          "build_repo.py" in publish_sh and "REPO_PUSH_TOKEN" in publish_sh,
+          "publish_repo.sh 必须保持 LF 并引用 build_repo.py / gh-pages / REPO_PUSH_TOKEN")
+    check("tools/publish_repo.sh" in roothide_yml and "tools/publish_repo.sh" in rootless_yml and
+          "REPO_BRANCH: gh-pages" in roothide_yml and "REPO_BRANCH: gh-pages" in rootless_yml,
+          "两个构建工作流缺少发布越狱源（gh-pages）步骤")
+    check("https://small-white-rabbit.github.io/FLEX_FSI/" in readme_text,
+          "README 缺少越狱源地址")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0

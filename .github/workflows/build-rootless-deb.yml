@@ -82,3 +82,18 @@ jobs:
           name: Rootless build #${{ github.run_number }}
           generate_release_notes: true
           files: packages/*.deb
+
+      - name: Publish to jailbreak repo (gh-pages)
+        # rootless 包与 roothide 包共用 gh-pages 源，按 Architecture 区分（arm64 / arm64e）。
+        if: ${{ inputs.publish_release == true }}
+        shell: bash
+        env:
+          REPO_PUSH_TOKEN: ${{ github.token }}
+          REPO_BRANCH: gh-pages
+          REPO_KEEP: '2'
+        run: |
+          set -euo pipefail
+          deb="$(find packages -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          [ -n "$deb" ] || { echo "::error::no .deb found in packages/"; exit 1; }
+          REPO_COMMIT_MESSAGE="Publish $(basename "$deb") (rootless run ${{ github.run_number }})" \
+            bash tools/publish_repo.sh "$deb"
