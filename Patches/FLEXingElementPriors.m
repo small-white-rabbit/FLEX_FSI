@@ -86,6 +86,7 @@ static NSSet<NSString *> *FLEXingAdTrailingFalseWords(void) {
     dispatch_once(&once, ^{
         words = [NSSet setWithArray:@[
             @"load", @"download", @"upload", @"payload", @"overload", @"reload",
+            @"preload", @"unload", @"offload", @"workload", @"autoload", @"cpload",
             @"thread", @"spread", @"read", @"head", @"ahead", @"dead", @"lead",
             @"bread", @"dread", @"broad", @"abroad", @"road", @"toad", @"goad",
             @"bad", @"dad", @"sad", @"mad", @"glad", @"pad", @"quad", @"squad",
@@ -355,9 +356,28 @@ static NSString *FLEXingLevelName(NSInteger level) {
     NSSet<NSString *> *leadingSuffixes = FLEXingAdLeadingSuffixes();
     NSSet<NSString *> *trailingFalseWords = FLEXingAdTrailingFalseWords();
 
-    for (NSString *token in [self classTokensForName:className]) {
+    NSArray<NSString *> *tokens = [self classTokensForName:className];
+    // 修图/相机语境里的 Splash / Popup 不是广告（如 HXPhotoEditSplashMaskLayer 是
+    // 修图「泼墨/飞溅」蒙版层）：带媒体编辑语境且没有任何明确广告/SDK 词时不算广告。
+    BOOL mediaEditContext = NO;
+    for (NSString *token in tokens) {
+        if ([token isEqualToString:@"photo"] || [token isEqualToString:@"camera"] ||
+            [token isEqualToString:@"filter"] || [token isEqualToString:@"sticker"] ||
+            [token isEqualToString:@"brush"] || [token isEqualToString:@"beauty"] ||
+            [token isEqualToString:@"paint"] || [token isEqualToString:@"graffiti"] ||
+            [token isEqualToString:@"collage"] || [token isEqualToString:@"mosaic"]) {
+            mediaEditContext = YES;
+            break;
+        }
+    }
+    for (NSString *token in tokens) {
         // AdView / AdLoader / AdSlot：ad 前缀 + 业务词。
-        if ([adWords containsObject:token] || [sdkWords containsObject:token]) return YES;
+        if ([adWords containsObject:token] || [sdkWords containsObject:token]) {
+            if (mediaEditContext && ([token isEqualToString:@"splash"] || [token isEqualToString:@"popup"])) {
+                continue;
+            }
+            return YES;
+        }
 
         if (token.length > 2 && [token hasPrefix:@"ad"]) {
             NSString *rest = [token substringFromIndex:2];

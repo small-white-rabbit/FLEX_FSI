@@ -1166,7 +1166,8 @@ static BOOL FLEXingRuleIsGenericSystemViewClass(NSString *cls) {
 #ifndef FLEXING_MANAGER_APP
         if (action == FLEXingRuleActionSkip &&
             FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(cls) &&
-            FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(sel)) {
+            FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(sel) &&
+            !FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(sel)) {
             return [NSString stringWithFormat:
                 @"跳过 %@.%@：该类具备完整启动状态机链路（请求 / 展示 / 计时跳过 / 撤启动图），"
                 @"跳过此运行时编排方法会让「结束回调 → 移除启动图 → 进主页」断链，直接卡在开屏 logo；"

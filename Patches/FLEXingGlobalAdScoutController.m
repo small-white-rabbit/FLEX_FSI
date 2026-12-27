@@ -6895,7 +6895,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     NSMutableArray<FLEXingAdControlSuggestion *> *safeSuggestions = [NSMutableArray array];
     for (FLEXingAdControlSuggestion *candidate in suggestions) {
         if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector) ||
-            FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(candidate.selector)) {
+            (FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(candidate.selector) &&
+             !FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(candidate.selector))) {
             BOOL coupled = FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(candidate.className) ||
                 (self.scanLaunchRoots.count > 0 &&
                  FLEXingScoutClassInLaunchChain(candidate.className, launchFamilies));

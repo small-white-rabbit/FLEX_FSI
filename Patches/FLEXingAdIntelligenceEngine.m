@@ -1430,7 +1430,8 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
         (FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector) ||
          FLEXingLaunchAdTerminatorSelectorIsSetterName(selector) ||
          ((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
-           FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)) &&
+           (FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector) &&
+            !FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(selector))) &&
           FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName)))) {
         return nil;
     }

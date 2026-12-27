@@ -2051,12 +2051,21 @@ def main() -> int:
     # ReturnValue/SetArgument 改写开关只排除「具备完整启动状态机链路」的类，
     # 简单开关型 App 用 isShowingStartAD 返回 NO / setShowingStartAD: 写 NO 关广告仍要放行。
     for launch_sel in ("showStartADView:", "setShowingStartADView:", "setShowingStartAD:",
-                       "loadStartAdInfo", "showLaunchAd", "showSplashAd"):
+                       "showLaunchAd", "showSplashAd"):
         check(im.is_launch_show_entry(launch_sel),
-              f"开屏展示/请求入口或状态 setter 未被识别：{launch_sel}")
+              f"开屏展示入口或状态 setter 未被识别：{launch_sel}")
     for safe_sel in ("setupLaunchAd", "loadAd", "showAd", "showJailbreakAlert"):
         check(not im.is_launch_show_entry(safe_sel),
               f"开屏展示入口判据误伤构建期/普通广告方法：{safe_sel}")
+    # 请求/加载入口单独成类：耦合链路上跳过它属于「请求层拦截」（广告从未进入展示/计时
+    # 状态机，不会卡启动图），必须保留为 Skip 建议；不能和展示入口一起被排除。
+    for req_sel in ("loadStartAdInfo", "requestSplashAd", "preloadStartAd", "loadSplashAd"):
+        check(im.is_launch_request_entry(req_sel) and not im.is_launch_show_entry(req_sel),
+              f"开屏请求入口未被正确归类（应为 request entry 而非 show entry）：{req_sel}")
+    for non_req_sel in ("showStartADView:", "showSplashAd", "setShowingStartAD:",
+                        "loadAd", "setupLaunchAd"):
+        check(not im.is_launch_request_entry(non_req_sel),
+              f"非请求入口被误判为 request entry：{non_req_sel}")
     taoguba_gb_ad_manager = ["loadStartAdInfo", "showStartADView:", "adTimerOperate:",
                              "pressDismissBtn:", "removeAdContainerView:",
                              "isShowingStartAD", "setShowingStartAD:"]
@@ -2174,11 +2183,26 @@ def main() -> int:
           "def is_launch_orchestration" in mirror_src,
           "开屏链路分级保护未在安装门禁 / 启发式 / 推理引擎 / Scout / 规则预警 / Python 镜像全链路同步")
     check("FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||" in heur_m_src and
-          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)) &&" in heur_m_src and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector) &&" in heur_m_src and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(selector))) &&" in heur_m_src and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className)) return nil;" in heur_m_src and
           "((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||" in eng_m_txt and
-          "((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector) ||" in ue_m,
-          "Skip 保护必须限定在 coupled 类上（字符串判定在前、链路判定在后），不得按 selector 无条件排除")
+          "((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector) ||" in ue_m and
+          "!FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(selector))) &&" in eng_m_txt and
+          "!FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(rule.selector))) &&" in ue_m and
+          "!FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(candidate.selector))) {" in scout_m_src and
+          "!FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(sel)) {" in rm_m and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry" in lat_h and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry" in lat_m_src,
+          "Skip 保护必须限定在 coupled 类上（字符串判定在前、链路判定在后），且放行请求/加载入口，不得按 selector 无条件排除")
+    # 类名误报：Preload 族（token 以 ad 结尾）与修图语境 Splash 不是广告；
+    # 实测 ADS 清单里 TPProxyPreloadManager / TXCPlayerPreload* / TXVodPreloadManager /
+    # HXPhotoEditSplashMaskLayer 都是误报。
+    priors_m = (ROOT / "Patches/FLEXingElementPriors.m").read_text(encoding="utf-8")
+    check('@"preload"' in priors_m and '@"unload"' in priors_m and '@"offload"' in priors_m and
+          "mediaEditContext" in priors_m and
+          'token isEqualToString:@"photo"' in priors_m,
+          "类名广告词表未排除 Preload 族与修图语境 Splash 误报")
     check('@"loadview"' in eng_m_txt and '"loadview"' in mirror_src and '@"loadview"' in heur_m_src and
           '@"viewsafearea"' in eng_m_txt and '"viewsafearea"' in mirror_src and
           '@"viewsafearea"' in heur_m_src,

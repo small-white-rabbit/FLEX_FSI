@@ -687,7 +687,8 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
             // 不能按 selector 名一刀切（用户反馈会砍掉大量有效建议）。
             // 先做便宜的字符串判定，再查类级链路（有缓存），避免热路径重复枚举类方法。
             if ((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
-                 FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)) &&
+                 (FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector) &&
+                  !FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(selector))) &&
                 FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className)) return nil;
             s.action = FLEXingRuleActionSkip;
             s.valueType = FLEXingRuleValueTypeVoid;
@@ -756,6 +757,13 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
     }
     if (motionAd) {
         s.riskText = @"中：可选屏蔽——只关摇一摇/传感器互动跳转，不影响广告展示；不想禁用整类互动时也可用设置里的「摇一摇屏蔽」开关";
+    }
+    // 完整启动链路类上的请求/加载入口：这是「请求层拦截」——广告从未进入展示/计时/撤图
+    // 状态机，不会像跳过展示入口或把开关写 NO 那样卡在开屏 logo，是启动广告首选根除点。
+    if (FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(selector) &&
+        FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className)) {
+        s.explanation = @"请求层拦截：跳过开屏广告的加载/请求入口，素材、展示与倒计时状态机都不会启动，不经过展示入口，也不会残留启动图（启动广告首选根除点）。";
+        s.riskText = @"中：请求层拦截，建议单条启用并验证；若页面停留异常或仍残留启动图请停用";
     }
     return s;
 }

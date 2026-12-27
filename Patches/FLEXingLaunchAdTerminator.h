@@ -74,6 +74,13 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString * _Nullabl
 /// 纯字符串判定，与 tools/inference_mirror.py 的 is_launch_show_entry 严格对齐。
 BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString * _Nullable selector);
 
+/// 判定 selector 是否为「开屏请求/加载入口」（loadStartAdInfo / requestSplashAd /
+/// preloadStartAd / fetchStartAd 等：启动广告词 + load/request/preload/fetch/download，
+/// 且不含 show/present/display 展示动词）。
+/// 与展示入口不同，跳过请求入口时广告从未进入「展示 → 计时 → 撤启动图」状态机，
+/// 属于用户要优先尝试的「请求层拦截」，在耦合链路上也应保留为 Skip 建议。
+BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(NSString * _Nullable selector);
+
 /// 判定目标类（含最多 4 层非系统父类链）是否具备完整的启动广告状态机链路特征：
 /// 同类方法里既有开屏展示/请求入口（showStartADView: / loadStartAdInfo 等），又有
 /// 「广告语境 token + 计时/跳过/收尾伴随信号」的方法（adTimerOperate: /

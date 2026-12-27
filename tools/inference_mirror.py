@@ -805,20 +805,44 @@ def is_exit_critical_callback(cls_name: str, sel: str) -> bool:
 LAUNCH_SHOW_ENTRY_TOKENS = (
     "startad", "launchad", "splashad", "splashview", "kaipingad", "openscreenad", "startsplash",
 )
-LAUNCH_SHOW_ENTRY_VERBS = ("show", "present", "display", "load", "start", "request", "prepare")
+# 展示/状态编排动词（setupLaunchAd 属构建期安全 Skip 点，不在此列）。
+LAUNCH_SHOW_ENTRY_VERBS = ("show", "present", "display", "start", "prepare")
+# 请求/加载动词：跳过它们时广告从未进入展示/计时状态机，属于「请求层拦截」。
+LAUNCH_REQUEST_ENTRY_VERBS = ("load", "request", "preload", "fetch", "download")
+
+
+def is_launch_request_entry(sel: str) -> bool:
+    """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry 严格对齐。
+
+    开屏请求/加载入口（loadStartAdInfo / requestSplashAd / preloadStartAd 等）：
+    启动广告词 + load/request/preload/fetch/download，且不含 show/present/display。
+    在完整启动链路上这类 Skip 属于用户要优先尝试的「请求层拦截」：广告从未进入
+    「展示 → 计时 → 撤启动图」状态机，不会卡在开屏 logo。
+    """
+    if not isinstance(sel, str) or len(sel) < 8:
+        return False
+    low = sel.lower()
+    if not any(t in low for t in LAUNCH_SHOW_ENTRY_TOKENS):
+        return False
+    if any(v in low for v in ("show", "present", "display")):
+        return False
+    return any(v in low for v in LAUNCH_REQUEST_ENTRY_VERBS)
 
 
 def is_launch_show_entry(sel: str) -> bool:
     """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry 严格对齐（纯子串口径）。
 
-    识别开屏展示/请求入口及状态 setter（showStartADView / setShowingStartADView: /
-    loadStartAdInfo / showLaunchAd / showSplashAd 等）的「入口候选」标记；
+    识别开屏展示/状态入口及状态 setter（showStartADView / setShowingStartADView: /
+    setShowingStartAD: / showLaunchAd / showSplashAd 等）；请求/加载入口
+    （loadStartAdInfo 等）由 is_launch_request_entry 判定，不算展示入口。
     是否真的与宿主启动状态机耦合，须再结合 launch_state_machine_signals /
     ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 的类方法链路证据。
-    无条件 Skip 入口任何 App 都不自动推荐；ReturnValue/SetArgument 只排除耦合链路类，
-    简单开关型 App 靠这两条关广告有效。setupLaunchAd 属构建期安全 Skip 点，不在此列。
+    耦合类上的展示/状态入口与 setter 不自动推荐 Skip / 写 NO（会卡开屏 logo），
+    但请求/加载入口仍保留为 Skip 建议（请求层拦截）；简单开关型 App 照常放行。
     """
     if not isinstance(sel, str) or len(sel) < 8:
+        return False
+    if is_launch_request_entry(sel):
         return False
     low = sel.lower()
     if not any(t in low for t in LAUNCH_SHOW_ENTRY_TOKENS):
@@ -848,13 +872,16 @@ def launch_state_machine_signals(methods) -> dict:
     """与 ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 严格对齐的纯函数判据。
 
     返回 {"entry", "companion", "coupled"}：同类方法里既命中开屏展示/请求入口
-    （is_launch_show_entry），又命中「广告语境 token + 计时/跳过/收尾伴随信号」时，
-    认定该类处于完整启动状态机链路（coupled=True）：此时 Skip 展示入口或把展示开关
-    写 NO 会打断结束回调、卡在开屏 logo。简单开关型 App（只有 isShowingStartAD /
-    setShowingStartAD:）coupled=False，允许用 ReturnValue NO / SetArgument NO 干净关闭。
+    （is_launch_show_entry 或 is_launch_request_entry），又命中「广告语境 token +
+    计时/跳过/收尾伴随信号」时，认定该类处于完整启动状态机链路（coupled=True）。
+    此时 Skip 展示入口或把展示开关写 NO 会打断结束回调、卡在开屏 logo；
+    请求/加载入口（loadStartAdInfo）仍允许 Skip（请求层拦截）。
+    简单开关型 App（只有 isShowingStartAD / setShowingStartAD:）coupled=False，
+    允许用 ReturnValue NO / SetArgument NO 干净关闭。
     """
     lows = [str(m).lower() for m in (methods or [])]
-    entry = any(is_launch_show_entry(str(m)) for m in (methods or []))
+    entry = any(is_launch_show_entry(str(m)) or is_launch_request_entry(str(m))
+                for m in (methods or []))
     companion = any(any(a in s for a in LAUNCH_SM_AD_SCOPE) and
                     any(t in s for t in LAUNCH_SM_COMPANION) for s in lows)
     return {

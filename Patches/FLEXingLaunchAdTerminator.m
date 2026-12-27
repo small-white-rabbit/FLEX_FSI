@@ -2001,26 +2001,52 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsSetterName(NSString *selector) {
     return (c >= 'A' && c <= 'Z');
 }
 
+/// 开屏/启动广告命名 token（展示入口与请求入口共用）。
+static const char * const kLATLaunchEntryTokens[] = {
+    "startad", "launchad", "splashad", "splashview", "kaipingad", "openscreenad", "startsplash"
+};
+
+static BOOL FLEXingLATSelectorHasAnyToken(NSString *selector, const char * const *tokens, size_t count) {
+    NSString *lower = selector.lowercaseString;
+    for (size_t i = 0; i < count; i++) {
+        if (tokens[i] && [lower containsString:[NSString stringWithUTF8String:tokens[i]]]) return YES;
+    }
+    return NO;
+}
+
+BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(NSString *selector) {
+    if (selector.length < 8) return NO;
+    if (!FLEXingLATSelectorHasAnyToken(selector, kLATLaunchEntryTokens,
+                                       sizeof(kLATLaunchEntryTokens) / sizeof(kLATLaunchEntryTokens[0]))) {
+        return NO;
+    }
+    NSString *lower = selector.lowercaseString;
+    // 展示动词优先：showSplashAd / presentSplashAd 属于展示入口，不是请求入口。
+    if ([lower containsString:@"show"] || [lower containsString:@"present"] ||
+        [lower containsString:@"display"]) {
+        return NO;
+    }
+    static const char * const requestVerbs[] = {"load", "request", "preload", "fetch", "download"};
+    for (size_t i = 0; i < sizeof(requestVerbs) / sizeof(requestVerbs[0]); i++) {
+        if ([lower containsString:[NSString stringWithUTF8String:requestVerbs[i]]]) return YES;
+    }
+    return NO;
+}
+
 BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString *selector) {
     if (selector.length < 8) return NO;
-    NSString *lower = selector.lowercaseString;
-    static NSArray<NSString *> *launchTokens;
-    static NSArray<NSString *> *entryVerbs;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        launchTokens = @[@"startad", @"launchad", @"splashad", @"splashview",
-                         @"kaipingad", @"openscreenad", @"startsplash"];
-        // 只认展示/请求/加载编排动词：setupLaunchAd 属于「构建期」安全 Skip 点，不在此列。
-        entryVerbs = @[@"show", @"present", @"display", @"load", @"start",
-                       @"request", @"prepare"];
-    });
-    BOOL launchNamed = NO;
-    for (NSString *t in launchTokens) {
-        if ([lower containsString:t]) { launchNamed = YES; break; }
+    // 请求/加载入口（loadStartAdInfo / requestSplashAd / preloadStartAd）是「请求层」，
+    // 跳过它广告根本不会进入展示/计时状态机，不会卡启动图；它不属于展示入口。
+    if (FLEXingLaunchAdTerminatorSelectorIsLaunchRequestEntry(selector)) return NO;
+    if (!FLEXingLATSelectorHasAnyToken(selector, kLATLaunchEntryTokens,
+                                       sizeof(kLATLaunchEntryTokens) / sizeof(kLATLaunchEntryTokens[0]))) {
+        return NO;
     }
-    if (!launchNamed) return NO;
-    for (NSString *v in entryVerbs) {
-        if ([lower containsString:v]) return YES;
+    NSString *lower = selector.lowercaseString;
+    // 展示/状态编排动词：setupLaunchAd 属于「构建期」安全 Skip 点，不在此列。
+    static const char * const displayVerbs[] = {"show", "present", "display", "start", "prepare"};
+    for (size_t i = 0; i < sizeof(displayVerbs) / sizeof(displayVerbs[0]); i++) {
+        if ([lower containsString:[NSString stringWithUTF8String:displayVerbs[i]]]) return YES;
     }
     return NO;
 }
