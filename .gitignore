@@ -21,3 +21,5 @@ __pycache__/
 _re_abc/
 # 本地规则导出 / 分析输出不入库
 /output/
+# 本地搜集的第三方 .deb：通过 tools/publish_extras.sh 镜像发布到 gh-pages 的 extras/ 子源，不入 main
+/extras/

@@ -2677,6 +2677,29 @@ def main() -> int:
         again = {p.relative_to(out_repo).as_posix(): p.read_bytes()
                  for p in out_repo.rglob("*") if p.is_file()}
         check(snapshot == again, "build_repo 重复生成不幂等（会产生无意义的 gh-pages 提交）")
+
+        # extras 子源：--keep 0 保留全部版本；主源入口页自动发现子源并给出链接
+        site_dir = tmp_repo / "site"
+        with _contextlib.redirect_stdout(_io.StringIO()):
+            br.main(["--repo-dir", str(site_dir / "extras"), "--keep", "0",
+                     "--add", str(tmp_repo / "com.test.p_1.0_iphoneos-arm64e.deb"),
+                     "--add", str(tmp_repo / "com.test.p_1.1_iphoneos-arm64e.deb"),
+                     "--repo-url", "https://example.github.io/FLEX_FSI/extras/",
+                     "--page-title", "FlexPatch 额外插件源"])
+        sub_packages = (site_dir / "extras" / "Packages").read_text(encoding="utf-8")
+        check(sub_packages.count("Package: com.test.p") == 2,
+              "build_repo --keep 0 应保留同一插件的全部版本")
+        with _contextlib.redirect_stdout(_io.StringIO()):
+            br.main(["--repo-dir", str(site_dir), "--keep", "2",
+                     "--add", str(tmp_repo / "com.test.p_2.0_iphoneos-arm64.deb"),
+                     "--repo-url", "https://example.github.io/FLEX_FSI/"])
+        root_html = (site_dir / "index.html").read_text(encoding="utf-8")
+        check("其他源" in root_html and 'href="extras/"' in root_html and
+              "https://example.github.io/FLEX_FSI/extras/" in root_html,
+              "主源入口页缺少 extras 子源入口链接")
+        sub_html = (site_dir / "extras" / "index.html").read_text(encoding="utf-8")
+        check("其他源" not in sub_html and "FlexPatch 额外插件源" in sub_html,
+              "extras 子源入口页不应再嵌套「其他源」或丢失自定义标题")
     finally:
         _shutil.rmtree(tmp_repo, ignore_errors=True)
 
@@ -2692,6 +2715,21 @@ def main() -> int:
           "两个构建工作流缺少发布越狱源（gh-pages）步骤")
     check("https://small-white-rabbit.github.io/FLEX_FSI/" in readme_text,
           "README 缺少越狱源地址")
+
+    publish_extras_sh = (ROOT / "tools/publish_extras.sh").read_text(encoding="utf-8")
+    gitignore_text = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    check("\r\n" not in publish_extras_sh and "publish_repo.sh" in publish_extras_sh and
+          "--mirror" in publish_extras_sh and "--subdir" in publish_extras_sh and
+          "--refresh" in publish_extras_sh and
+          "REPO_KEEP=0" in publish_extras_sh and "gh auth token" in publish_extras_sh,
+          "publish_extras.sh 必须保持 LF，并通过 publish_repo.sh 镜像发布 extras 子源（keep 0 + gh 令牌兜底）")
+    check("--subdir" in publish_sh and "--mirror" in publish_sh and "--allow-empty" in publish_sh and
+          "--refresh" in publish_sh and "MIRROR_DIR" in publish_sh and "core.autocrlf false" in publish_sh,
+          "publish_repo.sh 缺少 --subdir / --mirror / --allow-empty / --refresh 子源支持")
+    check("/extras/" in gitignore_text, ".gitignore 未忽略本地 extras/ 文件夹")
+    check("publish_extras.sh" in readme_text and
+          "https://small-white-rabbit.github.io/FLEX_FSI/extras/" in readme_text,
+          "README 缺少 extras 子源发布说明")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0

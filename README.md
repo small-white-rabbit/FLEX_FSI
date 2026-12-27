@@ -493,6 +493,26 @@ https://small-white-rabbit.github.io/FLEX_FSI/
 
 > 安装前建议使用 Release 中的 `SHA256SUMS` 校验文件。
 
+### 往源里加自己搜集的插件（extras 子源）
+
+想把自己搜集的第三方 `.deb` 也放进同一个 Pages 站点，用独立的 `extras` 子源（不影响 FlexPatch 主源和 CI 自动发布）：
+
+1. 把 `.deb` 放进仓库根目录的 `extras/` 文件夹（可建子目录分类；该目录已 `.gitignore`，不会进 `main` 分支）。
+2. 在本机执行（需要已登录 `gh`，或设置 `REPO_PUSH_TOKEN`）：
+
+   ```bash
+   tools/publish_extras.sh
+   ```
+
+3. 手机上在 Sileo / Zebra 添加第二个源：`https://small-white-rabbit.github.io/FLEX_FSI/extras/`（入口页 <https://small-white-rabbit.github.io/FLEX_FSI/extras/>）。
+
+- **镜像同步**：`extras/` 里有什么，源里就有什么；删掉某个 `.deb` 再跑一次脚本即从源下架；删空后加 `--allow-empty` 可整体移除 `extras` 子源。
+- **全部版本保留**：`publish_extras.sh` 以 `--keep 0` 发布，同一插件的多个版本都保留，方便在 Sileo / Zebra 里降级。
+- **按架构匹配**：`Architecture: iphoneos-arm64e` 给 roothide 设备、`iphoneos-arm64` 给 rootless 设备、`iphoneos-arm` 是 rootful 包（rootless / roothide 设备装不了，别混进去）。
+- 主源入口页会自动发现 `extras/` 并在「其他源」卡片里给出链接；主源 CI 发布只重建根目录索引，不会动 `extras/`。
+- 想把某个 deb 直接混进主源（例如自编译的 FlexPatch 变体）：`REPO_PUSH_TOKEN=$(gh auth token) tools/publish_repo.sh path/to/xxx.deb`，会出现在主源里，受每包保留最新 2 个版本约束。
+- 注意：deb 的 `postinst` 以 root 运行，只放你信任来源的包。
+
 ---
 
 ## 快速上手
@@ -597,7 +617,7 @@ FLEX_FSI/
 ├── Docs/SMART_PACKS.md          # 智能扩展包格式、运行原理与构建说明
 ├── Docs/OPEN_WITH_FLEXING.md    # 「用 FLEXing 打开」导入链路设计
 ├── Docs/FLEXingRules-8个应用-示例.json  # 8 个 App 的 FLEXing 方法规则 JSON 示例
-├── tools/                       # FLEX 补丁、补丁应用脚本、plist / 扩展包构建、越狱源发布（build_repo.py / publish_repo.sh）与测试脚本
+├── tools/                       # FLEX 补丁、补丁应用脚本、plist / 扩展包构建、越狱源发布（build_repo.py / publish_repo.sh / publish_extras.sh）与测试脚本
 ├── libflex/                     # FLEX 子模块（vendored）与 libFLEX 包装
 ├── libreflex/                   # Reflex 子模块（vendored）
 ├── Licenses/                    # 第三方许可证
@@ -619,6 +639,7 @@ FLEX_FSI/
 
 - roothide 工作流在 push 时**自动发布 Release**（tag `roothide-v<版本>-r<run 号>`，`make_latest: true`）；手动触发由 `publish_release` 开关控制（默认开启）。rootless 手动发布 tag 为 `rootless-<run 号>`。
 - 两个工作流在发布 Release 之后执行 `tools/publish_repo.sh`：把 deb 推到 `gh-pages` 分支，用 `tools/build_repo.py` 重建 Sileo / Zebra 源（`Packages` / `Packages.gz` / `Packages.bz2` / `Release` / `index.html`，每个包保留最新 2 个版本）。GitHub Pages 源为 `gh-pages` 分支根目录，地址 `https://small-white-rabbit.github.io/FLEX_FSI/`；并发发布 push 被拒时会自动重新拉取重试。
+- 个人搜集的第三方插件由本机 `tools/publish_extras.sh` 镜像发布到 `gh-pages` 的 `extras/` 子目录（源地址 `https://small-white-rabbit.github.io/FLEX_FSI/extras/`），与 CI 发布的主源互不干扰，见[往源里加自己搜集的插件](#往源里加自己搜集的插件extras-子源)。
 - rootful 包不提供现成工作流，按[从源码构建](#从源码构建)在本地用 `THEOS_PACKAGE_SCHEME=` 构建。
 - 清理历史构建产物可用 `tools/cleanup-github-builds.sh`（默认 DRY-RUN，`APPLY=1` 才真正删除，需要已登录的 `gh`）。
 

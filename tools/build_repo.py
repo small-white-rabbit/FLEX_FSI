@@ -407,6 +407,7 @@ footer a {{ color: var(--accent); text-decoration: none; }}
 {packages_html}
   </section>
 
+{subsources_html}
   <section class="card">
     <h2>说明</h2>
     <ul class="notes">
@@ -472,12 +473,33 @@ def _human_size(num: int) -> str:
     return "%d B" % num
 
 
+def detect_sub_repos(repo_dir: Path) -> List[Tuple[str, str]]:
+    """发现同一站点下独立维护的子源（含 Packages + Release 的子目录），返回 (目录名, Label)。"""
+    found: List[Tuple[str, str]] = []
+    for child in sorted(repo_dir.iterdir()):
+        if not child.is_dir() or child.name.startswith(".") or child.name == DEBS_SUBDIR:
+            continue
+        if not ((child / "Packages").is_file() and (child / "Release").is_file()):
+            continue
+        label = child.name
+        try:
+            for line in (child / "Release").read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("Label:"):
+                    label = line.split(":", 1)[1].strip() or child.name
+                    break
+        except OSError:
+            pass
+        found.append((child.name, label))
+    return found
+
+
 def render_index(
     entries: List[DebEntry],
     repo_url: str,
     source_url: str,
     title: str,
     subtitle: str,
+    subsources: List[Tuple[str, str]] = None,
 ) -> str:
     by_pkg: "OrderedDict[str, List[DebEntry]]" = OrderedDict()
     for entry in sorted(entries, key=lambda e: e.package):
@@ -537,6 +559,32 @@ def render_index(
     if not blocks:
         blocks.append('    <p class="hint">暂无包。</p>')
 
+    subsources_html = ""
+    if subsources:
+        sub_links = []
+        sub_urls = []
+        for sub_name, sub_label in subsources:
+            sub_links.append(
+                '      <a class="btn" href="%s/">%s</a>'
+                % (html.escape(sub_name, quote=True), html.escape(sub_label))
+            )
+            sub_urls.append(
+                "      <div><code>%s%s/</code></div>"
+                % (html.escape(repo_url), html.escape(sub_name))
+            )
+        subsources_html = (
+            '  <section class="card">\n'
+            '    <h2>其他源</h2>\n'
+            '    <p class="hint">同一站点下还有独立维护的其他源，在 Sileo / Zebra 里单独添加：</p>\n'
+            '    <div class="buttons">\n'
+            + "\n".join(sub_links)
+            + "\n    </div>\n"
+            '    <div class="files" style="margin-top:10px">\n'
+            + "\n".join(sub_urls)
+            + "\n    </div>\n"
+            "  </section>\n"
+        )
+
     escaped_url = html.escape(repo_url, quote=True)
     sileo_link = "sileo://source/%s" % escaped_url
     zebra_link = "zbra://sources/add/%s" % escaped_url
@@ -552,6 +600,7 @@ def render_index(
         sileo_link=sileo_link,
         zebra_link=zebra_link,
         packages_html="\n".join(blocks),
+        subsources_html=subsources_html,
         footer_html=footer_html,
     )
 
@@ -589,7 +638,9 @@ def sync_repo(args: argparse.Namespace) -> Tuple[List[DebEntry], List[str], int]
     if not entries:
         raise SystemExit("[repo] no .deb found in %s" % debs_dir)
 
-    keep = max(1, int(args.keep))
+    keep = int(args.keep)
+    if keep < 0:
+        raise SystemExit("[repo] --keep must be >= 0 (0 keeps every version)")
     groups: Dict[Tuple[str, str], List[DebEntry]] = defaultdict(list)
     for entry in entries:
         groups[(entry.package, entry.arch)].append(entry)
@@ -609,8 +660,13 @@ def sync_repo(args: argparse.Namespace) -> Tuple[List[DebEntry], List[str], int]
             return -1 if a.path.name > b.path.name else 1
 
         group.sort(key=cmp_to_key(_cmp))
-        kept.extend(group[:keep])
-        for stale in group[keep:]:
+        if keep > 0:
+            kept.extend(group[:keep])
+            stale_group = group[keep:]
+        else:
+            kept.extend(group)
+            stale_group = []
+        for stale in stale_group:
             try:
                 stale.path.unlink()
             except OSError:
@@ -645,12 +701,14 @@ def sync_repo(args: argparse.Namespace) -> Tuple[List[DebEntry], List[str], int]
     repo_url = args.repo_url.strip()
     if repo_url and not repo_url.endswith("/"):
         repo_url += "/"
+    subsources = detect_sub_repos(repo_dir)
     index_html = render_index(
         kept,
         repo_url=repo_url,
         source_url=args.source_url.strip(),
         title=args.page_title,
         subtitle=args.page_subtitle,
+        subsources=subsources,
     )
     (repo_dir / "index.html").write_text(index_html, encoding="utf-8", newline="\n")
 
@@ -680,8 +738,9 @@ def main(argv: List[str] = None) -> int:
     args = parser.parse_args(argv)
 
     kept, removed, keep = sync_repo(args)
-    print("[repo] kept %d package file(s) (keep=%d per package/arch), pruned %d old file(s)"
-          % (len(kept), keep, len(removed)))
+    keep_text = "all" if keep == 0 else str(keep)
+    print("[repo] kept %d package file(s) (keep=%s per package/arch), pruned %d old file(s)"
+          % (len(kept), keep_text, len(removed)))
     for entry in kept:
         print("  - %s %s %s (%s)" % (entry.package, entry.version, entry.arch, entry.path.name))
     for name in removed:
