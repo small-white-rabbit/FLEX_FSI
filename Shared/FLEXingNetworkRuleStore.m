@@ -624,7 +624,12 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
         NSString *owner = mirror[@"bundle"];
         if (owner.length == 0 || [replacedBundles containsObject:owner]) continue;
         [replacedBundles addObject:owner];
-        if ([store _replaceOverridesLockedForBundle:owner map:mirror[@"overrides"]]) anyChange = YES;
+        // mirror[@"overrides"] 是完整的 appOverrides 表（bundle -> {ruleKey: bool}），
+        // 这里只取属主 App 自己的那一份；之前把整表传进去，value 全是字典，
+        // _replaceOverridesLockedForBundle: 识别不出 bool 会当成空表，把该 App 的覆盖整份清掉。
+        id overridesTable = mirror[@"overrides"];
+        id ownerMap = [overridesTable isKindOfClass:NSDictionary.class] ? overridesTable[owner] : nil;
+        if ([store _replaceOverridesLockedForBundle:owner map:ownerMap]) anyChange = YES;
     }
 
     // 所有镜像在内存里合并完只落盘一次、广播一次，避免 N 个镜像触发 N 轮写盘 + Darwin 通知风暴。
@@ -1498,6 +1503,11 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
     if (bundle.length == 0) return NO;
     NSMutableDictionary<NSString *, NSNumber *> *rebuilt = [NSMutableDictionary dictionary];
+    // 兼容调用方传完整 appOverrides 表（bundle -> {ruleKey: bool}）或只传该 App 的 map。
+    if ([json isKindOfClass:NSDictionary.class] && ((NSDictionary *)json)[bundle] &&
+        [((NSDictionary *)json)[bundle] isKindOfClass:NSDictionary.class]) {
+        json = ((NSDictionary *)json)[bundle];
+    }
     if ([json isKindOfClass:NSDictionary.class]) {
         for (id ruleKey in (NSDictionary *)json) {
             if (![ruleKey isKindOfClass:NSString.class]) continue;

@@ -307,7 +307,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section != [self rulesSectionIndex]) return nil;
-    return @"这里列出对当前 App 生效的全部网络规则（本地规则 + 已启用订阅，含全局规则与该 App 专属规则）。每条可像方法规则一样独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。点行可编辑（订阅规则只读但可删除），本地规则与订阅规则都支持左滑删除，右上角「选择」可批量启用 / 停用 / 删除；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。";
+    return @"这里列出对当前 App 生效的全部网络规则（本地规则 + 已启用订阅，含全局规则与该 App 专属规则）。每条可像方法规则一样独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。点行可编辑（订阅规则只读但可删除），本地规则与订阅规则都支持左滑删除，右上角「选择」可批量启用 / 停用 / 删除；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。若这里大量规则显示停用、而管理端「网络规则」总列表里是开启的，说明当前 App 存有「仅此 App 停用」覆盖：点右上角「选择」→ 全选 →「启用」即可清除覆盖并恢复跟随全局 / 订阅开关。";
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
