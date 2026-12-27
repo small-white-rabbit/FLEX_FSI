@@ -10,6 +10,7 @@
 #include <math.h>
 #import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingConfig.h"
+#import "../Shared/FLEXingNetworkRuleStore.h"
 #import "../Patches/FLEXingRuleStore.h"
 #import "../Patches/FLEXingRuleModel.h"
 
@@ -394,6 +395,8 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_selectedIconsChanged:)
                                                     name:FLEXingManagerRulesDidSyncNotification object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_selectedIconsChanged:)
+                                                    name:FLEXingNetworkRuleStoreDidChangeNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_selectedIconsChanged:)
                                                     name:UIApplicationDidBecomeActiveNotification object:nil];
     });
     // 首轮同步交给首页刷新（后台读完规则后统一执行），避免启动阶段主线程提前触发
@@ -414,6 +417,10 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
     NSMutableSet<NSString *> *ruleBundles = [NSMutableSet set];
     for (FLEXingRule *rule in [[FLEXingRuleStore sharedStore] allLocalRules]) {
         if (rule.bundleIdentifier.length) [ruleBundles addObject:rule.bundleIdentifier];
+    }
+    // 任一规则即可保留图标：只有专属网络规则的 App 也在首页 / 测试台展示，不能当成已取消选择清掉缓存。
+    for (NSString *bundleID in [[FLEXingNetworkRuleStore sharedStore] allScopedBundleIdentifiers] ?: @[]) {
+        if (bundleID.length > 0) [ruleBundles addObject:bundleID];
     }
     dispatch_async(FLEXingIconDiskQueue, ^{
         NSMutableSet<NSString *> *retained = [ruleBundles mutableCopy];

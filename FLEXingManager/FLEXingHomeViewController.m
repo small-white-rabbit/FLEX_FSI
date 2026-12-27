@@ -288,6 +288,9 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
 @property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *ruleCountsByBundle;
 /// bundleID → 该应用下「已启用」的规则数（1.7.28：0 规则的勾选项也要显示）。
 @property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *enabledRuleCountsByBundle;
+/// 有专属网络规则（appScope == 该 App）的 bundleID 集合：只加网络规则的 App 也算「有规则」，
+/// 进入已添加应用列表并补登记补丁授权；全局网络规则不绑定具体 App，不参与。
+@property (nonatomic, copy) NSSet<NSString *> *networkRuleBundles;
 /// 应用图标缓存，避免每次刷新都重新取图。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *iconCache;
 /// 占位图缓存（应用名首字），真实图标后台加载完成前先显示。
@@ -426,6 +429,17 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
             enabledCounts[bundleID] = @([enabledCounts[bundleID] integerValue] + 1);
         }
     }
+
+    // 「有规则」口径 = 方法规则 ∪ 专属网络规则：任一存在即可进入已添加应用列表并补登记补丁授权，
+    // 否则只有网络规则的 App 不会出现在列表里，注入侧也可能因未授权而加载不到去广告规则。
+    // 只认作用域绑定到具体 App 的网络规则（全局规则不绑定 App，不扩大范围）。
+    NSMutableSet<NSString *> *networkRuleBundles = [NSMutableSet set];
+    for (NSString *bundleID in [[FLEXingNetworkRuleStore sharedStore] allScopedBundleIdentifiers] ?: @[]) {
+        if (![bundleID isKindOfClass:NSString.class] || bundleID.length == 0) continue;
+        [networkRuleBundles addObject:bundleID];
+        if (![ruleBundles containsObject:bundleID]) [ruleBundles addObject:bundleID];
+    }
+    self.networkRuleBundles = [networkRuleBundles copy];
 
     // 1.7.28 兼容迁移：注入侧改成「必须显式授权」后，历史上「有规则但
     // Applications 里没条目」的 App 会失去授权。这里统一补登记（幂等、无新增时不写盘）。
@@ -928,8 +942,13 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     BOOL masterEnabled = FLEXingHomeMasterEnabled(bundleID);
     NSString *state = masterEnabled ? @"已启用" : @"未启用";
     if (ruleCount == 0) {
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · 尚未添加规则 · %@",
-                                     state, bundleID];
+        if ([self.networkRuleBundles containsObject:bundleID]) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · 仅网络规则 · %@",
+                                         state, bundleID];
+        } else {
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · 尚未添加规则 · %@",
+                                         state, bundleID];
+        }
     } else {
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %ld 条规则（%ld 启用）· %@",
                                      state, (long)ruleCount, (long)enabledCount, bundleID];

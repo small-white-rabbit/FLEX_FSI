@@ -1946,6 +1946,17 @@ def main() -> int:
           "if (!queryChanged && !hitsChanged) return;" in ns_child_m and
           "if (queryChanged && self.onCountsChanged) self.onCountsChanged();" in ns_child_m,
           "网络规则子页未合并搜索刷新 / 未预计算搜索文本（每次按键重复刷新回归）")
+    # 「有规则」= 方法规则 ∪ 专属网络规则：任一存在即可进入测试台滚轮 / 首页已添加应用 / 应用选择「已选择」；
+    # 全局网络规则（作用域为空 / * / all）不绑定具体 App，不得扩大范围把所有 App 都算进来。
+    home_m = (ROOT / "FLEXingManager/FLEXingHomeViewController.m").read_text(encoding="utf-8")
+    apps_m = (ROOT / "FLEXingManager/FLEXingAppsViewController.m").read_text(encoding="utf-8")
+    loader_m = (ROOT / "FLEXingManager/FLEXingAppIconLoader.m").read_text(encoding="utf-8")
+    check("for (NSString *scope in [networkStore allScopedBundleIdentifiers] ?: @[])" in patch_list_m and
+          "for (NSString *bundleID in [[FLEXingNetworkRuleStore sharedStore] allScopedBundleIdentifiers] ?: @[])" in home_m and
+          "[bundlesWithRules unionSet:self.scopedNetworkBundles];" in apps_m and
+          "for (NSString *bundleID in [[FLEXingNetworkRuleStore sharedStore] allScopedBundleIdentifiers] ?: @[])" in loader_m and
+          "name:FLEXingNetworkRuleStoreDidChangeNotification object:nil];" in loader_m,
+          "只有网络规则的 App 未按「任一规则即可」进入测试台滚轮 / 首页 / 应用选择 / 图标缓存")
     check("[header systemLayoutSizeFittingSize:" not in patch_list_m and
           "- (CGFloat)headerHeightForWidth:(CGFloat)width" in patch_list_m and
           "- (void)updateHeaderHeightIfNeeded" in patch_list_m and

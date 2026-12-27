@@ -12,6 +12,7 @@
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingAppConfig.h"
 #import "../Shared/FLEXingPathSearch.h"
+#import "../Shared/FLEXingNetworkRuleStore.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <sys/sysctl.h>
 
@@ -41,6 +42,9 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 @property (nonatomic, copy) NSArray<FLEXingAppInfo *> *allApplications;
 @property (nonatomic, copy) NSArray<FLEXingAppInfo *> *visibleApplications;
 @property (nonatomic, copy) NSSet<NSString *> *bundlesWithRules;
+/// 专属网络规则 App 缓存（按 store.revision 失效），避免每次按键过滤都重扫规则。
+@property (nonatomic, copy) NSSet<NSString *> *scopedNetworkBundles;
+@property (nonatomic, assign) NSUInteger scopedNetworkRevision;
 @property (nonatomic, strong) NSSet<NSString *> *runningBundleIdentifiers;
 
 // 主线程内存快照，避免每次过滤都对磁盘做数百次同步读取。
@@ -383,6 +387,15 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
     for (FLEXingRule *rule in [[FLEXingRuleStore sharedStore] allLocalRules]) {
         if (rule.bundleIdentifier.length > 0) [bundlesWithRules addObject:rule.bundleIdentifier];
     }
+    // 任一规则即可算「有规则」：方法规则之外，专属网络规则（appScope == 该 App）同样计入；
+    // 全局网络规则不绑定具体 App，不参与，避免把所有 App 都扩成已选择。
+    FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
+    NSUInteger networkRevision = networkStore.revision;
+    if (!self.scopedNetworkBundles || self.scopedNetworkRevision != networkRevision) {
+        self.scopedNetworkBundles = [NSSet setWithArray:[networkStore allScopedBundleIdentifiers] ?: @[]];
+        self.scopedNetworkRevision = networkRevision;
+    }
+    [bundlesWithRules unionSet:self.scopedNetworkBundles];
     self.bundlesWithRules = bundlesWithRules;
 
     NSMutableArray<FLEXingAppInfo *> *filtered = [NSMutableArray arrayWithCapacity:self.allApplications.count];

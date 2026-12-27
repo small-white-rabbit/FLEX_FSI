@@ -1535,11 +1535,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         }
     }
     // 作用域为具体 App 的网络规则，其 App 也进入滚轮（否则只有网络规则的 App 无法在此切换查看）。
+    // 方法规则或专属网络规则任一存在即可进滚轮；全局网络规则（作用域为空 / * / all）不绑定具体 App，
+    // 不参与，避免把所有 App 都扩进来。用 store 的轻量作用域列表，不再整份拷贝规则对象。
     FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
-    for (FLEXingNetworkRule *rule in [networkStore allDisplayRules] ?: @[]) {
-        NSString *scope = [(rule.appScope ?: @"") stringByTrimmingCharactersInSet:
-                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (scope.length == 0 || [scope isEqualToString:@"*"] || [scope isEqualToString:@"all"]) continue;
+    for (NSString *scope in [networkStore allScopedBundleIdentifiers] ?: @[]) {
+        if (![scope isKindOfClass:NSString.class] || scope.length == 0) continue;
         if (![ruleBundles containsObject:scope]) {
             [ruleBundles addObject:scope];
             [ruleOrder addObject:scope];
