@@ -7,6 +7,7 @@
 #import "FLEXingNetworkProbe.h"
 #import "FLEXingNetworkFilterRuntime.h"
 #import "Shared/FLEXingNetworkRuleStore.h"
+#import "Shared/FLEXingConfig.h"
 #import "Shared/FLEXingNetworkRuleModel.h"
 #import "FLEXingUIStyle.h"
 #import "FLEXingNoticePanel.h"
@@ -27,6 +28,7 @@
 @property (nonatomic, assign) uint64_t lastProbeVersion;
 /// 本页可见期间才开启探测采集（与网络规则页共用引用计数）。
 @property (nonatomic, assign) BOOL observingProbe;
+@property (nonatomic) NSUInteger diagnosticReloadCount;
 /// 每次重算缓存的命中统计：@{@"block": N, @"allow": N, @"miss": N}。
 @property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *verdictCounts;
 @property (nonatomic, strong, nullable) NSTimer *refreshTimer;
@@ -298,8 +300,18 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 #pragma mark - 数据
 
 - (void)reloadFromDiskAndRefresh {
+    NSUInteger attempt = self.diagnosticReloadCount;
+    if (attempt < 2) self.diagnosticReloadCount++;
+    BOOL trace = attempt < 2;
+    CFTimeInterval start = trace ? NSProcessInfo.processInfo.systemUptime : 0;
+    if (trace) FLEXingTraceLaunch(@"panel.net.reload.begin", @"");
     [[FLEXingNetworkRuleStore sharedStore] reloadFromDisk];
+    if (trace) FLEXingTraceLaunch(@"panel.net.reload.disk.done", [NSString stringWithFormat:@"ms=%.0f",
+        (NSProcessInfo.processInfo.systemUptime - start) * 1000.0]);
     [self refreshSnapshotReloadRules:NO];
+    if (trace) FLEXingTraceLaunch(@"panel.net.reload.done", [NSString stringWithFormat:@"ms=%.0f rules=%lu entries=%lu",
+        (NSProcessInfo.processInfo.systemUptime - start) * 1000.0,
+        (unsigned long)self.effectiveRules.count, (unsigned long)self.entries.count]);
 }
 
 - (void)refreshSnapshotReloadRules:(BOOL)force {

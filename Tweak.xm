@@ -480,6 +480,47 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
 }
 
 %group FLEXingUI
+
+// MARK: - Ads/Net 触摸投递诊断
+%hook UIApplication
+- (void)sendEvent:(UIEvent *)event {
+    if (event && event.type == UIEventTypeTouches && initialized) {
+        UIWindow *flexWindow = FLEXingCurrentFLEXWindow();
+        UIViewController *presented = flexWindow.rootViewController.presentedViewController;
+        if ([presented isKindOfClass:UINavigationController.class]) {
+            UIViewController *root = ((UINavigationController *)presented).viewControllers.firstObject;
+            const char *name = root ? object_getClassName(root) : "";
+            NSString *panel = strcmp(name, "FLEXingGlobalAdScoutController") == 0 ? @"ads" :
+                strcmp(name, "FLEXingNetworkMonitorController") == 0 ? @"net" : nil;
+            if (panel) {
+                static __weak UIViewController *lastPanel;
+                static NSUInteger count;
+                if (lastPanel != presented) {
+                    lastPanel = presented;
+                    count = 0;
+                }
+                if (count < 4) {
+                    for (UITouch *touch in event.allTouches) {
+                        if (touch.phase != UITouchPhaseBegan) continue;
+                        count++;
+                        UIWindow *window = touch.window;
+                        UIView *view = touch.view;
+                        UIView *panelView = presented.viewIfLoaded;
+                        FLEXingTraceLaunch(@"panel.touch.began", [NSString stringWithFormat:
+                            @"panel=%@ n=%lu window=%@ view=%@ inPanel=%d flexKey=%d",
+                            panel, (unsigned long)count, window ? NSStringFromClass(window.class) : @"none",
+                            view ? NSStringFromClass(view.class) : @"none",
+                            panelView && [view isDescendantOfView:panelView], flexWindow.isKeyWindow]);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    %orig;
+}
+%end
+
 %hook UIWindow
 - (BOOL)_shouldCreateContextAsSecure {
     if (isFLEXingManagerProcess()) {

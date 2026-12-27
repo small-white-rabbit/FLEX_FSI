@@ -6,6 +6,7 @@
 #import "FLEXingRuleBridge.h"
 #import <UIKit/UIKit.h>
 #import "../Shared/FLEXingUIStyle.h"
+#import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingNavigationController.h"
 #import "FLEXingRuleEditorController.h"
 #import "FLEXingRuleInstaller.h"
@@ -2710,6 +2711,28 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
     });
 }
 
+// MARK: - Ads/Net 弹窗诊断
+static void FLEXingPresentToolbarPanel(UIViewController *host, UINavigationController *nav, NSString *panel) {
+    CFTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    FLEXingTraceLaunch(@"panel.present.begin", [NSString stringWithFormat:@"panel=%@ key=%d", panel, host.viewIfLoaded.window.isKeyWindow]);
+    [host presentViewController:nav animated:YES completion:^{
+        UIWindow *window = nav.viewIfLoaded.window;
+        FLEXingTraceLaunch(@"panel.present.done", [NSString stringWithFormat:
+            @"panel=%@ ms=%.0f window=%@ key=%d interactive=%d", panel,
+            (NSProcessInfo.processInfo.systemUptime - start) * 1000.0,
+            window ? NSStringFromClass(window.class) : @"none", window.isKeyWindow, nav.viewIfLoaded.userInteractionEnabled]);
+    }];
+    FLEXingTraceLaunch(@"panel.present.return", panel);
+    __weak UINavigationController *weakNav = nav;
+    CFTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 2.0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        UIWindow *window = weakNav.viewIfLoaded.window;
+        if (!window) return;
+        FLEXingTraceLaunch(@"panel.main.probe", [NSString stringWithFormat:@"panel=%@ delayMs=%.0f key=%d",
+            panel, (NSProcessInfo.processInfo.systemUptime - deadline) * 1000.0, window.isKeyWindow]);
+    });
+}
+
 // ─── 全局广告探索入口（FLEX 底部工具栏「ads」）────────────────────────────────
 
 + (void)presentGlobalAdScoutFromHost:(UIViewController *)host {
@@ -2729,7 +2752,7 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
     UIViewController *scout = [FLEXingGlobalAdScoutController scoutController];
     UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:scout];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
-    [host presentViewController:nav animated:YES completion:nil];
+    FLEXingPresentToolbarPanel(host, nav, @"ads");
 }
 
 // ─── 网络监控入口（FLEX 底部工具栏「net」）────────────────────────────────────
@@ -2750,7 +2773,7 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
         [[FLEXingNetworkMonitorController alloc] initForCurrentBundle];
     UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:monitor];
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
-    [host presentViewController:nav animated:YES completion:nil];
+    FLEXingPresentToolbarPanel(host, nav, @"net");
 }
 
 @end

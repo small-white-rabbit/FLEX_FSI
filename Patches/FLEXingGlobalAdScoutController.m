@@ -5664,6 +5664,7 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 @property (nonatomic) BOOL scanning;
 @property (nonatomic) BOOL scanCancelled;
 @property (nonatomic) FLEXingScoutStage scanStage;
+@property (nonatomic) NSInteger diagnosticScanStage;
 @property (nonatomic) NSInteger scanCursor;
 @property (nonatomic) NSTimeInterval scanStart;
 @property (nonatomic) NSInteger scanTextBudget;
@@ -5777,6 +5778,7 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 }
 
 - (void)_startScan {
+    FLEXingTraceLaunch(@"panel.ads.scan.begin", @"");
     self.bundleID = NSBundle.mainBundle.bundleIdentifier ?: @"";
     self.appVersion = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"";
     CGRect screen = UIScreen.mainScreen.bounds;
@@ -5787,6 +5789,7 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
     self.scanCancelled = NO;
     self.pageDismissed = NO;
     self.scanStage = FLEXingScoutStageTree;
+    self.diagnosticScanStage = -1;
     self.scanStart = [NSDate date].timeIntervalSince1970;
     self.scanCursor = 0;
     self.lastHeaderRefresh = 0;
@@ -6364,6 +6367,12 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     NSTimeInterval elapsed = now - self.scanStart;
     if (elapsed > kScoutTimeout) { [self _finishScanWithReason:@"扫描超时，已自动停止（保留已得到的结果）"]; return; }
 
+    FLEXingScoutStage stage = self.scanStage;
+    BOOL enteredStage = (NSInteger)stage != self.diagnosticScanStage;
+    if (enteredStage && stage != FLEXingScoutStageDone) {
+        self.diagnosticScanStage = stage;
+        FLEXingTraceLaunch(@"panel.ads.stage.begin", [NSString stringWithFormat:@"stage=%ld", (long)stage]);
+    }
     switch (self.scanStage) {
         case FLEXingScoutStageTree:          [self _scanStageTreeBatch]; break;
         case FLEXingScoutStageCells:         [self _scanStageVisibleCells]; break;
@@ -6371,6 +6380,10 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         case FLEXingScoutStageStaticClasses: [self _scanStageStaticClasses]; break;
         case FLEXingScoutStageEvaluate:      [self _scanStageEvaluateBatch]; break;
         case FLEXingScoutStageDone:          [self _finishScanWithReason:nil]; return;
+    }
+
+    if (enteredStage || stage != self.scanStage) {
+        FLEXingTraceLaunch(@"panel.ads.stage.return", [NSString stringWithFormat:@"stage=%ld next=%ld", (long)stage, (long)self.scanStage]);
     }
 
     // 进度文案按 0.2s 节流（阶段切换时立即刷新）。文案里带耗时，每批都不同，
@@ -7362,6 +7375,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
 }
 
 - (void)_finishScanWithReason:(nullable NSString *)reason {
+    FLEXingTraceLaunch(@"panel.ads.finish.begin", reason ?: @"done");
     self.scanning = NO;
     self.scanElapsed = [NSDate date].timeIntervalSince1970 - self.scanStart;
     self.reportItem.title = @"清单";
@@ -7595,6 +7609,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
                               prefix, (long)self.scannedViewCount, (long)self.scannedClassCount]
                            onClose:NO];
     }
+    FLEXingTraceLaunch(@"panel.ads.finish.done", @"");
 }
 
 - (NSString *)_scanSummaryText {
