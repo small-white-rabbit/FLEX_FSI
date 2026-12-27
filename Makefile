@@ -266,7 +266,7 @@ before-package::
 	@version=$$(grep '^Version:' "$(CURDIR)/control" | awk '{print $$2}'); \
 	badge=$$(grep -o 'badge/version-[0-9A-Za-z._-]*' "$(CURDIR)/README.md" 2>/dev/null | head -1 | sed 's#badge/version-##'); \
 	if [ -n "$$version" ] && [ -n "$$badge" ] && [ "$$badge" != "$$version" ]; then \
-		echo "WARNING: README 版本徽章是 $$badge，但 control 是 $$version；请把 README 第 6 行改为 $$version"; \
+		echo "WARNING: README 版本徽章是 $$badge，但 control 是 $$version；请把 README 顶部的 Version 徽章改为 $$version"; \
 	fi
 
 # 兜底：若 roothide 修改版 Theos 没有把 CODESIGN_FLAGS 带进 App 的链接/签名步骤，

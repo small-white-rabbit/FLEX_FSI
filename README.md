@@ -1,5 +1,9 @@
 # FlexPatch（FLEXing）
 
+> **越狱源（Sileo / Zebra）**：<https://small-white-rabbit.github.io/FLEX_FSI/>
+>
+> 在 Sileo / Zebra 添加该源后刷新即可安装与更新，无需手动下载 deb；入口页带一键添加按钮与源地址复制。
+
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#环境要求)
