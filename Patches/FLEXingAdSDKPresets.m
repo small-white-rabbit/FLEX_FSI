@@ -6,6 +6,7 @@
 //
 
 #import "FLEXingAdSDKPresets.h"
+#import "FLEXingAdLoadSpecs.h"
 #import "../Shared/FLEXingExternalAdLexicon.h"
 #import "../Shared/FLEXingPackManager.h"
 #import <objc/runtime.h>
@@ -49,6 +50,11 @@ static NSArray<NSDictionary<NSString *, id> *> *FLEXingSDKGroups(void) {
               @"classPrefixes": @[@"ALSdk", @"MAAd", @"MAInterstitial", @"MARewarded",
                                   @"MAAdView", @"ALInterstitial", @"ALIncentivized"],
               @"frameworkHints": @[@"AppLovinSDK", @"AppLovin"]},
+            @{@"sdkKey": @"facebook", @"displayName": @"Meta Audience Network",
+              // 只用广告位类的精确前缀，避免命中 Facebook SDK 的 FBSDK* / FBAEM* 等非广告类。
+              @"classPrefixes": @[@"FBAdView", @"FBInterstitialAd", @"FBNativeAd",
+                                  @"FBRewardedVideoAd"],
+              @"frameworkHints": @[@"FBAudienceNetwork"]},
             @{@"sdkKey": @"mintegral", @"displayName": @"Mintegral",
               @"classPrefixes": @[@"MTG"],
               @"frameworkHints": @[@"MintegralAdSDK", @"MTGSDK"]},
@@ -245,6 +251,23 @@ static void FLEXingLoadRuntimeSnapshot(void) {
         presence.classCount = classCount;
         presence.frameworkPaths = paths.array;
         presence.isIntegrated = (confidence != FLEXingSDKConfidenceNone);
+
+        // 第二类证据（只读）：该 SDK 的「加载方法 → 失败回调」指纹在场条数。
+        // 不改变上面的集成度判定，只作为附加证据展示；未收录的 SDK 保持 0 / 空。
+        NSUInteger loadSpecTotal = [FLEXingAdLoadSpecs specCountForSDKKey:sdkKey];
+        presence.loadSpecCount = (NSInteger)loadSpecTotal;
+        if (loadSpecTotal > 0) {
+            NSArray<FLEXingAdLoadSpec *> *presentSpecs =
+                [FLEXingAdLoadSpecs presentSpecsForSDKKey:sdkKey];
+            presence.presentLoadSpecCount = (NSInteger)presentSpecs.count;
+            NSMutableArray<NSString *> *lines = [NSMutableArray array];
+            for (FLEXingAdLoadSpec *spec in presentSpecs) {
+                if (lines.count >= 12) break;
+                [lines addObject:[NSString stringWithFormat:@"%@ %@",
+                                  spec.className, [spec displayLine]]];
+            }
+            presence.presentLoadSpecLines = lines;
+        }
         [result addObject:presence];
     }
 

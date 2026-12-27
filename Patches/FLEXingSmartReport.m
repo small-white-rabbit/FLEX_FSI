@@ -30,6 +30,15 @@
     }
 }
 
+- (NSString *)loadSpecSummaryText {
+    if (self.loadSpecCount <= 0) return @"无加载指纹数据";
+    if (self.presentLoadSpecCount <= 0) {
+        return [NSString stringWithFormat:@"加载入口 0/%ld 在场", (long)self.loadSpecCount];
+    }
+    return [NSString stringWithFormat:@"加载入口 %ld/%ld 在场",
+            (long)self.presentLoadSpecCount, (long)self.loadSpecCount];
+}
+
 @end
 
 @implementation FLEXingElementMapNode

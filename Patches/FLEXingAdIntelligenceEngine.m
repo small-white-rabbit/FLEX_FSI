@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingAdIntelligenceEngine.h"
+#import "FLEXingAdLoadSpecs.h"
 #import "../Shared/FLEXingPackManager.h"
 #import "FLEXingRuleModel.h"
 #import "FLEXingUnitEngine.h"
@@ -1580,6 +1581,12 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
     NSDictionary *hintClasses = model.hintMethodsByClass;
     NSArray *prefixKnown = FLEXingPackAdClassesForBundle(model.bundleID); // 精确画像数组
     NSSet *prefixKnownSet = [NSSet setWithArray:prefixKnown ?: @[]];
+    // 广告 SDK 加载入口指纹里的类（规格表 53 类）：必定是广告 SDK 类，直接进预选，
+    // 避免类名不含通用广告词（如 GDTUnifiedBannerView / MAAppOpenAd）被预筛漏掉。
+    NSMutableSet<NSString *> *loadSpecClassNames = [NSMutableSet set];
+    for (FLEXingAdLoadSpec *spec in [FLEXingAdLoadSpecs allSpecs]) {
+        if (spec.className.length > 0) [loadSpecClassNames addObject:spec.className];
+    }
 
     for (NSString *clsName in candidateNames) {
         if (clsName.length == 0 || [seenNames containsObject:clsName]) continue;
@@ -1589,7 +1596,8 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
         if (FLEXingInferIsSystemClass(cls, clsName)) continue;
 
         BOOL preselect = NO;
-        if (hintClasses[clsName] != nil || model.hintClassTypes[clsName] != nil || [prefixKnownSet containsObject:clsName]) {
+        if (hintClasses[clsName] != nil || model.hintClassTypes[clsName] != nil ||
+            [prefixKnownSet containsObject:clsName] || [loadSpecClassNames containsObject:clsName]) {
             preselect = YES;
         } else {
             NSString *lower = clsName.lowercaseString;

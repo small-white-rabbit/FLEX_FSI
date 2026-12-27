@@ -528,3 +528,45 @@ for (ms in [0, 300, 1000, 3000, 8000])                 // 表 @0xe5f0/@0xe600 + 
 
 - **CI 静态审计**：`tools/test_smartpacks.py` 已有静态断言，可再加"二进制产物审计"（依赖白名单、无硬编码临时路径、无意外 `free` 运行时字符串——现有 `assert_no_free_of_runtime_owned_strings` 的同类检查可扩展到二进制符号）。
 - **规则自动生成**：对第三方广告 SDK 的 dylib 跑一遍即可得到「类名 + 加载方法 + 失败回调 selector」的规格表，直接产出 ADS/智能识别规则，替代人工整理。
+
+---
+
+## 12. 已落地到 FLEX_FSI 的实现（2026-12-27）
+
+### 12.1 规格表数据化（P0 / 第 6.6 节完整表）
+
+| 文件 | 作用 |
+|---|---|
+| `Packs/ad_load_specs.json` | 规范数据源：`FLEXing.AdLoadSpecs/v1`，7 个 SDK 分组 / 68 条 / 53 个类，每条含 `signature(0..4)`、`classMethod`、`delegateGetter`、`completionArgumentIndex`、`failureCallbacks[{selector, kind}]` |
+| `tools/gen_ad_load_specs.py` | 生成器 + 校验器：`python tools/gen_ad_load_specs.py` 重新生成 `.inc`，`--check` 校验一致性（格式、sdkKey、重复 `(class, selector)`、signature/kind/completion 越界、签名与参数个数匹配） |
+| `Patches/FLEXingAdLoadSpecsData.inc` | 生成物（勿手改）：84 项回调表 + 7 项 SDK 分组 + 68 项规格表 + `kFLEXingAdLoadSpecCount=68` / `kFLEXingAdLoadSdkCount=7` |
+| `Patches/FLEXingAdLoadSpecs.{h,m}` | 只读模型 `FLEXingAdLoadSpec` / `FLEXingAdLoadFailureCallback` + 查询接口（`allSpecs` / `specsForSDKKey:` / `presentSpecsForSDKKey:` / `isKnownLoadSelector:`） |
+
+**安全边界（代码与断言双重保证）**：不安装 Hook、不 swizzle、不替换 IMP、不向宿主类发消息、不触发 `+initialize`；
+存在性核验只用 `objc_getClass` + `class_getClassMethod` / `class_getInstanceMethod`，且每次现查不缓存，能感知启动后才 `dlopen` 的 SDK。
+`tools/test_smartpacks.py` 断言 `.m` 中不得出现 `method_setImplementation` / `class_replaceMethod` / `method_exchangeImplementations` / `MSHookMessageEx` / `class_addMethod` / `objc_msgSend`。
+
+### 12.2 接入点
+
+1. **`Patches/FLEXingAdSDKPresets.m`**
+   - 新增内置分组 `facebook`（Meta Audience Network，仅 `FBAdView` / `FBInterstitialAd` / `FBNativeAd` / `FBRewardedVideoAd` 精确前缀 + `FBAudienceNetwork` 镜像），补齐规格表里原本无处落位的 4 条。
+   - `detectPresencesForBundle:` 为每个内置分组填充 `loadSpecCount` / `presentLoadSpecCount` / `presentLoadSpecLines`（最多 12 行），**不改变**原有 confidence 判定。
+2. **`Patches/FLEXingSmartReport.h/.m`**
+   - `FLEXingSDKPresence` 新增上述 3 个只读字段与 `-loadSpecSummaryText`（`加载入口 3/8 在场` / `无加载指纹数据`）。
+3. **`Patches/FLEXingSmartCenterController.m`**
+   - SDK 行副标题：`运行时命中 N 个类 · 加载入口 X/Y 在场 · 不内置第三方 selector 规则`。
+   - 点击 SDK 行的 action sheet：message 追加加载入口摘要，并新增「查看加载方法指纹…」→ 只读弹窗逐条列出 `[命中/类不在场/方法不在场] 类名 - selector (签名) → 失败回调(kind 模板)`（最多 24 行）。
+4. **`Patches/FLEXingGlobalAdScoutController.m`**
+   - 扫描初始化时把 `[FLEXingAdLoadSpecs presentSpecs]` 的类名并入 `sdkIntegratedClasses`（补足类名前缀漏配，如 `MAAppOpenAd` / `MANativeAdLoader`），继续只做评分旁证，不单独触发 Hook。
+   - 页头/报告汇总新增一行：`广告 SDK 加载入口指纹命中 X/68（只读核验，不 Hook）`（命中为 0 时不显示）。
+5. **`Patches/FLEXingAdIntelligenceEngine.m`**
+   - `inferGlobalControlPointsForBundle:limit:` 预选阶段把规格表 53 个类直接纳入种子类，避免 `GDTUnifiedBannerView` / `MAAppOpenAd` 这类不含通用广告词的类名被预筛漏掉。
+6. **`Makefile`**：`Patches/FLEXingAdLoadSpecs.m` 编进 Tweak 编译集（管理 App 不依赖运行时类表）。
+7. **`tools/test_smartpacks.py`**：新增断言——JSON 规模（68 条 / 53 类 / 7 SDK / 84 回调）、`.inc` 与 JSON 逐行一致且回调偏移连续、只读边界、Makefile 归属、各接入点存在性。
+
+### 12.3 第 11 节其余建议的现状
+
+- **P0-1 资源定位**：`Shared/FLEXingConfig.h` 已有 `FLEXingResolveRootPath` / `FLEXingBundleJBRootPath` / `FLEXingPreferencesPath` / `FLEXingLaunchTracePath`，三包路径已收敛；`getenv` 覆盖与 `dladdr` 兜底尚未加入，后续可在这组函数内部补，不建议另起一套定位器。
+- **P0-2 dyld 重扫**：`Patches/FLEXingRuleInstaller.m` 与 `Patches/FLEXingMotionAdShield.m` 已使用 `_dyld_register_func_for_add_image`；`FLEXingAdSDKPresets` 的运行时快照已按 `_dyld_image_count()` 变化 + 30s 超时自动刷新（拉模式），暂不需要再加推模式去抖回调。
+- **P0-3 mmap + 行索引 + 二分**：未做，候选对象是 `launchtrace.log` 解析与外部情报大文件。
+- **P1-4 规格表驱动动作**：未做，现有规则引擎已数据化，但动作仍按 `FLEXingRuleAction` 枚举分发。

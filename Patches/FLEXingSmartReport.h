@@ -47,7 +47,16 @@ typedef NS_ENUM(NSInteger, FLEXingSDKConfidence) {
 @property (nonatomic, copy) NSArray<NSString *> *frameworkPaths;
 @property (nonatomic) BOOL isIntegrated;
 
+/// 该 SDK 的「加载方法 → 失败回调」指纹（FLEXingAdLoadSpecs，只读核验）：
+/// 指纹总数、当前进程里类与加载方法都在场的条数、命中摘要（最多 12 行）。
+/// 仅内置 SDK 分组有值（未收录的 SDK 为 0 / 空）。
+@property (nonatomic) NSInteger loadSpecCount;
+@property (nonatomic) NSInteger presentLoadSpecCount;
+@property (nonatomic, copy) NSArray<NSString *> *presentLoadSpecLines;
+
 - (NSString *)confidenceText;
+/// `加载入口 3/8 在场` / `无加载指纹数据`。
+- (NSString *)loadSpecSummaryText;
 
 @end
 

@@ -2518,6 +2518,8 @@ def main() -> int:
         "Patches/FLEXingRuleStore.m",
         "Shared/FLEXingNetworkRuleStore.m",
         "Patches/FLEXingAdSDKPresets.m",
+        "Patches/FLEXingAdLoadSpecs.h",
+        "Patches/FLEXingAdLoadSpecs.m",
         "Patches/FLEXingElementPriors.m",
         "Patches/FLEXingGlobalAdScoutController.m",
         "Patches/FLEXingUnitEngine.m",
@@ -3045,6 +3047,99 @@ def main() -> int:
     check("apply_collected_intel" in build_src and "load_collected_intel" in build_src and
           "collected_intel.json" in build_src, "build_smartpacks.py 未接入逆向情报语料")
     check(engine_lf.get("bundleProfiles") == {}, "新包不得伪造未验证精确启动路由（bundleProfiles 仍须为空）")
+
+    # ── 2026-12-27 广告 SDK 加载入口指纹（ADShield 逆向规格表：53 类 / 68 条）只读情报集成 ──
+    spec_json_path = ROOT / "Packs" / "ad_load_specs.json"
+    check(spec_json_path.is_file(), "缺少广告 SDK 加载指纹数据源 Packs/ad_load_specs.json")
+    spec_obj = json.loads(spec_json_path.read_text(encoding="utf-8"))
+    check(spec_obj.get("format") == "FLEXing.AdLoadSpecs/v1", "ad_load_specs.json 格式标识错误")
+    spec_rows = spec_obj.get("specs") or []
+    spec_sdks = spec_obj.get("sdkGroups") or []
+    check(len(spec_rows) == 68, f"ad_load_specs.json 规格条数应为 68，实际 {len(spec_rows)}")
+    spec_class_names = {r.get("className") for r in spec_rows}
+    check(len(spec_class_names) == 53, f"ad_load_specs.json 去重类数应为 53，实际 {len(spec_class_names)}")
+    check(len(spec_sdks) == 7 and {g.get("sdkKey") for g in spec_sdks} ==
+          {"pangle", "gdt", "ks", "baidu", "admob", "applovin", "facebook"},
+          "ad_load_specs.json SDK 分组应为 7 个（pangle/gdt/ks/baidu/admob/applovin/facebook）")
+    spec_keys = [(r.get("className"), r.get("selector")) for r in spec_rows]
+    check(len(set(spec_keys)) == len(spec_keys), "ad_load_specs.json 存在重复的 (className, selector)")
+    check(all(0 <= int(r.get("signature", -1)) <= 4 for r in spec_rows) and
+          all(0 <= int(r.get("completionArgumentIndex", -1)) <= 8 for r in spec_rows) and
+          all(all(0 <= int(c.get("kind", -1)) <= 9 for c in (r.get("failureCallbacks") or [])) for r in spec_rows),
+          "ad_load_specs.json signature / completionArgumentIndex / kind 越界")
+
+    spec_inc_path = ROOT / "Patches/FLEXingAdLoadSpecsData.inc"
+    check(spec_inc_path.is_file(), "缺少生成物 Patches/FLEXingAdLoadSpecsData.inc")
+    spec_inc = spec_inc_path.read_text(encoding="utf-8")
+    inc_callbacks = [(m.group(1), int(m.group(2))) for m in re.finditer(
+        r'\{\s*"([^"]*)",\s*(\d+)\s*\}', spec_inc.split("kFLEXingAdLoadCallbacksRaw")[1].split("};")[0])]
+    inc_sdks = [(m.group(1), m.group(2)) for m in re.finditer(
+        r'\{\s*"([^"]*)",\s*"([^"]*)"\s*\}', spec_inc.split("kFLEXingAdLoadSdksRaw")[1].split("};")[0])]
+    inc_specs = [m.groups() for m in re.finditer(
+        r'\{\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)",\s*(\d+),\s*(\d+),\s*(\d+),\s*"([^"]*)",\s*(\d+),\s*(\d+)\s*\}',
+        spec_inc.split("kFLEXingAdLoadSpecsRaw")[1].split("};")[0])]
+    expected_callbacks = [(c.get("selector"), int(c.get("kind", 0)))
+                          for r in spec_rows for c in (r.get("failureCallbacks") or [])]
+    expected_specs = [(r.get("sdkKey"), r.get("className"), r.get("selector"), str(r.get("signature")),
+                       "1" if r.get("classMethod") else "0", str(r.get("completionArgumentIndex")),
+                       r.get("delegateGetter") or "") for r in spec_rows]
+    check(inc_callbacks == expected_callbacks and len(inc_callbacks) == 84,
+          "FLEXingAdLoadSpecsData.inc 失败回调表与 JSON 不一致（应 84 项；改数据请重跑 tools/gen_ad_load_specs.py）")
+    check(inc_sdks == [(g.get("sdkKey"), g.get("displayName")) for g in spec_sdks],
+          "FLEXingAdLoadSpecsData.inc SDK 分组表与 JSON 不一致")
+    check(len(inc_specs) == 68 and
+          [(s[0], s[1], s[2], s[3], s[4], s[5], s[6]) for s in inc_specs] == expected_specs,
+          "FLEXingAdLoadSpecsData.inc 规格表与 JSON 不一致（改数据请重跑 tools/gen_ad_load_specs.py）")
+    check("kFLEXingAdLoadSpecCount = 68" in spec_inc and "kFLEXingAdLoadSdkCount = 7" in spec_inc,
+          "FLEXingAdLoadSpecsData.inc 条数常量应为 68 条 / 7 个 SDK")
+    # 回调偏移必须严格落在回调表范围内（越界即读脏内存）。
+    cb_cursor = 0
+    offsets_ok = True
+    for s in inc_specs:
+        start, count = int(s[7]), int(s[8])
+        if start != cb_cursor:
+            offsets_ok = False
+            break
+        cb_cursor += count
+    check(offsets_ok and cb_cursor == len(inc_callbacks),
+          "FLEXingAdLoadSpecsData.inc 回调偏移不连续或未覆盖整张回调表")
+
+    specs_h = (ROOT / "Patches/FLEXingAdLoadSpecs.h").read_text(encoding="utf-8")
+    specs_m = (ROOT / "Patches/FLEXingAdLoadSpecs.m").read_text(encoding="utf-8")
+    check('#include "FLEXingAdLoadSpecsData.inc"' in specs_m and
+          "objc_getClass(name)" in specs_m and
+          "class_getClassMethod(cls, sel)" in specs_m and
+          "class_getInstanceMethod(cls, sel)" in specs_m,
+          "FLEXingAdLoadSpecs 必须只做运行时存在性核验（objc_getClass / class_getMethod，不触发 +initialize）")
+    check(all(tok not in specs_m for tok in ("method_setImplementation", "class_replaceMethod",
+                                             "method_exchangeImplementations", "MSHookMessageEx",
+                                             "class_addMethod", "objc_msgSend")),
+          "FLEXingAdLoadSpecs 只读情报模块不得安装任何 Hook / 替换 IMP")
+    check("isKnownLoadSelector:" in specs_h and "presentSpecsForSDKKey:" in specs_h and
+          "specCountForSDKKey:" in specs_h and "sdkDisplayNameForKey:" in specs_h,
+          "FLEXingAdLoadSpecs.h 缺少按 SDK / selector 查询接口声明")
+    check("Patches/FLEXingAdLoadSpecs.m" in sources_by_var["$(TWEAK_NAME)_FILES"] and
+          "Patches/FLEXingAdLoadSpecs.m" not in sources_by_var["FLEXingManager_FILES"],
+          "FLEXingAdLoadSpecs.m 必须编进 Tweak 编译集（管理 App 不依赖运行时类表）")
+    presets_m = (ROOT / "Patches/FLEXingAdSDKPresets.m").read_text(encoding="utf-8")
+    smart_h = (ROOT / "Patches/FLEXingSmartReport.h").read_text(encoding="utf-8")
+    smart_m = (ROOT / "Patches/FLEXingSmartReport.m").read_text(encoding="utf-8")
+    smart_c_m = (ROOT / "Patches/FLEXingSmartCenterController.m").read_text(encoding="utf-8")
+    engine_m = (ROOT / "Patches/FLEXingAdIntelligenceEngine.m").read_text(encoding="utf-8")
+    check("presentSpecsForSDKKey:sdkKey" in presets_m and "loadSpecCount" in presets_m and
+          '@"facebook"' in presets_m and '@"Meta Audience Network"' in presets_m,
+          "FLEXingAdSDKPresets 未把加载入口指纹接入 SDK 集成证据（或缺少 Meta Audience Network 分组）")
+    check("loadSpecCount" in smart_h and "presentLoadSpecLines" in smart_h and
+          "loadSpecSummaryText" in smart_h and "loadSpecSummaryText" in smart_m,
+          "FLEXingSDKPresence 缺少加载入口指纹字段 / 摘要文案")
+    check("_presentLoadSpecsForPresence:" in smart_c_m and "查看加载方法指纹…" in smart_c_m and
+          "[presence loadSpecSummaryText]" in smart_c_m,
+          "智能识别中心未展示加载方法指纹（列表状态 / 详情 action / 只读弹窗）")
+    check("[FLEXingAdLoadSpecs presentSpecs]" in scout_m and "加载入口指纹命中" in scout_m and
+          "FLEXingAdLoadSpecs.h" in scout_m,
+          "ADS 全局探索未接入加载入口指纹（SDK 集成类集合 / 汇总文案）")
+    check("loadSpecClassNames" in engine_m and "[FLEXingAdLoadSpecs allSpecs]" in engine_m,
+          "广告智能识别引擎未把加载入口指纹类纳入全局控制点预选")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

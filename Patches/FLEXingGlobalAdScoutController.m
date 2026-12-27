@@ -57,6 +57,7 @@
 #import "FLEXingAdEvidenceModel.h"
 #import "FLEXingOcclusionAnalyzer.h"
 #import "FLEXingAdSDKPresets.h"
+#import "FLEXingAdLoadSpecs.h"
 #import "FLEXingAdConfigRewriter.h"
 #import "FLEXingDataFlowAnalyzer.h"
 #import "FLEXingSmartReport.h"
@@ -5853,6 +5854,11 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
                 if (name.length > 0) [collected addObject:name];
             }
         }
+        // 加载入口指纹（只读）：加载方法真实存在的类必定是广告 SDK 类，
+        // 补足类名前缀漏配（如 MAAppOpenAd / MANativeAdLoader 不在 AppLovin 前缀里）。
+        for (FLEXingAdLoadSpec *spec in [FLEXingAdLoadSpecs presentSpecs]) {
+            if (spec.className.length > 0) [collected addObject:spec.className];
+        }
         integrated = [collected copy];
         @synchronized (FLEXingGlobalAdScoutController.class) {
             gFLEXingScoutIntegratedClassesCache = integrated;
@@ -7612,6 +7618,14 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         base = [base stringByAppendingFormat:
             @"\n摇一摇/传感器互动广告 %ld 个（可选屏蔽：%@）",
             (long)self.motionAdDetectedCount, shieldOn ? @"已开启" : @"未开启"];
+    }
+    // 广告 SDK 加载入口指纹（只读）：规格表 53 类 / 68 条，只做运行时存在性核验，不 Hook。
+    NSArray<FLEXingAdLoadSpec *> *loadSpecsPresent = [FLEXingAdLoadSpecs presentSpecs];
+    NSUInteger loadSpecTotal = [FLEXingAdLoadSpecs specCount];
+    if (loadSpecTotal > 0 && loadSpecsPresent.count > 0) {
+        base = [base stringByAppendingFormat:
+            @"\n广告 SDK 加载入口指纹命中 %lu/%lu（只读核验，不 Hook）",
+            (unsigned long)loadSpecsPresent.count, (unsigned long)loadSpecTotal];
     }
     return base;
 }

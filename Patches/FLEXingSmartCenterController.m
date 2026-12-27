@@ -8,6 +8,7 @@
 #import "FLEXingOcclusionAnalyzer.h"
 #import "FLEXingElementScorer.h"
 #import "FLEXingAdSDKPresets.h"
+#import "FLEXingAdLoadSpecs.h"
 #import "FLEXingRuleStore.h"
 #import "FLEXingViewEngine.h"
 #import "FLEXingAdVerification.h"
@@ -933,8 +934,8 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     FLEXingSDKPresence *presence = presences[(NSUInteger)row];
     NSString *title = [NSString stringWithFormat:@"%@（%@）",
                        presence.displayName, [presence confidenceText]];
-    NSString *state = [NSString stringWithFormat:@"运行时命中 %ld 个类 · 不内置第三方 selector 规则 · 请查看方法候选",
-                       (long)presence.classCount];
+    NSString *state = [NSString stringWithFormat:@"运行时命中 %ld 个类 · %@ · 不内置第三方 selector 规则",
+                       (long)presence.classCount, [presence loadSpecSummaryText]];
     cell.textLabel.text = title;
     cell.detailTextLabel.text = state;
     cell.textLabel.textColor = UIColor.secondaryLabelColor;
@@ -1283,6 +1284,43 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
+/// 只读展示某 SDK 的「加载方法 → 失败回调」指纹（规格表来自 ADShield 逆向还原）：
+/// 只做运行时存在性核验，不安装 Hook、不 swizzle、不生成规则。
+- (void)_presentLoadSpecsForPresence:(FLEXingSDKPresence *)presence {
+    NSArray<FLEXingAdLoadSpec *> *specs = [FLEXingAdLoadSpecs specsForSDKKey:presence.sdkKey];
+    if (specs.count == 0) {
+        UIAlertController *empty = [UIAlertController
+            alertControllerWithTitle:presence.displayName
+                             message:@"内置规格表未收录该 SDK 的加载入口指纹。"
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [empty addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:empty animated:YES completion:nil];
+        return;
+    }
+    const NSUInteger kMaxLines = 24;
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    NSInteger presentCount = 0;
+    for (FLEXingAdLoadSpec *spec in specs) {
+        if ([spec methodPresent]) presentCount++;
+        if (lines.count >= kMaxLines) continue;
+        [lines addObject:[NSString stringWithFormat:@"[%@] %@ %@",
+                          [spec presenceText], spec.className, [spec displayLine]]];
+    }
+    NSMutableString *message = [NSMutableString stringWithFormat:
+        @"加载入口 %ld/%lu 在场（只读核验，不安装 Hook、不生成规则）\n%@",
+        (long)presentCount, (unsigned long)specs.count,
+        [lines componentsJoinedByString:@"\n"]];
+    if (specs.count > kMaxLines) {
+        [message appendFormat:@"\n… 其余 %lu 条未展开", (unsigned long)(specs.count - kMaxLines)];
+    }
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"加载方法指纹"
+                         message:message
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)_handleSDKSelectionAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<FLEXingSDKPresence *> *presences = [self _integratedPresences];
     if (indexPath.row < 0 || (NSUInteger)indexPath.row >= presences.count) return;
@@ -1290,11 +1328,21 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     FLEXingSDKPresence *presence = presences[(NSUInteger)indexPath.row];
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:presence.displayName
-                         message:[NSString stringWithFormat:@"%@ · 运行时命中 %ld 个类。插件只识别 SDK 集成，不内置该 SDK 的第三方 selector Hook 规则。",
-                                  [presence confidenceText], (long)presence.classCount]
+                         message:[NSString stringWithFormat:@"%@ · 运行时命中 %ld 个类 · %@。插件只识别 SDK 集成，不内置该 SDK 的第三方 selector Hook 规则。",
+                                  [presence confidenceText], (long)presence.classCount,
+                                  [presence loadSpecSummaryText]]
                   preferredStyle:UIAlertControllerStyleActionSheet];
 
     __weak typeof(self) weakSelf = self;
+    if ([FLEXingAdLoadSpecs specCountForSDKKey:presence.sdkKey] > 0) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"查看加载方法指纹…"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf _presentLoadSpecsForPresence:presence];
+        }]];
+    }
     [sheet addAction:[UIAlertAction actionWithTitle:@"查看动态方法候选…"
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction *action) {

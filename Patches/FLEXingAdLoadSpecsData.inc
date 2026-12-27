@@ -1,0 +1,197 @@
+// FLEXingAdLoadSpecsData.inc
+// 由 tools/gen_ad_load_specs.py 从 Packs/ad_load_specs.json 生成，请勿手改。
+// 来源：玄屏NOAD 0.4.1（RootHide）ADShieldInstallHookSpecs 逆向还原。
+// 只读情报：ADS / 智能识别中心用于核验「SDK 类是否在场、加载方法是否存在」，不生成 Hook 规则。
+
+typedef struct {
+    const char *selector;
+    unsigned char kind;
+} FLEXingAdLoadCallbackRaw;
+
+typedef struct {
+    const char *sdkKey;
+    const char *className;
+    const char *selector;
+    unsigned char signature;
+    unsigned char classMethod;
+    unsigned char completionArgumentIndex;
+    const char *delegateGetter;
+    unsigned short callbackStart;
+    unsigned short callbackCount;
+} FLEXingAdLoadSpecRaw;
+
+typedef struct {
+    const char *sdkKey;
+    const char *displayName;
+} FLEXingAdLoadSdkRaw;
+
+static const FLEXingAdLoadCallbackRaw kFLEXingAdLoadCallbacksRaw[] = {
+    { "nativeAd:didFailWithError:", 0 },
+    { "nativeAdsManager:didFailWithError:", 0 },
+    { "nativeExpressAdFailToLoad:error:", 0 },
+    { "nativeExpressAdFailToLoad:error:", 0 },
+    { "fullscreenVideoAd:didFailWithError:", 0 },
+    { "interstitialAd:didFailWithError:", 0 },
+    { "rewardedVideoAd:didFailWithError:", 0 },
+    { "bannerAdView:didLoadFailWithError:", 0 },
+    { "splashAd:didFailWithError:", 0 },
+    { "nativeExpressFullscreenVideoAd:didFailWithError:", 0 },
+    { "nativeExpressRewardedVideoAd:didFailWithError:", 0 },
+    { "nativeExpressBannerAdView:didLoadFailWithError:", 0 },
+    { "nativeExpressInterstitialAd:didFailWithError:", 0 },
+    { "splashAdLoadFail:error:", 0 },
+    { "gdt_unifiedNativeAdLoaded:error:", 7 },
+    { "gdt_unifiedNativeAdLoaded:error:", 7 },
+    { "unifiedInterstitialFailToLoadAd:error:", 0 },
+    { "unifiedInterstitialFailToLoadAd:error:", 0 },
+    { "gdt_rewardVideoAd:didFailWithError:", 0 },
+    { "unifiedBannerViewFailedToLoad:error:", 0 },
+    { "nativeExpressAdFailToLoad:error:", 0 },
+    { "splashAdFailToPresent:withError:", 0 },
+    { "splashAdFailToPresent:withError:", 0 },
+    { "nativeAd:didFailWithError:", 0 },
+    { "nativeAd:didFailWithError:", 0 },
+    { "nativeAdsManager:didFailWithError:", 0 },
+    { "drawAdsManager:didFailWithError:", 0 },
+    { "feedAdsManager:didFailWithError:", 0 },
+    { "rewardedVideoAd:didFailWithError:", 0 },
+    { "fullscreenVideoAd:didFailWithError:", 0 },
+    { "ksad_interstitialAdRenderFail:error:", 0 },
+    { "ksad_splashAd:didFailWithError:", 0 },
+    { "failedDisplayAd:", 5 },
+    { "interstitialFailToLoadAd:", 2 },
+    { "interstitialFailToLoadAd:", 2 },
+    { "interstitialAdLoadFailCode:message:interstitialAd:", 8 },
+    { "interstitialAdLoadFailCode:message:interstitialAd:", 8 },
+    { "nativeAdsFailLoadCode:message:nativeAd:adObject:", 9 },
+    { "nativeAdsFailLoad:nativeAd:", 4 },
+    { "nativeAdsFailLoad:", 5 },
+    { "nativeAdsFailLoadCode:message:nativeAd:adObject:", 9 },
+    { "nativeAdsFailLoad:nativeAd:", 4 },
+    { "nativeAdsFailLoad:", 5 },
+    { "nativeAdsFailLoadCode:message:nativeAd:adObject:", 9 },
+    { "nativeAdsFailLoad:nativeAd:", 4 },
+    { "nativeAdsFailLoad:", 5 },
+    { "nativeAdsFailLoadCode:message:nativeAd:adObject:", 9 },
+    { "nativeAdsFailLoad:nativeAd:", 4 },
+    { "nativeAdsFailLoad:", 5 },
+    { "rewardedAdLoadFailCode:message:rewardedAd:", 8 },
+    { "rewardedAdLoadFail:", 2 },
+    { "rewardedVideoAdLoadFailed:withError:", 3 },
+    { "rewardedAdLoadFailCode:message:rewardedAd:", 8 },
+    { "rewardedAdLoadFail:", 2 },
+    { "rewardedVideoAdLoadFailed:withError:", 3 },
+    { "fullScreenVideoAdLoadFailCode:message:fullScreenAd:", 8 },
+    { "fullScreenVideoAdLoadFail:", 2 },
+    { "fullScreenVideoAdLoadFailed:withError:", 3 },
+    { "fullScreenVideoAdLoadFailCode:message:fullScreenAd:", 8 },
+    { "fullScreenVideoAdLoadFail:", 2 },
+    { "fullScreenVideoAdLoadFailed:withError:", 3 },
+    { "didAdFailed:withError:", 3 },
+    { "splashAdLoadFailCode:message:splashAd:", 8 },
+    { "splashAdLoadFail:", 2 },
+    { "splashAdLoadFailCode:message:splashAd:", 8 },
+    { "splashAdLoadFail:", 2 },
+    { "splashAdLoadFailCode:message:splashAd:", 8 },
+    { "splashAdLoadFail:", 2 },
+    { "splashAdLoadFailCode:message:splashAd:", 8 },
+    { "splashAdLoadFail:", 2 },
+    { "bannerView:didFailToReceiveAdWithError:", 0 },
+    { "adLoader:didFailToReceiveAdWithError:", 0 },
+    { "interstitial:didFailToReceiveAdWithError:", 0 },
+    { "rewardBasedVideoAd:didFailToLoadWithError:", 0 },
+    { "nativeExpressAdView:didFailToReceiveAdWithError:", 0 },
+    { "didFailToLoadNativeAdForAdUnitIdentifier:withError:", 6 },
+    { "didFailToLoadAdForAdUnitIdentifier:withError:", 6 },
+    { "didFailToLoadAdForAdUnitIdentifier:withError:", 6 },
+    { "didFailToLoadAdForAdUnitIdentifier:withError:", 6 },
+    { "didFailToLoadAdForAdUnitIdentifier:withError:", 6 },
+    { "adView:didFailWithError:", 0 },
+    { "interstitialAd:didFailWithError:", 0 },
+    { "rewardedVideoAd:didFailWithError:", 0 },
+    { "nativeAd:didFailWithError:", 0 },
+};
+
+static const FLEXingAdLoadSdkRaw kFLEXingAdLoadSdksRaw[] = {
+    { "pangle", "穿山甲 / Pangle" },
+    { "gdt", "优量汇" },
+    { "ks", "快手" },
+    { "baidu", "百度" },
+    { "admob", "Google AdMob" },
+    { "applovin", "AppLovin MAX" },
+    { "facebook", "Meta Audience Network" },
+};
+
+static const FLEXingAdLoadSpecRaw kFLEXingAdLoadSpecsRaw[] = {
+    { "pangle", "BUNativeAd", "loadAdData", 0, 0, 0, "delegate", 0, 1 },
+    { "pangle", "BUNativeAdsManager", "loadAdDataWithCount:", 2, 0, 0, "delegate", 1, 1 },
+    { "pangle", "BUNativeExpressAdManager", "loadAd:", 2, 0, 0, "delegate", 2, 1 },
+    { "pangle", "BUNativeExpressAdManager", "loadAdDataWithCount:", 2, 0, 0, "delegate", 3, 1 },
+    { "pangle", "BUFullscreenVideoAd", "loadAdData", 0, 0, 0, "delegate", 4, 1 },
+    { "pangle", "BUInterstitialAd", "loadAdData", 0, 0, 0, "delegate", 5, 1 },
+    { "pangle", "BURewardedVideoAd", "loadAdData", 0, 0, 0, "delegate", 6, 1 },
+    { "pangle", "BUBannerAdView", "loadAdData", 0, 0, 0, "delegate", 7, 1 },
+    { "pangle", "BUSplashAdView", "loadAdData", 0, 0, 0, "delegate", 8, 1 },
+    { "pangle", "BUNativeExpressFullscreenVideoAd", "loadAdData", 0, 0, 0, "delegate", 9, 1 },
+    { "pangle", "BUNativeExpressRewardedVideoAd", "loadAdData", 0, 0, 0, "delegate", 10, 1 },
+    { "pangle", "BUNativeExpressBannerView", "loadAdData", 0, 0, 0, "delegate", 11, 1 },
+    { "pangle", "BUNativeExpressInterstitialAd", "loadAdData", 0, 0, 0, "delegate", 12, 1 },
+    { "pangle", "BUSplashAd", "loadAdData", 0, 0, 0, "delegate", 13, 1 },
+    { "gdt", "GDTUnifiedNativeAd", "loadAd", 0, 0, 0, "delegate", 14, 1 },
+    { "gdt", "GDTUnifiedNativeAd", "loadAdWithAdCount:", 2, 0, 0, "delegate", 15, 1 },
+    { "gdt", "GDTUnifiedInterstitialAd", "loadAd", 0, 0, 0, "delegate", 16, 1 },
+    { "gdt", "GDTUnifiedInterstitialAd", "loadFullScreenAd", 0, 0, 0, "delegate", 17, 1 },
+    { "gdt", "GDTRewardVideoAd", "loadAd", 0, 0, 0, "delegate", 18, 1 },
+    { "gdt", "GDTUnifiedBannerView", "loadAdAndShow", 0, 0, 0, "delegate", 19, 1 },
+    { "gdt", "GDTNativeExpressAd", "loadAd:", 2, 0, 0, "delegate", 20, 1 },
+    { "gdt", "GDTSplashAd", "loadAd", 0, 0, 0, "delegate", 21, 1 },
+    { "gdt", "GDTSplashAd", "loadFullScreenAd", 0, 0, 0, "delegate", 22, 1 },
+    { "ks", "KSNativeAd", "loadAdData", 0, 0, 0, "delegate", 23, 1 },
+    { "ks", "KSNativeAd", "loadAdDataWithDictionary:", 1, 0, 0, "delegate", 24, 1 },
+    { "ks", "KSNativeAdsManager", "loadAdDataWithCount:", 2, 0, 0, "delegate", 25, 1 },
+    { "ks", "KSDrawAdsManager", "loadAdDataWithCount:", 2, 0, 0, "delegate", 26, 1 },
+    { "ks", "KSFeedAdsManager", "loadAdDataWithCount:", 2, 0, 0, "delegate", 27, 1 },
+    { "ks", "KSRewardedVideoAd", "loadAdData", 0, 0, 0, "delegate", 28, 1 },
+    { "ks", "KSFullscreenVideoAd", "loadAdData", 0, 0, 0, "delegate", 29, 1 },
+    { "ks", "KSInterstitialAd", "loadAdData", 0, 0, 0, "delegate", 30, 1 },
+    { "ks", "KSSplashAdView", "loadAdData", 0, 0, 0, "delegate", 31, 1 },
+    { "baidu", "BaiduMobAdView", "start", 0, 0, 0, "delegate", 32, 1 },
+    { "baidu", "BaiduMobAdInterstitial", "load", 0, 0, 0, "delegate", 33, 1 },
+    { "baidu", "BaiduMobAdInterstitial", "loadAndDisplayUsingKeyWindow:", 1, 0, 0, "delegate", 34, 1 },
+    { "baidu", "BaiduMobAdExpressInterstitial", "load", 0, 0, 0, "delegate", 35, 1 },
+    { "baidu", "BaiduMobAdExpressInterstitial", "loadBiddingAd:", 1, 0, 0, "delegate", 36, 1 },
+    { "baidu", "BaiduMobAdNative", "requestNativeAds", 0, 0, 0, "delegate", 37, 3 },
+    { "baidu", "BaiduMobAdNative", "load", 0, 0, 0, "delegate", 40, 3 },
+    { "baidu", "BaiduMobAdNative", "requestNativeAdsWithParameters:", 1, 0, 0, "delegate", 43, 3 },
+    { "baidu", "BaiduMobAdNative", "loadBiddingAd:", 1, 0, 0, "delegate", 46, 3 },
+    { "baidu", "BaiduMobAdRewardVideo", "load", 0, 0, 0, "delegate", 49, 3 },
+    { "baidu", "BaiduMobAdRewardVideo", "loadBiddingAd:", 1, 0, 0, "delegate", 52, 3 },
+    { "baidu", "BaiduMobAdExpressFullScreenVideo", "load", 0, 0, 0, "delegate", 55, 3 },
+    { "baidu", "BaiduMobAdExpressFullScreenVideo", "loadBiddingAd:", 1, 0, 0, "delegate", 58, 3 },
+    { "baidu", "BaiduMobAdPreroll", "request", 0, 0, 0, "delegate", 61, 1 },
+    { "baidu", "BaiduMobAdSplash", "load", 0, 0, 0, "delegate", 62, 2 },
+    { "baidu", "BaiduMobAdSplash", "loadBiddingAd:", 1, 0, 0, "delegate", 64, 2 },
+    { "baidu", "BaiduMobAdSplash", "loadAndDisplayUsingKeyWindow:", 1, 0, 0, "delegate", 66, 2 },
+    { "baidu", "BaiduMobAdSplash", "loadAndDisplayUsingContainerView:", 1, 0, 0, "delegate", 68, 2 },
+    { "admob", "GADBannerView", "loadRequest:", 1, 0, 0, "delegate", 70, 1 },
+    { "admob", "GADAdLoader", "loadRequest:", 1, 0, 0, "delegate", 71, 1 },
+    { "admob", "GADInterstitial", "loadRequest:", 1, 0, 0, "delegate", 72, 1 },
+    { "admob", "GADRewardBasedVideoAd", "loadRequest:withAdUnitID:", 3, 0, 0, "delegate", 73, 1 },
+    { "admob", "GADNativeExpressAdView", "loadRequest:", 1, 0, 0, "delegate", 74, 1 },
+    { "admob", "GADInterstitialAd", "loadWithAdUnitID:request:completionHandler:", 4, 0, 3, "delegate", 75, 0 },
+    { "admob", "GADRewardedAd", "loadWithAdUnitID:request:completionHandler:", 4, 0, 3, "delegate", 75, 0 },
+    { "admob", "GADRewardedInterstitialAd", "loadWithAdUnitID:request:completionHandler:", 4, 0, 3, "delegate", 75, 0 },
+    { "admob", "GADAppOpenAd", "loadWithAdUnitID:request:completionHandler:", 4, 0, 3, "delegate", 75, 0 },
+    { "applovin", "MANativeAdLoader", "loadAdWithPlacementIdentifier:adFormat:", 3, 0, 0, "delegate", 75, 1 },
+    { "applovin", "MAInterstitialAd", "loadAd", 0, 0, 0, "delegate", 76, 1 },
+    { "applovin", "MARewardedAd", "loadAd", 0, 0, 0, "delegate", 77, 1 },
+    { "applovin", "MAAdView", "loadAd", 0, 0, 0, "delegate", 78, 1 },
+    { "applovin", "MAAppOpenAd", "loadAd", 0, 0, 0, "delegate", 79, 1 },
+    { "facebook", "FBAdView", "loadAd", 0, 0, 0, "delegate", 80, 1 },
+    { "facebook", "FBInterstitialAd", "loadAd", 0, 0, 0, "delegate", 81, 1 },
+    { "facebook", "FBRewardedVideoAd", "loadAd", 0, 0, 0, "delegate", 82, 1 },
+    { "facebook", "FBNativeAd", "loadAd", 0, 0, 0, "delegate", 83, 1 },
+};
+
+static const unsigned int kFLEXingAdLoadSpecCount = 68;
+static const unsigned int kFLEXingAdLoadSdkCount = 7;

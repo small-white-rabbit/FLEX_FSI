@@ -1,0 +1,1123 @@
+{
+  "format": "FLEXing.AdLoadSpecs/v1",
+  "note": "广告 SDK 加载方法指纹（只读情报）。来源：玄屏NOAD 0.4.1（RootHide）ADShieldInstallHookSpecs 逆向还原，53 个类 / 68 条；仅作 ADS 与智能识别中心的识别先验，不自动生成任何 Hook 规则。",
+  "signatures": [
+    "v@:",
+    "v@:@",
+    "v@:q",
+    "v@:@@",
+    "v@:@@@"
+  ],
+  "sdkGroups": [
+    {
+      "sdkKey": "pangle",
+      "displayName": "穿山甲 / Pangle"
+    },
+    {
+      "sdkKey": "gdt",
+      "displayName": "优量汇"
+    },
+    {
+      "sdkKey": "ks",
+      "displayName": "快手"
+    },
+    {
+      "sdkKey": "baidu",
+      "displayName": "百度"
+    },
+    {
+      "sdkKey": "admob",
+      "displayName": "Google AdMob"
+    },
+    {
+      "sdkKey": "applovin",
+      "displayName": "AppLovin MAX"
+    },
+    {
+      "sdkKey": "facebook",
+      "displayName": "Meta Audience Network"
+    }
+  ],
+  "specs": [
+    {
+      "sdkKey": "pangle",
+      "className": "BUNativeAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUNativeAdsManager",
+      "selector": "loadAdDataWithCount:",
+      "signature": 2,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAdsManager:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUNativeExpressAdManager",
+      "selector": "loadAd:",
+      "signature": 2,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeExpressAdFailToLoad:error:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUNativeExpressAdManager",
+      "selector": "loadAdDataWithCount:",
+      "signature": 2,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeExpressAdFailToLoad:error:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUFullscreenVideoAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "fullscreenVideoAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUInterstitialAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "interstitialAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BURewardedVideoAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "rewardedVideoAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUBannerAdView",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "bannerAdView:didLoadFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUSplashAdView",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "splashAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUNativeExpressFullscreenVideoAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeExpressFullscreenVideoAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUNativeExpressRewardedVideoAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeExpressRewardedVideoAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUNativeExpressBannerView",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeExpressBannerAdView:didLoadFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUNativeExpressInterstitialAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeExpressInterstitialAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "pangle",
+      "className": "BUSplashAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "splashAdLoadFail:error:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTUnifiedNativeAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "gdt_unifiedNativeAdLoaded:error:",
+          "kind": 7
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTUnifiedNativeAd",
+      "selector": "loadAdWithAdCount:",
+      "signature": 2,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "gdt_unifiedNativeAdLoaded:error:",
+          "kind": 7
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTUnifiedInterstitialAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "unifiedInterstitialFailToLoadAd:error:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTUnifiedInterstitialAd",
+      "selector": "loadFullScreenAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "unifiedInterstitialFailToLoadAd:error:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTRewardVideoAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "gdt_rewardVideoAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTUnifiedBannerView",
+      "selector": "loadAdAndShow",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "unifiedBannerViewFailedToLoad:error:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTNativeExpressAd",
+      "selector": "loadAd:",
+      "signature": 2,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeExpressAdFailToLoad:error:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTSplashAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "splashAdFailToPresent:withError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "gdt",
+      "className": "GDTSplashAd",
+      "selector": "loadFullScreenAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "splashAdFailToPresent:withError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSNativeAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSNativeAd",
+      "selector": "loadAdDataWithDictionary:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSNativeAdsManager",
+      "selector": "loadAdDataWithCount:",
+      "signature": 2,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAdsManager:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSDrawAdsManager",
+      "selector": "loadAdDataWithCount:",
+      "signature": 2,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "drawAdsManager:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSFeedAdsManager",
+      "selector": "loadAdDataWithCount:",
+      "signature": 2,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "feedAdsManager:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSRewardedVideoAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "rewardedVideoAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSFullscreenVideoAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "fullscreenVideoAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSInterstitialAd",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "ksad_interstitialAdRenderFail:error:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "ks",
+      "className": "KSSplashAdView",
+      "selector": "loadAdData",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "ksad_splashAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdView",
+      "selector": "start",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "failedDisplayAd:",
+          "kind": 5
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdInterstitial",
+      "selector": "load",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "interstitialFailToLoadAd:",
+          "kind": 2
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdInterstitial",
+      "selector": "loadAndDisplayUsingKeyWindow:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "interstitialFailToLoadAd:",
+          "kind": 2
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdExpressInterstitial",
+      "selector": "load",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "interstitialAdLoadFailCode:message:interstitialAd:",
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdExpressInterstitial",
+      "selector": "loadBiddingAd:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "interstitialAdLoadFailCode:message:interstitialAd:",
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdNative",
+      "selector": "requestNativeAds",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAdsFailLoadCode:message:nativeAd:adObject:",
+          "kind": 9
+        },
+        {
+          "selector": "nativeAdsFailLoad:nativeAd:",
+          "kind": 4
+        },
+        {
+          "selector": "nativeAdsFailLoad:",
+          "kind": 5
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdNative",
+      "selector": "load",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAdsFailLoadCode:message:nativeAd:adObject:",
+          "kind": 9
+        },
+        {
+          "selector": "nativeAdsFailLoad:nativeAd:",
+          "kind": 4
+        },
+        {
+          "selector": "nativeAdsFailLoad:",
+          "kind": 5
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdNative",
+      "selector": "requestNativeAdsWithParameters:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAdsFailLoadCode:message:nativeAd:adObject:",
+          "kind": 9
+        },
+        {
+          "selector": "nativeAdsFailLoad:nativeAd:",
+          "kind": 4
+        },
+        {
+          "selector": "nativeAdsFailLoad:",
+          "kind": 5
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdNative",
+      "selector": "loadBiddingAd:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAdsFailLoadCode:message:nativeAd:adObject:",
+          "kind": 9
+        },
+        {
+          "selector": "nativeAdsFailLoad:nativeAd:",
+          "kind": 4
+        },
+        {
+          "selector": "nativeAdsFailLoad:",
+          "kind": 5
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdRewardVideo",
+      "selector": "load",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "rewardedAdLoadFailCode:message:rewardedAd:",
+          "kind": 8
+        },
+        {
+          "selector": "rewardedAdLoadFail:",
+          "kind": 2
+        },
+        {
+          "selector": "rewardedVideoAdLoadFailed:withError:",
+          "kind": 3
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdRewardVideo",
+      "selector": "loadBiddingAd:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "rewardedAdLoadFailCode:message:rewardedAd:",
+          "kind": 8
+        },
+        {
+          "selector": "rewardedAdLoadFail:",
+          "kind": 2
+        },
+        {
+          "selector": "rewardedVideoAdLoadFailed:withError:",
+          "kind": 3
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdExpressFullScreenVideo",
+      "selector": "load",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "fullScreenVideoAdLoadFailCode:message:fullScreenAd:",
+          "kind": 8
+        },
+        {
+          "selector": "fullScreenVideoAdLoadFail:",
+          "kind": 2
+        },
+        {
+          "selector": "fullScreenVideoAdLoadFailed:withError:",
+          "kind": 3
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdExpressFullScreenVideo",
+      "selector": "loadBiddingAd:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "fullScreenVideoAdLoadFailCode:message:fullScreenAd:",
+          "kind": 8
+        },
+        {
+          "selector": "fullScreenVideoAdLoadFail:",
+          "kind": 2
+        },
+        {
+          "selector": "fullScreenVideoAdLoadFailed:withError:",
+          "kind": 3
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdPreroll",
+      "selector": "request",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "didAdFailed:withError:",
+          "kind": 3
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdSplash",
+      "selector": "load",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "splashAdLoadFailCode:message:splashAd:",
+          "kind": 8
+        },
+        {
+          "selector": "splashAdLoadFail:",
+          "kind": 2
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdSplash",
+      "selector": "loadBiddingAd:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "splashAdLoadFailCode:message:splashAd:",
+          "kind": 8
+        },
+        {
+          "selector": "splashAdLoadFail:",
+          "kind": 2
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdSplash",
+      "selector": "loadAndDisplayUsingKeyWindow:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "splashAdLoadFailCode:message:splashAd:",
+          "kind": 8
+        },
+        {
+          "selector": "splashAdLoadFail:",
+          "kind": 2
+        }
+      ]
+    },
+    {
+      "sdkKey": "baidu",
+      "className": "BaiduMobAdSplash",
+      "selector": "loadAndDisplayUsingContainerView:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "splashAdLoadFailCode:message:splashAd:",
+          "kind": 8
+        },
+        {
+          "selector": "splashAdLoadFail:",
+          "kind": 2
+        }
+      ]
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADBannerView",
+      "selector": "loadRequest:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "bannerView:didFailToReceiveAdWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADAdLoader",
+      "selector": "loadRequest:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "adLoader:didFailToReceiveAdWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADInterstitial",
+      "selector": "loadRequest:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "interstitial:didFailToReceiveAdWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADRewardBasedVideoAd",
+      "selector": "loadRequest:withAdUnitID:",
+      "signature": 3,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "rewardBasedVideoAd:didFailToLoadWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADNativeExpressAdView",
+      "selector": "loadRequest:",
+      "signature": 1,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeExpressAdView:didFailToReceiveAdWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADInterstitialAd",
+      "selector": "loadWithAdUnitID:request:completionHandler:",
+      "signature": 4,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 3,
+      "failureCallbacks": []
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADRewardedAd",
+      "selector": "loadWithAdUnitID:request:completionHandler:",
+      "signature": 4,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 3,
+      "failureCallbacks": []
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADRewardedInterstitialAd",
+      "selector": "loadWithAdUnitID:request:completionHandler:",
+      "signature": 4,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 3,
+      "failureCallbacks": []
+    },
+    {
+      "sdkKey": "admob",
+      "className": "GADAppOpenAd",
+      "selector": "loadWithAdUnitID:request:completionHandler:",
+      "signature": 4,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 3,
+      "failureCallbacks": []
+    },
+    {
+      "sdkKey": "applovin",
+      "className": "MANativeAdLoader",
+      "selector": "loadAdWithPlacementIdentifier:adFormat:",
+      "signature": 3,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "didFailToLoadNativeAdForAdUnitIdentifier:withError:",
+          "kind": 6
+        }
+      ]
+    },
+    {
+      "sdkKey": "applovin",
+      "className": "MAInterstitialAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "didFailToLoadAdForAdUnitIdentifier:withError:",
+          "kind": 6
+        }
+      ]
+    },
+    {
+      "sdkKey": "applovin",
+      "className": "MARewardedAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "didFailToLoadAdForAdUnitIdentifier:withError:",
+          "kind": 6
+        }
+      ]
+    },
+    {
+      "sdkKey": "applovin",
+      "className": "MAAdView",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "didFailToLoadAdForAdUnitIdentifier:withError:",
+          "kind": 6
+        }
+      ]
+    },
+    {
+      "sdkKey": "applovin",
+      "className": "MAAppOpenAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "didFailToLoadAdForAdUnitIdentifier:withError:",
+          "kind": 6
+        }
+      ]
+    },
+    {
+      "sdkKey": "facebook",
+      "className": "FBAdView",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "adView:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "facebook",
+      "className": "FBInterstitialAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "interstitialAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "facebook",
+      "className": "FBRewardedVideoAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "rewardedVideoAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    },
+    {
+      "sdkKey": "facebook",
+      "className": "FBNativeAd",
+      "selector": "loadAd",
+      "signature": 0,
+      "classMethod": false,
+      "delegateGetter": "delegate",
+      "completionArgumentIndex": 0,
+      "failureCallbacks": [
+        {
+          "selector": "nativeAd:didFailWithError:",
+          "kind": 0
+        }
+      ]
+    }
+  ]
+}
