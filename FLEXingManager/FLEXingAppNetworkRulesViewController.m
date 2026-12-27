@@ -25,6 +25,7 @@
 @property (nonatomic, copy) NSArray<NSString *> *allRuleSearchTexts;
 @property (nonatomic, assign, readwrite, getter=isSelectionEditing) BOOL selectionEditing;
 @property (nonatomic, strong) UIToolbar *selectionToolbar;
+@property (nonatomic, strong) UIBarButtonItem *selectAllItem;
 @property (nonatomic, strong) UIBarButtonItem *enableItem;
 @property (nonatomic, strong) UIBarButtonItem *disableItem;
 @property (nonatomic, strong) UIBarButtonItem *deleteItem;
@@ -59,6 +60,9 @@
 }
 
 - (void)setupSelectionToolbar {
+    self.selectAllItem = [[UIBarButtonItem alloc] initWithTitle:@"全选"
+                                                          style:UIBarButtonItemStylePlain
+                                                         target:self action:@selector(toggleSelectAllRules)];
     self.enableItem = [[UIBarButtonItem alloc] initWithTitle:@"启用"
                                                        style:UIBarButtonItemStylePlain
                                                       target:self action:@selector(enableSelectedRules)];
@@ -74,7 +78,7 @@
     UIBarButtonItem *flex2 = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
                                                                            target:nil action:nil];
     self.selectionToolbar = [[UIToolbar alloc] initWithFrame:CGRectZero];
-    self.selectionToolbar.items = @[flex1, self.enableItem, self.disableItem, self.deleteItem, flex2];
+    self.selectionToolbar.items = @[flex1, self.selectAllItem, self.enableItem, self.disableItem, self.deleteItem, flex2];
     self.selectionToolbar.hidden = YES;
     // 注意：UITableViewController 的 view 就是 tableView，工具栏直接加进去会随列表滚动；
     // 统一在 viewDidLayoutSubviews 里挂到父视图（覆盖层容器）上。
@@ -307,7 +311,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section != [self rulesSectionIndex]) return nil;
-    return @"这里列出对当前 App 生效的全部网络规则（本地规则 + 已启用订阅，含全局规则与该 App 专属规则）。每条可像方法规则一样独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。点行可编辑（订阅规则只读但可删除），本地规则与订阅规则都支持左滑删除，右上角「选择」可批量启用 / 停用 / 删除；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。若这里大量规则显示停用、而管理端「网络规则」总列表里是开启的，说明当前 App 存有「仅此 App 停用」覆盖：点右上角「选择」→ 全选 →「启用」即可清除覆盖并恢复跟随全局 / 订阅开关。";
+    return @"这里列出对当前 App 生效的全部网络规则（本地规则 + 已启用订阅，含全局规则与该 App 专属规则）。每条可像方法规则一样独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。点行可编辑（订阅规则只读但可删除），本地规则与订阅规则都支持左滑删除，右上角「选择」可批量启用 / 停用 / 删除（底部左侧「全选」可一次选中当前列表全部规则）；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。若这里大量规则显示停用、而管理端「网络规则」总列表里是开启的，说明当前 App 存有「仅此 App 停用」覆盖：点右上角「选择」→ 全选 →「启用」即可清除覆盖并恢复跟随全局 / 订阅开关。";
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -528,6 +532,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 - (void)exitSelectionMode {
     if (!self.selectionEditing) return;
     self.selectionEditing = NO;
+    for (NSIndexPath *indexPath in [self.tableView indexPathsForSelectedRows] ?: @[]) {
+        [self.tableView deselectRowAtIndexPath:indexPath animated:NO];
+    }
     [self.tableView setEditing:NO animated:YES];
     self.selectionToolbar.hidden = YES;
     [self.tableView reloadData];
@@ -547,11 +554,40 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (void)updateToolbarButtons {
-    NSUInteger selectedCount = self.tableView.indexPathsForSelectedRows.count;
+    NSUInteger selectedCount = [self selectedRules].count;
+    NSUInteger totalCount = self.rules.count;
     BOOL hasSelection = selectedCount > 0;
+    BOOL allSelected = totalCount > 0 && selectedCount >= totalCount;
+    self.selectAllItem.title = allSelected ? @"取消全选" : @"全选";
+    self.selectAllItem.enabled = totalCount > 0;
     self.enableItem.enabled = hasSelection;
     self.disableItem.enabled = hasSelection;
     self.deleteItem.enabled = hasSelection;
+}
+
+/// 全选当前列表（含搜索过滤后的结果）里的全部规则；已全选时再点一次取消全选。
+- (void)toggleSelectAllRules {
+    if (!self.selectionEditing) return;
+    NSUInteger totalCount = self.rules.count;
+    if (totalCount == 0) {
+        [self updateToolbarButtons];
+        return;
+    }
+    BOOL allSelected = [self selectedRules].count >= totalCount;
+    if (allSelected) {
+        for (NSIndexPath *indexPath in [self.tableView indexPathsForSelectedRows] ?: @[]) {
+            [self.tableView deselectRowAtIndexPath:indexPath animated:NO];
+        }
+    } else {
+        NSInteger section = [self rulesSectionIndex];
+        for (NSInteger row = 0; row < (NSInteger)totalCount; row++) {
+            NSIndexPath *indexPath = [NSIndexPath indexPathForRow:row inSection:section];
+            [self.tableView selectRowAtIndexPath:indexPath
+                                        animated:NO
+                                  scrollPosition:UITableViewScrollPositionNone];
+        }
+    }
+    [self updateToolbarButtons];
 }
 
 - (void)setSelectedRulesEnabled:(BOOL)enabled {

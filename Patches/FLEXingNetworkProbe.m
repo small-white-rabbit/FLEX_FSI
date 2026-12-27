@@ -221,8 +221,23 @@ static NSString *FLEXingProbeRegexEscapedLiteral(NSString *literal) {
 @property (nonatomic, copy) NSString *snapshotFingerprint;
 @property (nonatomic, assign) BOOL observingProbe;
 @property (nonatomic, strong, nullable) NSTimer *refreshTimer;
+// 多选编辑（批量启用 / 停用 / 删除，与测试台网络规则页同款）
+@property (nonatomic, assign, readwrite, getter=isSelectionEditing) BOOL selectionEditing;
+@property (nonatomic, strong) UIToolbar *selectionToolbar;
+@property (nonatomic, strong) UIBarButtonItem *addItem;
+@property (nonatomic, strong) UIBarButtonItem *selectItem;
+@property (nonatomic, strong) UIBarButtonItem *selectAllItem;
+@property (nonatomic, strong) UIBarButtonItem *doneItem;
+@property (nonatomic, strong) UIBarButtonItem *enableItem;
+@property (nonatomic, strong) UIBarButtonItem *disableItem;
+@property (nonatomic, strong) UIBarButtonItem *deleteItem;
+@property (nonatomic, copy) NSArray<UIBarButtonItem *> *normalRightItems;
 - (void)reloadProbeAndRules;
 - (void)refreshSnapshotIfNeededForce:(BOOL)force;
+- (BOOL)enterSelectionMode;
+- (BOOL)enterSelectionModeAnimated:(BOOL)animated reload:(BOOL)reload;
+- (void)exitSelectionMode;
+- (void)updateToolbarButtons;
 @end
 
 static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
@@ -255,16 +270,32 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 64.0;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    // 与测试台网络规则页一致：允许编辑态多选，配合勾选框 / 两指拖动。
+    self.tableView.allowsSelectionDuringEditing = YES;
+    self.tableView.allowsMultipleSelectionDuringEditing = YES;
 
     UIRefreshControl *refresh = [[UIRefreshControl alloc] init];
     [refresh addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
     self.refreshControl = refresh;
 
-    UIBarButtonItem *addItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
-                                                                             target:self
-                                                                             action:@selector(addRuleTapped)];
-    FLEXingStyleBarButtonItem(addItem, nil);
-    self.navigationItem.rightBarButtonItem = addItem;
+    self.addItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                                                 target:self
+                                                                 action:@selector(addRuleTapped)];
+    self.selectItem = [[UIBarButtonItem alloc] initWithTitle:@"选择"
+                                                       style:UIBarButtonItemStylePlain
+                                                      target:self
+                                                      action:@selector(selectTapped)];
+    self.selectAllItem = [[UIBarButtonItem alloc] initWithTitle:@"全选"
+                                                          style:UIBarButtonItemStylePlain
+                                                         target:self
+                                                         action:@selector(selectAllTapped)];
+    self.doneItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                                  target:self
+                                                                  action:@selector(doneTapped)];
+    FLEXingStyleBarButtonItems(@[self.addItem, self.selectItem, self.selectAllItem, self.doneItem]);
+    self.normalRightItems = @[self.addItem, self.selectAllItem, self.selectItem];
+    self.navigationItem.rightBarButtonItems = self.normalRightItems;
+    [self setupSelectionToolbar];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(storeDidChange:)
@@ -279,8 +310,264 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     [self reloadProbeAndRules];
 }
 
+#pragma mark - 多选编辑（批量启用 / 停用 / 删除）
+
+- (void)setupSelectionToolbar {
+    self.enableItem = [[UIBarButtonItem alloc] initWithTitle:@"启用"
+                                                       style:UIBarButtonItemStylePlain
+                                                      target:self
+                                                      action:@selector(enableSelectedRules)];
+    self.disableItem = [[UIBarButtonItem alloc] initWithTitle:@"停用"
+                                                        style:UIBarButtonItemStylePlain
+                                                       target:self
+                                                       action:@selector(disableSelectedRules)];
+    self.deleteItem = [[UIBarButtonItem alloc] initWithTitle:@"删除"
+                                                       style:UIBarButtonItemStylePlain
+                                                      target:self
+                                                      action:@selector(deleteSelectedRules)];
+    self.deleteItem.tintColor = FLEXingUIDestructiveColor();
+    UIBarButtonItem *flex1 = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                                                           target:nil action:nil];
+    UIBarButtonItem *flex2 = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                                                           target:nil action:nil];
+    self.selectionToolbar = [[UIToolbar alloc] initWithFrame:CGRectZero];
+    self.selectionToolbar.items = @[flex1, self.enableItem, self.disableItem, self.deleteItem, flex2];
+    self.selectionToolbar.hidden = YES;
+    FLEXingStyleToolbarView(self.selectionToolbar);
+    [self updateToolbarButtons];
+}
+
+- (void)attachSelectionToolbarIfNeeded {
+    UIView *host = self.navigationController.view ?: (self.view.superview ?: self.view);
+    if (self.selectionToolbar.superview != host) {
+        [host addSubview:self.selectionToolbar];
+    }
+    [host bringSubviewToFront:self.selectionToolbar];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (!self.selectionToolbar) return;
+    if (self.selectionEditing) [self attachSelectionToolbarIfNeeded];
+    UIView *host = self.selectionToolbar.superview ?: self.view;
+    CGRect viewInHost = [self.view convertRect:self.view.bounds toView:host];
+    CGFloat bottomInset = host.safeAreaInsets.bottom;
+    CGFloat height = 44.0;
+    self.selectionToolbar.frame = CGRectMake(CGRectGetMinX(viewInHost),
+                                             CGRectGetMaxY(viewInHost) - height - bottomInset,
+                                             CGRectGetWidth(viewInHost),
+                                             height);
+    UIEdgeInsets inset = self.tableView.contentInset;
+    CGFloat targetBottom = self.selectionEditing ? height : 0;
+    if (fabs(inset.bottom - targetBottom) > 0.5) {
+        inset.bottom = targetBottom;
+        self.tableView.contentInset = inset;
+        self.tableView.verticalScrollIndicatorInsets = inset;
+    }
+}
+
+- (NSArray<FLEXingNetworkRule *> *)selectedRules {
+    NSMutableArray<FLEXingNetworkRule *> *result = [NSMutableArray array];
+    for (NSIndexPath *indexPath in self.tableView.indexPathsForSelectedRows ?: @[]) {
+        if (indexPath.section != 2) continue;
+        if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.effectiveRules.count) continue;
+        [result addObject:self.effectiveRules[(NSUInteger)indexPath.row]];
+    }
+    return result;
+}
+
+- (void)updateToolbarButtons {
+    NSUInteger selectedCount = [self selectedRules].count;
+    NSUInteger totalCount = self.effectiveRules.count;
+    BOOL hasSelection = selectedCount > 0;
+    BOOL allSelected = totalCount > 0 && selectedCount >= totalCount;
+    self.selectAllItem.title = allSelected ? @"取消全选" : @"全选";
+    self.selectAllItem.enabled = totalCount > 0;
+    self.enableItem.enabled = hasSelection;
+    self.disableItem.enabled = hasSelection;
+    self.deleteItem.enabled = hasSelection;
+}
+
+- (void)selectTapped {
+    if (self.selectionEditing) return;
+    if (![self enterSelectionMode]) {
+        FLEXingShowNotice(@"没有可选择的规则", @"当前 App 还没有生效的网络规则。");
+    }
+}
+
+- (void)selectAllTapped {
+    if (!self.selectionEditing && ![self enterSelectionMode]) return;
+    [self toggleSelectAllRules];
+}
+
+- (void)doneTapped {
+    [self exitSelectionMode];
+}
+
+- (BOOL)enterSelectionMode {
+    return [self enterSelectionModeAnimated:YES reload:YES];
+}
+
+/// reload=NO 用于两指拖动自动进入：手势进行中不要 reloadData，否则会打断拖动多选。
+- (BOOL)enterSelectionModeAnimated:(BOOL)animated reload:(BOOL)reload {
+    if (self.selectionEditing) return YES;
+    if (self.effectiveRules.count == 0) return NO;
+    self.selectionEditing = YES;
+    self.tableView.allowsSelectionDuringEditing = YES;
+    self.tableView.allowsMultipleSelectionDuringEditing = YES;
+    [self.tableView setEditing:YES animated:animated];
+    if (reload) {
+        [self.tableView reloadData];
+    } else {
+        // setEditing 不会重新走 cellForRow，已显示的规则行仍挂着 UISwitch，会拦截点击 / 滑选；
+        // 这里只隐藏并禁用开关，不移除视图，避免重新布局打乱正在进行的拖动多选。
+        for (UITableViewCell *cell in self.tableView.visibleCells) {
+            if (![cell.accessoryView isKindOfClass:UISwitch.class]) continue;
+            cell.accessoryView.hidden = YES;
+            cell.accessoryView.userInteractionEnabled = NO;
+        }
+    }
+    self.navigationItem.rightBarButtonItems = @[self.selectAllItem, self.doneItem];
+    self.selectionToolbar.hidden = NO;
+    [self attachSelectionToolbarIfNeeded];
+    [self.view setNeedsLayout];
+    [self updateToolbarButtons];
+    return YES;
+}
+
+- (void)exitSelectionMode {
+    if (!self.selectionEditing) return;
+    self.selectionEditing = NO;
+    for (NSIndexPath *indexPath in [self.tableView indexPathsForSelectedRows] ?: @[]) {
+        [self.tableView deselectRowAtIndexPath:indexPath animated:NO];
+    }
+    [self.tableView setEditing:NO animated:YES];
+    self.selectionToolbar.hidden = YES;
+    self.navigationItem.rightBarButtonItems = self.normalRightItems;
+    [self.tableView reloadData];
+    [self.view setNeedsLayout];
+    [self updateToolbarButtons];
+}
+
+/// 全选当前生效规则列表；已全选时再点一次取消全选。
+- (void)toggleSelectAllRules {
+    if (!self.selectionEditing) return;
+    NSUInteger totalCount = self.effectiveRules.count;
+    if (totalCount == 0) {
+        [self updateToolbarButtons];
+        return;
+    }
+    BOOL allSelected = [self selectedRules].count >= totalCount;
+    if (allSelected) {
+        for (NSIndexPath *indexPath in [self.tableView indexPathsForSelectedRows] ?: @[]) {
+            [self.tableView deselectRowAtIndexPath:indexPath animated:NO];
+        }
+    } else {
+        for (NSInteger row = 0; row < (NSInteger)totalCount; row++) {
+            NSIndexPath *indexPath = [NSIndexPath indexPathForRow:row inSection:2];
+            [self.tableView selectRowAtIndexPath:indexPath
+                                        animated:NO
+                                  scrollPosition:UITableViewScrollPositionNone];
+        }
+    }
+    [self updateToolbarButtons];
+}
+
+- (void)setSelectedRulesEnabled:(BOOL)enabled {
+    NSArray<FLEXingNetworkRule *> *targets = [self selectedRules];
+    if (targets.count == 0) return;
+    FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+    NSError *error = nil;
+    BOOL ok = [store setRulesEnabled:enabled
+                            forRules:targets
+                            bundleID:self.bundleID
+                               error:&error];
+    if (!ok) {
+        FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");
+        return;
+    }
+    [FLEXingNetworkFilterRuntime reload];
+    FLEXingShowNotice(enabled ? @"已启用所选规则" : @"已停用所选规则",
+        [NSString stringWithFormat:@"共 %lu 条 · 仅对当前 App 生效", (unsigned long)targets.count]);
+    [self exitSelectionMode];
+    [self reloadProbeAndRules];
+}
+
+- (void)enableSelectedRules  { [self setSelectedRulesEnabled:YES]; }
+- (void)disableSelectedRules { [self setSelectedRulesEnabled:NO]; }
+
+- (void)deleteSelectedRules {
+    NSArray<FLEXingNetworkRule *> *targets = [self selectedRules];
+    if (targets.count == 0) return;
+    NSMutableArray<FLEXingNetworkRule *> *localRules = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *subUUIDs = [NSMutableDictionary dictionary];
+    for (FLEXingNetworkRule *rule in targets) {
+        if (rule.ruleUUID.length == 0) continue;
+        BOOL isLocal = rule.subscriptionID.length == 0 || [rule.source isEqualToString:@"local"];
+        if (isLocal) {
+            [localRules addObject:rule];
+        } else if (rule.subscriptionID.length > 0) {
+            NSMutableArray<NSString *> *list = subUUIDs[rule.subscriptionID];
+            if (!list) {
+                list = [NSMutableArray array];
+                subUUIDs[rule.subscriptionID] = list;
+            }
+            [list addObject:rule.ruleUUID];
+        }
+    }
+    NSUInteger subscriptionCount = 0;
+    for (NSArray<NSString *> *list in subUUIDs.allValues) subscriptionCount += list.count;
+    if (localRules.count == 0 && subscriptionCount == 0) return;
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (localRules.count > 0) {
+        [parts addObject:[NSString stringWithFormat:@"%lu 条本地规则（不可恢复）",
+                          (unsigned long)localRules.count]];
+    }
+    if (subscriptionCount > 0) {
+        [parts addObject:[NSString stringWithFormat:@"%lu 条订阅规则（后续订阅更新不会恢复）",
+                          (unsigned long)subscriptionCount]];
+    }
+    NSString *message = [NSString stringWithFormat:@"将删除 %@。", [parts componentsJoinedByString:@"、"]];
+    __weak typeof(self) weakSelf = self;
+    FLEXingShowConfirm(@"删除所选网络规则", message, @"删除", @"取消", YES, ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        FLEXingNetworkRuleStore *store = [FLEXingNetworkRuleStore sharedStore];
+        NSError *lastError = nil;
+        NSUInteger deletedLocal = 0, deletedSub = 0;
+        for (FLEXingNetworkRule *rule in localRules) {
+            NSError *error = nil;
+            if ([store deleteLocalRuleWithUUID:rule.ruleUUID error:&error]) deletedLocal += 1;
+            else lastError = error;
+        }
+        for (NSString *sid in subUUIDs) {
+            NSArray<NSString *> *uuids = subUUIDs[sid];
+            NSError *error = nil;
+            if ([store deleteSubscriptionRulesWithUUIDs:uuids subscriptionID:sid error:&error]) {
+                deletedSub += uuids.count;
+            } else {
+                lastError = error;
+            }
+        }
+        [FLEXingNetworkFilterRuntime reload];
+        [strongSelf exitSelectionMode];
+        [strongSelf reloadProbeAndRules];
+        NSUInteger totalDeleted = deletedLocal + deletedSub;
+        if (totalDeleted == 0 && lastError) {
+            FLEXingShowNotice(@"删除失败", lastError.localizedDescription ?: @"无法写入网络规则文件");
+            return;
+        }
+        NSMutableString *detail = [NSMutableString stringWithFormat:@"共 %lu 条",
+                                   (unsigned long)totalDeleted];
+        if (deletedSub > 0) [detail appendString:@"；订阅规则后续更新不会恢复"];
+        FLEXingShowNotice(@"已删除网络规则", detail);
+    });
+}
+
 - (void)dealloc {
     [self stopTimer];
+    [self.selectionToolbar removeFromSuperview];
     if (self.observingProbe) {
         self.observingProbe = NO;
         [FLEXingNetworkProbe endObserving];
@@ -312,6 +599,7 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [self stopTimer];
+    if (self.selectionEditing) [self exitSelectionMode];
     if (self.observingProbe) {
         self.observingProbe = NO;
         [FLEXingNetworkProbe endObserving];
@@ -382,6 +670,10 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     self.snapshotFingerprint = fingerprint;
     self.entries = entries;
     [self.tableView reloadData];
+    if (self.selectionEditing) {
+        if (self.effectiveRules.count == 0) [self exitSelectionMode];
+        else [self updateToolbarButtons];
+    }
 }
 
 #pragma mark - 匹配状态
@@ -434,7 +726,7 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     if (section == 1) {
         return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求都会被记录；点一条记录可快速添加拦截 / 允许规则。WKWebView 内部子资源可能不经过本进程，因此不一定出现在这里。";
     }
-    return @"这里只列出对当前 App 生效的规则（本地规则 + 已启用订阅）。每条都能独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。本地规则与订阅规则都可删除；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。";
+    return @"这里只列出对当前 App 生效的规则（本地规则 + 已启用订阅）。每条都能独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。本地规则与订阅规则都可删除；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。右上角「选择」可进入多选，「全选」一次选中全部规则，底部可批量启用 / 停用 / 删除。";
 }
 
 - (UITableViewCell *)placeholderCellWithTitle:(NSString *)title detail:(NSString *)detail {
@@ -561,15 +853,24 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
         ? FLEXingUISecondaryTextColor()
         : (rule.action == FLEXingNetworkRuleActionBlock ? FLEXingUIDestructiveColor() : FLEXingUISuccessColor());
 
-    UISwitch *toggle = [cell.accessoryView isKindOfClass:UISwitch.class]
-        ? (UISwitch *)cell.accessoryView : [[UISwitch alloc] init];
-    [toggle removeTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    toggle.tag = indexPath.row;
-    toggle.on = rule.enabled;
-    toggle.enabled = YES;
-    [toggle addTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView = toggle;
-    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    if (self.selectionEditing) {
+        // 多选模式下隐藏开关并去掉右侧附件，让系统勾选框正常显示。
+        cell.accessoryView = nil;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    } else {
+        UISwitch *toggle = [cell.accessoryView isKindOfClass:UISwitch.class]
+            ? (UISwitch *)cell.accessoryView : [[UISwitch alloc] init];
+        [toggle removeTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        toggle.tag = indexPath.row;
+        toggle.on = rule.enabled;
+        toggle.enabled = YES;
+        toggle.hidden = NO;
+        toggle.userInteractionEnabled = YES;
+        [toggle addTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    }
     return cell;
 }
 
@@ -913,9 +1214,58 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     FLEXingShowNotice(@"已清空探测记录", @"只清空本次进程内观测到的网络活动，不影响已添加的规则。");
 }
 
-#pragma mark - 选择行
+#pragma mark - 多选 / 选择行
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    // 只有「当前生效的网络规则」分组的规则行能勾选。
+    return indexPath.section == 2 && indexPath.row < (NSInteger)self.effectiveRules.count;
+}
+
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tableView
+           editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return UITableViewCellEditingStyleNone;
+}
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+    return [self tableView:tableView canEditRowAtIndexPath:indexPath];
+}
+
+- (NSIndexPath *)tableView:(UITableView *)tableView
+  willSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.selectionEditing) {
+        return [self tableView:tableView canEditRowAtIndexPath:indexPath] ? indexPath : nil;
+    }
+    return indexPath;
+}
+
+- (BOOL)tableView:(UITableView *)tableView
+shouldBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.selectionEditing) return NO;
+    return [self tableView:tableView canEditRowAtIndexPath:indexPath];
+}
+
+- (void)tableView:(UITableView *)tableView
+didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
+    if (!self.selectionEditing) {
+        // 手势进行中不整表重建、不做动画，避免行位移导致漏选。
+        [self enterSelectionModeAnimated:NO reload:NO];
+    }
+}
+
+- (void)tableViewDidEndMultipleSelectionInteraction:(UITableView *)tableView {
+    [self updateToolbarButtons];
+}
+
+- (void)tableView:(UITableView *)tableView didDeselectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.selectionEditing) [self updateToolbarButtons];
+}
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.selectionEditing) {
+        [self updateToolbarButtons];
+        return;
+    }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 0) {
         if (indexPath.row == 1) [self openManagerTapped];
