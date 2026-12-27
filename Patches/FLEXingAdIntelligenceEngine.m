@@ -1429,9 +1429,9 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
     if (matchedHint == nil && plan.action == FLEXingRuleActionSkip &&
         (FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector) ||
          FLEXingLaunchAdTerminatorSelectorIsSetterName(selector) ||
-         FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
-         (FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName) &&
-          FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)))) {
+         ((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
+           FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)) &&
+          FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName)))) {
         return nil;
     }
     // 仅「完整启动状态机链路」上的展示状态 setter / 入口禁止泛化改写

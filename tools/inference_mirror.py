@@ -949,15 +949,14 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
     has_block = _has_block_arg(args)
 
     def make_sug(pl: Plan, confidence: float, evidence: str, source_kind: str) -> Optional[Dict[str, Any]]:
-        # 与 ObjC 出口门禁一致：只拦泛化 Skip（精确 matched_hint 是已验证线索，豁免）。
+        # 与 ObjC 出口门禁一致：只拦泛化 Skip 的退出收尾回调与 setter（精确 matched_hint 是已验证线索）。
+        # 展示入口 / 运行时编排动词是否排除取决于运行期类是否具备完整启动状态机链路
+        # （ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine + is_launch_orchestration）；
+        # 离线镜像无类表，不做无条件拦截，以免误伤简单开关型 App 的有效建议。
         if matched_hint is None and pl[0] == ACT_SKIP and (
             is_exit_critical_callback(cls_name, sel) or is_setter_selector(sel)
-            or is_launch_show_entry(sel)
         ):
             return None
-        # SetArgument/ReturnValue 是否排除取决于运行期类是否具备完整启动状态机链路
-        # （ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine）；离线镜像无类表，
-        # 不对泛化改写一刀切，以免误伤靠 isShowingStartAD / setShowingStartAD: 关广告的 App。
         return {
             "className": cls_name,
             "selector": sel,

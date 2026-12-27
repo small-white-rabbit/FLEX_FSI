@@ -6808,21 +6808,22 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     }
     self.motionAdDetectedCount = (NSInteger)[FLEXingMotionAdShield detectedMotionAdClassNames].count;
 
-    // 分级拦截「开屏展示/请求入口及状态 setter」的自动控制建议（覆盖全局扫描、内置包线索、
-    // 启动链路与结束点候选）：
-    //   · 无条件 Skip 展示入口：任何 App 都不自动推荐（风险最高，应改走配置/倒计时或 launchFlow）；
-    //   · ReturnValue / SetArgument 改写开关：只在该类处于完整启动状态机链路时排除
-    //     （同类有计时/跳过 + 撤容器/收尾 + 请求等伴随信号，或已确认落在当前启动链路家族，
-    //      Skip 或把开关写 NO 会打断「结束回调 → 撤启动图 → 进主页」而卡在开屏 logo）；
-    //     简单开关型 App 用 isShowingStartAD 返回 NO / setShowingStartAD: 写 NO
-    //     就能干净关掉启动广告，这类建议照常保留给用户逐条验证。
+    // 分级拦截「开屏展示/请求入口及状态 setter / 运行时编排动词」的自动控制建议
+    // （覆盖全局扫描、内置包线索、启动链路与结束点候选）：
+    // 只在「完整启动状态机链路」类上排除——同类具备计时/跳过 + 撤容器/收尾 + 请求等
+    // 伴随信号，或已确认落在当前启动链路家族（此时 Skip 或把开关写 NO 会打断
+    // 「结束回调 → 撤启动图 → 进主页」而卡在开屏 logo）。
+    // 简单开关型 App 用 isShowingStartAD 返回 NO / setShowingStartAD: 写 NO 关广告有效，
+    // 不能按 selector 名一刀切（用户反馈无条件排除会砍掉大量有效建议）。
+    // 先做便宜的字符串判定，再查类级链路（有缓存），避免每个候选都枚举类方法导致卡顿。
     NSMutableArray<FLEXingAdControlSuggestion *> *safeSuggestions = [NSMutableArray array];
     for (FLEXingAdControlSuggestion *candidate in suggestions) {
-        if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector)) {
+        if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector) ||
+            FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(candidate.selector)) {
             BOOL coupled = FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(candidate.className) ||
                 (self.scanLaunchRoots.count > 0 &&
                  FLEXingScoutClassInLaunchChain(candidate.className, launchFamilies));
-            if (coupled || candidate.action == FLEXingRuleActionSkip) continue;
+            if (coupled) continue;
         }
         [safeSuggestions addObject:candidate];
     }

@@ -2025,46 +2025,71 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString *selector) {
     return NO;
 }
 
+/// 类方法链判定结果缓存：ADS 全局扫描 / 推理引擎会对同一批候选类反复调用，
+/// 每次 class_copyMethodList + 父类链枚举在 5 万类环境下会造成主线程秒级卡顿
+/// （用户实测第二次打开 ADS 卡死）。类方法列表在进程内不变，按类名缓存一次即可。
+static NSMutableDictionary<NSString *, NSNumber *> *gLATStateMachineCache;
+static dispatch_once_t gLATStateMachineCacheOnce;
+
 BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString *className) {
     if (className.length == 0) return NO;
+    dispatch_once(&gLATStateMachineCacheOnce, ^{
+        gLATStateMachineCache = [NSMutableDictionary dictionary];
+    });
+    @synchronized (gLATStateMachineCache) {
+        NSNumber *cached = gLATStateMachineCache[className];
+        if (cached) return cached.boolValue;
+    }
     Class cls = objc_getClass(className.UTF8String);
-    if (!cls) return NO;
-    NSMutableSet<NSString *> *selectors = [NSMutableSet set];
-    Class cur = cls;
-    for (int depth = 0; cur && depth < 4; depth++) {
-        unsigned int count = 0;
-        Method *list = class_copyMethodList(cur, &count);
-        for (unsigned int i = 0; i < count; i++) {
-            SEL s = method_getName(list[i]);
-            if (s) [selectors addObject:NSStringFromSelector(s)];
+    BOOL result = NO;
+    if (cls) {
+        BOOL hasTimer = NO, hasFinish = NO, hasRequest = NO;
+        Class cur = cls;
+        for (int depth = 0; cur && depth < 4; depth++) {
+            unsigned int count = 0;
+            Method *list = class_copyMethodList(cur, &count);
+            for (unsigned int i = 0; i < count; i++) {
+                const char *name = sel_getName(method_getName(list[i]));
+                if (!name) continue;
+                char low[256];
+                size_t n = strlen(name);
+                if (n >= sizeof(low)) n = sizeof(low) - 1;
+                for (size_t k = 0; k < n; k++) {
+                    char c = name[k];
+                    low[k] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+                }
+                low[n] = '\0';
+                if (!hasTimer && (strstr(low, "timer") || strstr(low, "countdown") ||
+                    strstr(low, "dismissbtn") || strstr(low, "skiptime") ||
+                    strstr(low, "timeout") || strstr(low, "tick") ||
+                    strstr(low, "duration"))) {
+                    hasTimer = YES;
+                }
+                if (!hasFinish && (strstr(low, "removead") || strstr(low, "removesplash") ||
+                    strstr(low, "destroysplash") || strstr(low, "hidesplash") ||
+                    strstr(low, "close") || strstr(low, "finish") ||
+                    strstr(low, "complete") || strstr(low, "enterapp") ||
+                    strstr(low, "enterhome") || strstr(low, "cleanup"))) {
+                    hasFinish = YES;
+                }
+                if (!hasRequest && (strstr(low, "loadstartad") || strstr(low, "request") ||
+                    strstr(low, "fetch") || strstr(low, "preload") ||
+                    strstr(low, "loadad") || strstr(low, "loadsplash"))) {
+                    hasRequest = YES;
+                }
+                if (hasTimer && hasFinish && hasRequest) break;
+            }
+            free(list);
+            if (hasTimer && hasFinish && hasRequest) break;
+            cur = class_getSuperclass(cur);
+            if (cur == [NSObject class]) break;
         }
-        free(list);
-        cur = class_getSuperclass(cur);
-        if (cur == [NSObject class]) break;
+        result = ((hasTimer ? 1 : 0) + (hasFinish ? 1 : 0) + (hasRequest ? 1 : 0)) >= 2;
     }
-    BOOL hasTimer = NO, hasFinish = NO, hasRequest = NO;
-    for (NSString *sel in selectors) {
-        NSString *low = sel.lowercaseString;
-        if ([low containsString:@"timer"] || [low containsString:@"countdown"] ||
-            [low containsString:@"dismissbtn"] || [low containsString:@"skiptime"] ||
-            [low containsString:@"timeout"] || [low containsString:@"tick"] ||
-            [low containsString:@"duration"]) {
-            hasTimer = YES;
-        }
-        if ([low containsString:@"removead"] || [low containsString:@"removesplash"] ||
-            [low containsString:@"destroysplash"] || [low containsString:@"hidesplash"] ||
-            [low containsString:@"close"] || [low containsString:@"finish"] ||
-            [low containsString:@"complete"] || [low containsString:@"enterapp"] ||
-            [low containsString:@"enterhome"] || [low containsString:@"cleanup"]) {
-            hasFinish = YES;
-        }
-        if ([low containsString:@"loadstartad"] || [low containsString:@"request"] ||
-            [low containsString:@"fetch"] || [low containsString:@"preload"] ||
-            [low containsString:@"loadad"] || [low containsString:@"loadsplash"]) {
-            hasRequest = YES;
-        }
+    @synchronized (gLATStateMachineCache) {
+        gLATStateMachineCache[className] = @(result);
     }
-    return ((hasTimer ? 1 : 0) + (hasFinish ? 1 : 0) + (hasRequest ? 1 : 0)) >= 2;
+    return result;
 }
 
 BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(NSString *selector) {

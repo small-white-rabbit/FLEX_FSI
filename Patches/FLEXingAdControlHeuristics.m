@@ -681,14 +681,14 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
 
     switch (ret) {
         case 'v':
-            // 1) 展示/请求入口的无条件 Skip 任何 App 都不自动推荐；
-            // 2) 举一反三：处于完整启动状态机链路的类上，任意运行时编排动词
-            //    （openSplash: / presentADController 等未收录命名的也一样）都不生成 Skip，
-            //    避免打断「结束回调 → 撤启动图 → 进主页」卡在开屏 logo；
-            //    简单开关型 App 仍可用 ReturnValue/SetArgument 把状态开关写成 NO。
-            if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
-                (FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className) &&
-                 FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector))) return nil;
+            // 只排除「完整启动状态机链路」类上的展示/请求入口与运行时编排动词
+            // （openSplash: / presentADController 等未收录命名也一样）：这类 Skip 会打断
+            // 「结束回调 → 撤启动图 → 进主页」卡在开屏 logo。简单开关型 App 照常生成 Skip，
+            // 不能按 selector 名一刀切（用户反馈会砍掉大量有效建议）。
+            // 先做便宜的字符串判定，再查类级链路（有缓存），避免热路径重复枚举类方法。
+            if ((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||
+                 FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)) &&
+                FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className)) return nil;
             s.action = FLEXingRuleActionSkip;
             s.valueType = FLEXingRuleValueTypeVoid;
             s.value = nil;

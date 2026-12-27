@@ -2098,15 +2098,23 @@ def main() -> int:
           "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)" in eng_m_txt and
           "plan.action == FLEXingRuleActionSetArgument &&" in eng_m_txt and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(candidate.className)" in scout_m_src and
-          "candidate.action == FLEXingRuleActionSkip) continue;" in scout_m_src and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(candidate.selector)" in scout_m_src and
+          "candidate.action == FLEXingRuleActionSkip) continue;" not in scout_m_src and
+          "gLATStateMachineCache" in lat_m_src and
           "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(cls)" in rm_m and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(sel)" in rm_m and
           "#ifndef FLEXING_MANAGER_APP" in rm_m and
-          "is_launch_show_entry(sel)" in mirror_src and
+          "or is_launch_show_entry(sel)" not in mirror_src and
           "def is_launch_show_entry" in mirror_src and
           "def launch_state_machine_signals" in mirror_src and
           "def is_launch_orchestration" in mirror_src,
           "开屏链路分级保护未在安装门禁 / 启发式 / 推理引擎 / Scout / 规则预警 / Python 镜像全链路同步")
+    check("FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||" in heur_m_src and
+          "FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(selector)) &&" in heur_m_src and
+          "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className)) return nil;" in heur_m_src and
+          "((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) ||" in eng_m_txt and
+          "((FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector) ||" in ue_m,
+          "Skip 保护必须限定在 coupled 类上（字符串判定在前、链路判定在后），不得按 selector 无条件排除")
     check('@"loadview"' in eng_m_txt and '"loadview"' in mirror_src and '@"loadview"' in heur_m_src and
           '@"viewsafearea"' in eng_m_txt and '"viewsafearea"' in mirror_src and
           '@"viewsafearea"' in heur_m_src,
