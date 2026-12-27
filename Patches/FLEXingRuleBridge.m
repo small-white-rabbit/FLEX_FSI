@@ -2713,6 +2713,8 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
 
 // MARK: - Ads/Net 弹窗诊断
 static void FLEXingPresentToolbarPanel(UIViewController *host, UINavigationController *nav, NSString *panel) {
+    nav.hidesBarsOnTap = NO;
+    nav.hidesBarsOnSwipe = NO;
     CFTimeInterval start = NSProcessInfo.processInfo.systemUptime;
     FLEXingTraceLaunch(@"panel.present.begin", [NSString stringWithFormat:@"panel=%@ key=%d", panel, host.viewIfLoaded.window.isKeyWindow]);
     [host presentViewController:nav animated:YES completion:^{
