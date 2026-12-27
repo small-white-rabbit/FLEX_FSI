@@ -2712,9 +2712,34 @@ def main() -> int:
           "publish_repo.sh 必须保持 LF 并引用 build_repo.py / gh-pages / REPO_PUSH_TOKEN")
     check("tools/publish_repo.sh" in roothide_yml and "tools/publish_repo.sh" in rootless_yml and
           "REPO_BRANCH: gh-pages" in roothide_yml and "REPO_BRANCH: gh-pages" in rootless_yml,
-          "两个构建工作流缺少发布越狱源（gh-pages）步骤")
+          "构建工作流缺少发布越狱源（gh-pages）步骤")
     check("https://small-white-rabbit.github.io/FLEX_FSI/" in readme_text,
           "README 缺少越狱源地址")
+
+    # 三合一编排：rootless / roothide / rootful 一次构建、合并 Release + 同步越狱源
+    rootful_yml = (ROOT / ".github/workflows/build-rootful-deb.yml").read_text(encoding="utf-8")
+    all_yml = (ROOT / ".github/workflows/build-all-debs.yml").read_text(encoding="utf-8")
+    check("\r\n" not in rootful_yml and "\r\n" not in all_yml,
+          "build-rootful-deb.yml / build-all-debs.yml 必须保持 LF")
+    check("workflow_call:" in rootful_yml and "THEOS_PACKAGE_SCHEME= ARCHS=arm64" in rootful_yml and
+          "mobilesubstrate" in rootful_yml and "iphoneos-arm" in rootful_yml and
+          "softprops/action-gh-release@v2" in rootful_yml and "tools/publish_repo.sh" in rootful_yml,
+          "build-rootful-deb.yml 必须支持 workflow_call、rootful 元数据/构建校验与可选发布")
+    for sub in ("build-rootless-deb.yml", "build-roothide-deb.yml", "build-rootful-deb.yml"):
+        check("uses: ./.github/workflows/%s" % sub in all_yml,
+              "build-all-debs.yml 缺少 %s 子工作流调用" % sub)
+    check(all_yml.count("publish_release: false") == 3 and
+          "needs: [rootless, roothide, rootful]" in all_yml and
+          all(arch in all_yml for arch in ("iphoneos-arm64", "iphoneos-arm64e", "iphoneos-arm")) and
+          "sha256sum ./*.deb > SHA256SUMS" in all_yml,
+          "build-all-debs.yml 必须串行汇总三包并校验版本一致、三架构齐全与校验和")
+    check("softprops/action-gh-release@v2" in all_yml and
+          "tag_name: v${{ steps.verify.outputs.version }}-all-r${{ github.run_number }}" in all_yml and
+          "REPO_PUSH_TOKEN: ${{ github.token }}" in all_yml and
+          "bash tools/publish_repo.sh packages/*.deb" in all_yml,
+          "build-all-debs.yml 必须把三个 deb 同时发布到 Releases 与 gh-pages 越狱源")
+    check("build-all-debs.yml" in readme_text and "build-rootful-deb.yml" in readme_text,
+          "README 缺少三合一与 rootful 工作流说明")
 
     publish_extras_sh = (ROOT / "tools/publish_extras.sh").read_text(encoding="utf-8")
     gitignore_text = (ROOT / ".gitignore").read_text(encoding="utf-8")

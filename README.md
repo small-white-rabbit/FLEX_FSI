@@ -476,8 +476,8 @@ https://small-white-rabbit.github.io/FLEX_FSI/
 
 也可以直接打开入口页 <https://small-white-rabbit.github.io/FLEX_FSI/>，点「在 Sileo 中添加 / 在 Zebra 中添加」或复制源地址。
 
-- 每次 `main` 分支构建成功（以及手动发布 rootless 包）后，CI 自动把 `.deb` 推送到 `gh-pages` 分支并重建 `Packages` / `Release` 索引；在源里刷新后点「更新 / 升级」即可，无需再下载 deb。
-- roothide（`iphoneos-arm64e`）与 rootless（`iphoneos-arm64`）共用同一个源，按设备架构自动匹配；每个包只保留最新 2 个版本，旧 deb 自动清理。
+- 每次 `main` 分支构建成功（以及手动触发三合一 / 单独发布 rootless、rootful 包）后，CI 自动把 `.deb` 推送到 `gh-pages` 分支并重建 `Packages` / `Release` 索引；在源里刷新后点「更新 / 升级」即可，无需再下载 deb。
+- 三种越狱环境共用同一个源，按设备架构自动匹配：`iphoneos-arm64e`（roothide）、`iphoneos-arm64`（rootless）、`iphoneos-arm`（rootful）；每个包（按包名 + 架构）只保留最新 2 个版本，旧 deb 自动清理。
 - 首次安装完成后 respring，然后打开桌面上的 **FLEXing** App。
 
 ### 手动安装（Releases / Filza）
@@ -627,24 +627,26 @@ FLEX_FSI/
 ├── Licenses/                    # 第三方许可证
 ├── postinst                     # 安装后注册 App、重启 lsd / SpringBoard、预置内置扩展包
 ├── depiction                    # 包管理器展示页
-└── .github/workflows/           # CI：roothide / rootless 构建
+└── .github/workflows/           # CI：三合一（build-all-debs.yml）+ roothide / rootless / rootful 构建
 ```
 
 ---
 
 ## 持续集成
 
-仓库包含两个 GitHub Actions 工作流：
+仓库包含四个 GitHub Actions 工作流：
 
 | 工作流 | 触发 | 说明 |
 | --- | --- | --- |
+| `build-all-debs.yml` | 仅手动触发（三合一） | 并行调用下面三个可复用工作流，校验三包版本一致且三种架构齐全，生成合并 `SHA256SUMS`，发布**一个合并 Release**（tag `v<版本>-all-r<run 号>`），并一次性把三个 deb 同步推送到越狱源 |
 | `build-roothide-deb.yml` | push 到 `rootless` / `main` / `master`（忽略文档路径）、手动触发、可复用工作流 | 构建 `iphoneos-arm64e` roothide 包；校验构建期补丁已应用、产物架构与 roothide 布局、独立 App 与 entitlements（联网与 CommCenter）、旧设置面板已移除、内置扩展包已装；生成 `SHA256SUMS`；artifact 保留 30 天 |
 | `build-rootless-deb.yml` | 仅手动触发 / 可复用工作流 | 构建 `iphoneos-arm64` rootless 包，校验架构，上传 artifact，可选发布 Release |
+| `build-rootful-deb.yml` | 仅手动触发 / 可复用工作流 | 将 control 的 `Depends` 改为 `mobilesubstrate`、`Architecture` 改为 `iphoneos-arm`，用 `THEOS_PACKAGE_SCHEME=` 构建 rootful 包，校验架构与依赖，上传 artifact，可选发布 Release |
 
-- roothide 工作流在 push 时**自动发布 Release**（tag `roothide-v<版本>-r<run 号>`，`make_latest: true`）；手动触发由 `publish_release` 开关控制（默认开启）。rootless 手动发布 tag 为 `rootless-<run 号>`。
-- 两个工作流在发布 Release 之后执行 `tools/publish_repo.sh`：把 deb 推到 `gh-pages` 分支，用 `tools/build_repo.py` 重建 Sileo / Zebra 源（`Packages` / `Packages.gz` / `Packages.bz2` / `Release` / `index.html`，每个包保留最新 2 个版本）。GitHub Pages 源为 `gh-pages` 分支根目录，地址 `https://small-white-rabbit.github.io/FLEX_FSI/`；并发发布 push 被拒时会自动重新拉取重试。
+- 要一次性发齐三种类型的插件：GitHub → Actions → **Build all DEBs and Release** → Run workflow。三个包会同时进入同一个 Release（含各自的 `.deb` 与 `SHA256SUMS`）和越狱源，无需逐个触发。三合一调用子工作流时传 `publish_release: false`，避免重复发版与并发推源。
+- roothide 工作流在 push 时**自动发布 Release**（tag `roothide-v<版本>-r<run 号>`，`make_latest: true`）；单独手动触发由 `publish_release` 开关控制（默认开启）。rootless / rootful 手动发布 tag 分别为 `rootless-<run 号>` / `rootful-v<run 号>`。
+- 发布 Release 之后执行 `tools/publish_repo.sh`：把 deb 推到 `gh-pages` 分支，用 `tools/build_repo.py` 重建 Sileo / Zebra 源（`Packages` / `Packages.gz` / `Packages.bz2` / `Release` / `index.html`，每个包按包名 + 架构保留最新 2 个版本）。GitHub Pages 源为 `gh-pages` 分支根目录，地址 `https://small-white-rabbit.github.io/FLEX_FSI/`；并发发布 push 被拒时会自动重新拉取重试。
 - 个人搜集的第三方插件由本机 `tools/publish_extras.sh` 镜像发布到 `gh-pages` 的 `extras/` 子目录（源地址 `https://small-white-rabbit.github.io/FLEX_FSI/extras/`），与 CI 发布的主源互不干扰，见[往源里加自己搜集的插件](#往源里加自己搜集的插件extras-子源)。
-- rootful 包不提供现成工作流，按[从源码构建](#从源码构建)在本地用 `THEOS_PACKAGE_SCHEME=` 构建。
 - 清理历史构建产物可用 `tools/cleanup-github-builds.sh`（默认 DRY-RUN，`APPLY=1` 才真正删除，需要已登录的 `gh`）。
 
 ---
