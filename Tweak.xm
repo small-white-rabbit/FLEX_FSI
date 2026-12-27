@@ -494,24 +494,33 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
                 strcmp(name, "FLEXingNetworkMonitorController") == 0 ? @"net" : nil;
             if (panel) {
                 static __weak UIViewController *lastPanel;
-                static NSUInteger count;
+                static NSUInteger begins;
+                static NSUInteger endings;
                 if (lastPanel != presented) {
                     lastPanel = presented;
-                    count = 0;
+                    begins = 0;
+                    endings = 0;
                 }
-                if (count < 4) {
+                if (begins < 8 || endings < 8) {
+                    UINavigationBar *bar = ((UINavigationController *)presented).navigationBar;
                     for (UITouch *touch in event.allTouches) {
-                        if (touch.phase != UITouchPhaseBegan) continue;
-                        count++;
+                        BOOL began = touch.phase == UITouchPhaseBegan;
+                        BOOL cancelled = touch.phase == UITouchPhaseCancelled;
+                        if (!began && !cancelled && touch.phase != UITouchPhaseEnded) continue;
+                        NSUInteger *count = began ? &begins : &endings;
+                        if (*count >= 8) continue;
+                        ++(*count);
                         UIWindow *window = touch.window;
                         UIView *view = touch.view;
                         UIView *panelView = presented.viewIfLoaded;
-                        FLEXingTraceLaunch(@"panel.touch.began", [NSString stringWithFormat:
-                            @"panel=%@ n=%lu window=%@ view=%@ inPanel=%d flexKey=%d",
-                            panel, (unsigned long)count, window ? NSStringFromClass(window.class) : @"none",
+                        NSString *step = began ? @"panel.touch.began" :
+                            (cancelled ? @"panel.touch.cancelled" : @"panel.touch.ended");
+                        FLEXingTraceLaunch(step, [NSString stringWithFormat:
+                            @"panel=%@ touch=%p window=%@ view=%@ inPanel=%d inNavBar=%d flexKey=%d",
+                            panel, (__bridge void *)touch, window ? NSStringFromClass(window.class) : @"none",
                             view ? NSStringFromClass(view.class) : @"none",
-                            panelView && [view isDescendantOfView:panelView], flexWindow.isKeyWindow]);
-                        break;
+                            panelView && [view isDescendantOfView:panelView],
+                            bar && [view isDescendantOfView:bar], flexWindow.isKeyWindow]);
                     }
                 }
             }

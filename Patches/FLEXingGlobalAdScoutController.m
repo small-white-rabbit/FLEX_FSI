@@ -8887,6 +8887,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
 #pragma mark - Actions
 
 - (void)_closeTapped {
+    FLEXingTraceLaunch(@"panel.action.close", @"panel=ads");
     // 直接停止扫描状态机，避免页面已关闭后还有排队的 dispatch_after 回来刷新 tableView。
     self.pageDismissed = YES;
     self.scanning = NO;

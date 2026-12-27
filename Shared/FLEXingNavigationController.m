@@ -4,6 +4,7 @@
 //
 
 #import "FLEXingNavigationController.h"
+#import "FLEXingConfig.h"
 
 @interface FLEXingNavigationController () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UISwipeGestureRecognizer *navigationBarDismissSwipe;
@@ -43,7 +44,13 @@
 
 - (void)handleNavigationBarDismissSwipe:(UISwipeGestureRecognizer *)swipe {
     if (swipe.state != UIGestureRecognizerStateRecognized) return;
-    if (![self canDismissModal]) return;
+    BOOL canDismiss = [self canDismissModal];
+    NSString *rootClass = NSStringFromClass(self.viewControllers.firstObject.class);
+    if ([rootClass isEqualToString:@"FLEXingGlobalAdScoutController"] ||
+        [rootClass isEqualToString:@"FLEXingNetworkMonitorController"]) {
+        FLEXingTraceLaunch(@"panel.swipe.recognized", [NSString stringWithFormat:@"root=%@ canDismiss=%d", rootClass, canDismiss]);
+    }
+    if (!canDismiss) return;
     [self.presentingViewController dismissViewControllerAnimated:YES completion:nil];
 }
 

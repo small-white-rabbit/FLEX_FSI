@@ -284,10 +284,12 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 }
 
 - (void)closeTapped {
+    FLEXingTraceLaunch(@"panel.action.close", @"panel=net");
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)openRulesPage {
+    FLEXingTraceLaunch(@"panel.action.rules", @"panel=net");
     FLEXingNetworkProbeViewController *probe = [[FLEXingNetworkProbeViewController alloc] initForCurrentBundle];
     if (self.navigationController) {
         [self.navigationController pushViewController:probe animated:YES];
