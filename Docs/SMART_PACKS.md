@@ -1,6 +1,6 @@
 # FLEXing 智能扩展包（`.fxpack`）：识别与推理情报包
 
-> 版本：扩展包格式 `FLEXing.Pack/v1` ｜ 内置整合包 `2.3.1`（插件 3.9.0）｜ 推理引擎 v2.3 ｜ 更新：2026-12-25
+> 版本：扩展包格式 `FLEXing.Pack/v1` ｜ 内置整合包 `2.4.0`（插件 3.10.9）｜ 推理引擎 v2.3 ｜ 更新：2026-12-27
 
 智能扩展包（Smart Pack）的核心定位是：**让 ADS 更快、更准地找到全局广告的关键元素与关键方法控制点，让智能识别中心在选中任意元素后更快找到控制它显示的关键方法**。
 
@@ -576,7 +576,7 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
 
 ---
 
-## 8. 构建产物、清洗与实测数据（v2.3.1）
+## 8. 构建产物、清洗与实测数据（v2.4.0）
 
 ### 8.1 唯一产物
 
@@ -587,19 +587,19 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
 
 实测导出规则与 Flex3 `patches.plist` 只在构建脚本内存中清洗后用于提炼 `intelligence`（先验、模式、方法线索）与画像，不单独输出规则包文件。
 
-### 8.2 内置整合包内容（v2.3.1，`builtAt = 2026-12-25T00:00:00Z`）
+### 8.2 内置整合包内容（v2.4.0，`builtAt = 2026-12-27T00:00:00Z`）
 
 | 项目 | 数值 |
 | --- | --- |
-| 格式 / 版本 | `FLEXing.Pack/v1` / `2.3.1`（标题「FLEXing 智能增强包（广告识别推理 + 启动流程跳过 + 越狱兼容）」，category `mixed`） |
-| 体积 | gzip **38,316 B** / raw JSON **221,833 B**（`bundleHints` 保留真实大小写键，含 15 个含大写字母的 App bundleID） |
-| `intelligence.selectorPriors` | **613** 条 |
+| 格式 / 版本 | `FLEXing.Pack/v1` / `2.4.0`（标题「FLEXing 智能增强包（广告识别推理 + 启动流程跳过 + 越狱兼容）」，category `mixed`） |
+| 体积 | gzip **43,370 B** / raw JSON **242,189 B**（`bundleHints` 保留真实大小写键，含 16 个含大写字母的 App bundleID） |
+| `intelligence.selectorPriors` | **613** 条（新逆向语料仅对已有先验做支持度佐证，不改动作/分值） |
 | `intelligence.launchFlow` | **9** 条通用 `patterns`（`adGate` 3、`stageEntry` 4、`homeTransition` 1、`completion` 1，score 降序/id 升序；window 12s、maxStageSkips 8）；`bundleProfiles: {}`（归一化后键省略，`launchFlowProfiles = 0`） |
 | `intelligence.methodPatterns` | **19** 条（实际使用 7 种策略：`skipVoid`、`returnBoolNo`、`returnNilObject`、`returnZero`、`emptyArrayOrFilter`、`setBoolArgSafe`、`skipAdInsertion`） |
-| `intelligence.bundleHints` | **67** 个 App、**1,464** 条方法线索、**408** 条类类型图（`c`） |
-| `knowledge.adClasses` | **475** 个类 / **108** 个 App |
-| `knowledge.launchClasses` | **237** 个类 / **82** 个 App |
-| `knowledge.adSDKs` | **7** 组：`reverse.abu`(6 前缀/12 类)、`reverse.baidu`(1/18)、`reverse.csj`(1/40)、`reverse.gdt`(1/77)、`reverse.ksad`(2/7)、`reverse.mediation`(0/37，仅精确类)、`reverse.mtg`(1/9) |
+| `intelligence.bundleHints` | **90** 个 App、**1,544** 条方法线索（含 80 条逆向精确 hookPairs 线索）、**556** 条类类型图（`c`） |
+| `knowledge.adClasses` | **727** 个类 / **138** 个 App |
+| `knowledge.launchClasses` | **372** 个类 / **113** 个 App |
+| `knowledge.adSDKs` | **7** 组：`reverse.abu`(6 前缀/12 类)、`reverse.baidu`(1/20)、`reverse.csj`(1/42)、`reverse.gdt`(1/81)、`reverse.ksad`(2/8)、`reverse.mediation`(0/37，仅精确类)、`reverse.mtg`(1/9) |
 | `knowledge.adPrefixes` | 0（字段缺省，见 §14） |
 | `methodRules` | **26** 条，全部 `bundleIdentifier == "com.bankabc.iphonerelease"`（ABC 越狱 L1 规则），**0 条广告规则** |
 | `networkRules` | **0** 条 |
@@ -660,7 +660,7 @@ v2.1 新增单测段落覆盖：
 
 v2.2 新增 `launchFlow` 测试段落覆盖：
 
-1. Schema 白名单：版本、`windowSeconds` 4~30、`maxStageSkips` 1~20、四种 role 白名单、字段集合、`returnChars` 合法字符、`maxParams` 0~6、`score` 10~100、模式非空且 id 唯一、bundleProfiles 非 `*` 合法 bundle 与紧凑行权重范围；整合包 `version == "2.3.1"`、`launchFlow.patterns` 覆盖全部 4 种 role、`bundleProfiles` 为空对象、`build-manifest.json` 的 `launchFlowPatterns`/`launchFlowProfiles`/`intel_launch_flow_patterns` 与包一致。
+1. Schema 白名单：版本、`windowSeconds` 4~30、`maxStageSkips` 1~20、四种 role 白名单、字段集合、`returnChars` 合法字符、`maxParams` 0~6、`score` 10~100、模式非空且 id 唯一、bundleProfiles 非 `*` 合法 bundle 与紧凑行权重范围；整合包 `version == "2.4.0"`、`launchFlow.patterns` 覆盖全部 4 种 role、`bundleProfiles` 为空对象、`build-manifest.json` 的 `launchFlowPatterns`/`launchFlowProfiles`/`intel_launch_flow_patterns` 与包一致。
 2. 归一化与合并镜像（`normalize_launch_flow` / `merge_launch_flow`）：越界参数回退默认、非法 role/空条件/重复 id 丢弃、非法字符/权重回退与去重、禁止 `*` profile、全空块归一化为 `{}`、`homes/classes` 不触发 `hasBundleProfile`、多包 window 取合法最大值且 pattern/method 取高分高权重。
 3. 四角色匹配正反例：camelCase 分词（`canShowSplashAd`、`shouldShowLaunchAd`、`showSplashAd`、`showKaiPingAd`、`startLaunchAd`、`loadAndShowAd`、`enterMain`、`splashAdDidClose:` 等）命中对应角色；`closeSplashAd`、`dismissSplashAd`、`tapSkipAd`、倒计时/点击/埋点、`interstitial/banner/reward` 准入、带参或非 `v` 返回的 home、带 `ad` token 的 home 一律不命中；验证 `ad/ads` 只在 `tokensAny/tokensAll` 互通、`tokensNot` 精确排除。
 4. 开关优先级矩阵：override=NO 最高优先、精确 `stages/gates` profile 默认开启（不依赖 `AdSkipFallbackEnabled`）、仅通用模式跟随 `AdSkipFallbackEnabled`。
@@ -930,6 +930,13 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 
 ---
 
+### v2.4.0（2026-12-27，新收集去广告样本全量逆向升级）
+
+- 输入：`Packs/collected_intel.json`（由 `Desktop/资料` 下 31 个单 App deb、1 个集成 deb `byg.iosios.net.advertisement_3.0`、5 个独立 dylib、151 个子目录 dylib、2 个 AdLayer `adlrules.json` 与 `patches.plist` 全量逆向提取，去重后 **247 个 dylib / 226 个 bundle / 377 组精确 hookPairs / 5 条 AdLayer 规则**）。解析覆盖 ar + control.tar/data.tar（gz/xz/bz2/lzma/zst）、XML/binary/OpenStep Filter plist、Mach-O 胖/瘦切片的 `__objc_classname`、`__objc_methname`、`__cstring`、`__cfstring` 与 nlist Logos 符号。
+- 构建脚本新增 `load_collected_intel()` / `_collected_class_semantics()` / `apply_collected_intel()`：仅收有明确广告语义的精确类（过滤系统前缀、泛化短词与下划线噪音），按 `ad_type_for_class_name` 补 `bundleHints.c`；`bundleHints.m` **只收「精确 hookPairs 且 selector 已有实测/Flex3 先验支撑」**并经 `normalize_intel_rule` 校验的动作（80 条，权重 72，来源「逆向去广告包」），绝不臆造动作或 VIP/破解规则；`selectorPriors` 仅做支持度佐证。
+- 安全不变量保持不变：`launchFlow.bundleProfiles` 仍 `{}`（不伪造未验证精确路由）、`methodRules` 仍仅 26 条 ABC 越狱规则、`networkRules` 为 0、通用越狱模板不设 `autoBundles`。
+- 结果：adClasses 475→727、launchClasses 237→372、hintBundles 67→90、hintMethods 1,464→1,544、类类型 408→556；`python tools/test_smartpacks.py` **33,560 项断言全通过**（LOO 指标不变）。
+
 ## 15. 维护清单（改代码前先看这里）
 
 ### 15.1 新增/修改硬黑名单
@@ -971,7 +978,7 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ### 15.7 发布前检查
 
 - [ ] `python3 tools/build_smartpacks.py` 退出码 0，产物字节数与 §8.2 一致或已更新文档。
-- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 30,699 项断言）。
+- [ ] `python3 tools/test_smartpacks.py` 全绿（当前 33,560 项断言）。
 - [ ] 改动返回类型门禁时同步五处：`FLEXingTypeEncoding.m` 两个 `unsupportedReasonForTypeEncoding` 入口、`FLEXingRuleModel.m validationError`、`FLEXingAdIntelligenceEngine.m` 的 `FLEXingInferReturnIsBlock`（签名门禁 + 评估入口）、`FLEXingUnitEngine.m` 的 `method_copyReturnType` 兜底 / `_makeIMPForRule:` / `_makeFilterAdItemsIMPForRule:`、`tools/inference_mirror.py` 的 `is_block_return`；**返回 block（`@?`）的方法永远不可拦截**（返回 nil/空数组会让调用方调 block 崩溃）。
 - [ ] 改 LAT S1/S2/S2T 或 Scout 钩子后，确认调用前有 `@try` 或重入保护、面包屑 trace（`launchterm.s1.call` / `s2t.call` / `s2.call` / `ruleexit.call`）仍在，且 `TrySingletonGettersOnClass` / `LATSplashManagerCandidateClasses` 仍跳过 `/System/Library/` 镜像类。
 - [ ] `git status` 确认只提交源码、文档、重生成的 `.fxpack` 与 `build-manifest.json`，不含临时文件。

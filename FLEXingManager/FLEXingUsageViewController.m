@@ -182,8 +182,8 @@
     append(@"十一、智能扩展包（.fxpack）\n", headingFont, primary, 4);
     append(@"用途：给 ADS 全局广告探索与智能识别中心提供「识别与推理情报」——selector 先验、方法模式、类画像与 App 线索，提升找到广告关键元素与关键方法的确定性，而不是塞几千条预置 Hook 规则。\n"
            @"· 入口：管理 App「导入导出」顶部「智能扩展包」（与订阅管理并列），支持路由 flexing://packs；普通规则导入里误选 .fxpack 或 FLEXing.Pack/v1 JSON 会自动转入扩展包安装预览，不污染本地规则。页面支持包总开关、按 App 覆盖、越狱模板绑定、导出（.fxpack / .json）与卸载。\n"
-           @"· 内置整合包 flexing-smart-pack-cn.fxpack（包版本 2.3.1）：随 deb 装进 FLEXingManager.app/SmartPacks/，其 intelligence + knowledge 已由 tools/build_smartpacks.py 同步生成 Shared/FLEXingBuiltInPackData.h 编译进二进制，作为 ADS / 智能识别中心的常驻基线，不依赖管理端安装或开关；包内规则落盘与越狱路径隐藏 / 画像仍只由已安装且对当前 App 生效的包驱动。postinst 预写共享目录与初始索引，管理 App 启动时后台自动对齐版本并默认开启（保留用户手动关闭的状态）。\n"
-           @"· 内容：613 个 selector 先验、19 个方法模式、1,464 条线索、475 个广告类 / 237 个开屏类画像、9 条 launchFlow 通用模式（bundleProfiles 为空）、26 条农行预置规则（仅 com.bankabc.iphonerelease）、通用越狱模板需手动绑定 App；0 条广告拦截规则、0 条网络规则。\n"
+           @"· 内置整合包 flexing-smart-pack-cn.fxpack（包版本 2.4.0）：随 deb 装进 FLEXingManager.app/SmartPacks/，其 intelligence + knowledge 已由 tools/build_smartpacks.py 同步生成 Shared/FLEXingBuiltInPackData.h 编译进二进制，作为 ADS / 智能识别中心的常驻基线，不依赖管理端安装或开关；包内规则落盘与越狱路径隐藏 / 画像仍只由已安装且对当前 App 生效的包驱动。postinst 预写共享目录与初始索引，管理 App 启动时后台自动对齐版本并默认开启（保留用户手动关闭的状态）。\n"
+           @"· 内容：613 个 selector 先验、19 个方法模式、1,544 条线索、727 个广告类 / 372 个开屏类画像、9 条 launchFlow 通用模式（bundleProfiles 为空）、26 条农行预置规则（仅 com.bankabc.iphonerelease）、通用越狱模板需手动绑定 App；0 条广告拦截规则、0 条网络规则。\n"
            @"· 推理增强：ADS 与智能识别中心输出带置信度与依据的建议，只有 >= 90% 的非启动链高置信项才默认勾选，绝不自动安装；安全门禁拦截生命周期、布局 / 约束、VIP / 支付、静音与直接关闭广告类 selector，参数与返回类型经完整 typeEncoding 解析与签名预检，不对 tick / countdown void 方法做 Skip。\n"
            @"· 启停：带 intelligence 的推理包安装即推荐开启，开启只增强推荐、不自动 Hook 任何广告方法；不含推理模型的纯规则包安装后默认关闭。支持总开关（切换即清空按 App 覆盖 bundleOverrides）与按 App 单独覆盖；对某 App 生效还需该 App 已授权注入。包内预置规则归属 subscriptionID = pack:<id>，手动删过的规则升级不复活，卸载只删本包归属规则。\n"
            @"· 安全边界：不包含 VIP / 会员 / 付费破解，不内嵌 dylib，不执行脚本。格式规范、运行原理与离线构建命令见仓库 Docs/SMART_PACKS.md；重建与测试脚本为 tools/build_smartpacks.py 和 tools/test_smartpacks.py。\n\n",

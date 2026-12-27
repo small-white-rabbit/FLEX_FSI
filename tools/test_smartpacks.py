@@ -1095,14 +1095,14 @@ def main() -> int:
     check(bool(engine.get("intelligence")) and bool(engine.get("knowledge")),
           "flexing-smart-pack-cn 必须同时带 intelligence 与 knowledge 画像")
     check(engine.get("category") == "mixed", "整合包 category 应为 mixed")
-    check(engine.get("version") == "2.3.1", f"整合包版本应为 2.3.0，实际 {engine.get('version')}")
+    check(engine.get("version") == "2.4.0", f"整合包版本应为 2.4.0，实际 {engine.get('version')}")
     engine_lf = (engine.get("intelligence") or {}).get("launchFlow") or {}
     check(engine_lf.get("bundleProfiles") == {}, "内置整合包 launchFlow.bundleProfiles 必须为空对象，不得伪造未验证精确路由")
     engine_lf_roles = {p.get("role") for p in (engine_lf.get("patterns") or [])}
     check(engine_lf_roles == LFS_ROLES, f"内置 launchFlow 模式必须覆盖全部 4 种 role，实际 {engine_lf_roles}")
     manifest_obj = json.loads((packs_dir / "build-manifest.json").read_text(encoding="utf-8"))
     m_packs = manifest_obj.get("packs") or []
-    check(len(m_packs) == 1 and m_packs[0].get("version") == "2.3.1" and
+    check(len(m_packs) == 1 and m_packs[0].get("version") == "2.4.0" and
           m_packs[0].get("launchFlowPatterns") == len(engine_lf.get("patterns") or []) and
           m_packs[0].get("launchFlowProfiles") == 0 and
           (manifest_obj.get("buildStats") or {}).get("intel_launch_flow_patterns") == len(engine_lf.get("patterns") or []),
@@ -2800,6 +2800,40 @@ def main() -> int:
     uis_h = (ROOT / "Shared/FLEXingUIStyle.h").read_text(encoding="utf-8")
     check('objc_getClass("FLEXWindow")' in uis_h and 'NSClassFromString(@"FLEXWindow")' not in uis_h,
           "FLEXingIsFLEXWindow 必须用 objc_getClass 做自愈缓存，避免 libFLEX 未就绪时反复字符串查类")
+
+    # ── 2026-12-27 新收集 deb/dylib/json/plist 逆向情报升级（包 2.4.0） ──
+    collected_path = ROOT / "Packs" / "collected_intel.json"
+    check(collected_path.is_file(), "缺少逆向情报语料 Packs/collected_intel.json")
+    collected_obj = json.loads(collected_path.read_text(encoding="utf-8"))
+    check(collected_obj.get("format") == "FLEXing.CollectedIntel/v1", "collected_intel.json 格式标识错误")
+    check(collected_obj.get("dylibCount", 0) >= 240 and collected_obj.get("bundleCount", 0) >= 220,
+          "collected_intel.json 逆向规模不足（应 >=240 dylib / >=220 bundle）")
+    st = manifest_obj.get("buildStats") or {}
+    for k in ("collected_intel_loaded", "collected_dylibs", "collected_bundles",
+              "collected_ad_classes_added", "collected_launch_classes_added", "collected_hint_methods_added"):
+        check(int(st.get(k) or 0) > 0, f"buildStats 缺少新逆向情报统计 {k}")
+    check(collected_obj.get("adlayerRuleCount", 0) >= 5, "AdLayer 规则 JSON 未纳入逆向统计")
+    engine_k = engine.get("knowledge") or {}
+    engine_i = engine.get("intelligence") or {}
+    check("BonSplashAD" in (engine_k.get("adClasses") or {}).get("cn.12306.rails12306", []),
+          "12306 逆向广告类 BonSplashAD 未进入 knowledge.adClasses")
+    check("MSAdSplash" in (engine_k.get("adClasses") or {}).get("net.qihoo.360mobilesafe", []),
+          "360 手机卫士逆向开屏类 MSAdSplash 未进入 knowledge.adClasses")
+    check("AHOpenADView" in (engine_k.get("adClasses") or {}).get("com.autohome", []),
+          "汽车之家 AdLayer 规则类 AHOpenADView 未进入 knowledge.adClasses")
+    check("BeiZiUnifiedSplash" in (engine_k.get("launchClasses") or {}).get("cn.12306.rails12306", []),
+          "12306 开屏类 BeiZiUnifiedSplash 未进入 knowledge.launchClasses")
+    new_hint_rows = [r for hb in (engine_i.get("bundleHints") or {}).values() for r in (hb.get("m") or [])
+                     if len(r) >= 8 and r[7] == "逆向去广告包"]
+    check(len(new_hint_rows) >= 60, f"逆向精确 hookPairs 线索过少：{len(new_hint_rows)}")
+    check(all(r[3] in im.INTEL_ALLOWED_ACTIONS and 30 <= r[6] <= 100 for r in new_hint_rows),
+          "逆向线索动作或权重超出引擎白名单")
+    check(not any("破解" in str(r) or "VIP" in str(r) for r in new_hint_rows),
+          "逆向线索不得夹带 VIP/破解语义")
+    build_src = (ROOT / "tools" / "build_smartpacks.py").read_text(encoding="utf-8")
+    check("apply_collected_intel" in build_src and "load_collected_intel" in build_src and
+          "collected_intel.json" in build_src, "build_smartpacks.py 未接入逆向情报语料")
+    check(engine_lf.get("bundleProfiles") == {}, "新包不得伪造未验证精确启动路由（bundleProfiles 仍须为空）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包仅含 26 条 ABC 越狱规则，0 广告规则）。")
     return 1 if failures else 0

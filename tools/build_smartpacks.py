@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inference_mirror as im  # noqa: E402
 
 PACK_FORMAT = "FLEXing.Pack/v1"
-BUILT_AT = "2026-12-25T00:00:00Z"
+BUILT_AT = "2026-12-27T00:00:00Z"
 SCHEMA_VERSION = 1
 
 # ObjC FLEXingRuleAction 中的下线/旧动作：10/11/12 (L3) 与 16 (BlockAdHosts) 永不进包。
@@ -1526,7 +1526,7 @@ def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str
     return {
         "format": PACK_FORMAT,
         "id": "flexing-smart-pack-cn",
-        "version": "2.3.1",
+        "version": "2.4.0",
         "title": "FLEXing 智能增强包（广告识别推理 + 启动流程跳过 + 越狱兼容）",
         "summary": (
             f"内置唯一整合包（0 条广告拦截规则、0 网络规则）：① 识别推理情报（{priors} 个 selector 先验、{pats} 条方法模式、"
@@ -1558,6 +1558,209 @@ def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str
     }
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# New batch: collected deb / dylib / json / plist reverse-engineering corpus
+# ─────────────────────────────────────────────────────────────────────────────
+
+COLLECTED_AD_CLASS_TOKENS = {
+    "ad", "ads", "qad", "adv", "adx", "buad", "splash", "banner", "interstitial",
+    "advert", "promo", "commercial", "popup", "prompt", "remind", "dialog", "toast",
+    "launchad", "openad", "startad", "kaiping",
+}
+COLLECTED_FRAMEWORK_PREFIXES = ("NS", "UI", "CA", "CG", "CF", "CT", "AV", "SK", "WK", "GL", "CI", "CL", "MK", "PH", "CN", "SF", "OS", "MTL")
+
+
+def load_collected_intel(path: Path) -> Optional[Dict[str, Any]]:
+    if not path.is_file():
+        return None
+    obj = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(obj, dict) or obj.get("format") != "FLEXing.CollectedIntel/v1":
+        raise ValueError(f"非法逆向情报语料格式：{path}")
+    return obj
+
+
+def _collected_class_semantics(cls: str, candidate: bool = False) -> Tuple[bool, bool]:
+    """判断逆向类名的广告语义与开屏语义；保守过滤通用容器/短词，防止污染画像。"""
+    if not isinstance(cls, str) or not CLASS_NAME_RE.match(cls):
+        return False, False
+    if cls in NON_AD_EXACT_CLASSES or cls.endswith(NON_AD_CLASS_SUFFIXES):
+        return False, False
+    if cls.startswith(COLLECTED_FRAMEWORK_PREFIXES):
+        return False, False
+    if candidate and ("_" in cls or len(cls) < 6):
+        return False, False
+    toks = set(camel_tokens(cls))
+    has_ad = bool(toks & COLLECTED_AD_CLASS_TOKENS) or bool(
+        re.search(r"Ad[A-Z]|ADView|AdView|AdModel|AdCell|AdsManager|Splash|LaunchAd|OpenAD", cls))
+    if not has_ad:
+        return False, False
+    is_launch = bool(re.search(r"splash|kaiping|openscreenad|launchad|appopenad|bootad|startad|openad", cls, re.I))
+    return True, is_launch
+
+
+def has_ad_semantic_for_collected(cls: str) -> bool:
+    toks = set(camel_tokens(cls))
+    return bool(toks & COLLECTED_AD_CLASS_TOKENS) or bool(
+        re.search(r"Ad[A-Z]|ADView|AdView|AdModel|AdCell|AdsManager|Splash|LaunchAd|OpenAD", cls))
+
+
+def apply_collected_intel(engine_pack: Dict[str, Any], collected: Optional[Dict[str, Any]],
+                          stats: Dict[str, Any]) -> None:
+    """把新一批逆向情报合并进内置整合包的 knowledge / intelligence（只补先验与线索，不物化规则）。
+
+    - adClasses / launchClasses / adSDKs：仅收有明确广告语义的精确类名；
+    - bundleHints.c：按 ad_type_for_class_name 补类广告类型；
+    - bundleHints.m：仅收「精确 hookPairs 且 selector 已有实测/Flex3 先验支撑」的动作，绝不臆造动作；
+    - selectorPriors：只对已有先验做支持度佐证，不改动作/分值。
+    """
+    if not collected:
+        stats["collected_intel_loaded"] = 0
+        return
+    knowledge = engine_pack.setdefault("knowledge", {})
+    intel = engine_pack.setdefault("intelligence", {})
+    ad_map: Dict[str, set] = collections.defaultdict(set)
+    for b, arr in (knowledge.get("adClasses") or {}).items():
+        ad_map[b].update(arr or [])
+    launch_map: Dict[str, set] = collections.defaultdict(set)
+    for b, arr in (knowledge.get("launchClasses") or {}).items():
+        launch_map[b].update(arr or [])
+    sdk_groups: Dict[str, set] = collections.defaultdict(set)
+    group_names = {g[0]: g[1] for g in SDK_FAMILY_PREFIXES}
+    for grp in (knowledge.get("adSDKs") or []):
+        sdk_groups[grp.get("sdkKey") or ""].update(grp.get("classes") or [])
+
+    priors: Dict[str, List[Any]] = intel.get("selectorPriors") or {}
+    hints: Dict[str, Dict[str, Any]] = intel.get("bundleHints") or {}
+
+    added_ad = added_launch = added_sdk = added_m = added_c = 0
+    collected_selectors: set = set()
+
+    def ingest_class(cls: str, bundles: Iterable[str], candidate: bool) -> None:
+        nonlocal added_ad, added_launch, added_sdk
+        is_ad, is_launch = _collected_class_semantics(cls, candidate)
+        if not is_ad:
+            return
+        gid = sdk_group_for_class(cls)
+        sdk_hit = bool(re.search(r"Ad[A-Z]|ADView|AdView|AdModel|AdCell|AdsManager|Splash", cls))
+        if gid == "mediation":
+            sdk_hit = bool(re.search(r"Adapter|Ad[A-Z]|AD[A-Z]|Splash|Interstitial|Reward|Banner|Tanx", cls))
+        if gid and sdk_hit and len(cls) >= 4:
+            gid_key = f"reverse.{gid}"
+            if cls not in sdk_groups[gid_key]:
+                sdk_groups[gid_key].add(cls)
+                added_sdk += 1
+        for b in bundles:
+            if not bs_valid_hint_bundle(b):
+                continue
+            if is_launch and not cls.endswith(("Service", "DataManager", "Model", "Helper")):
+                if cls not in launch_map[b]:
+                    launch_map[b].add(cls)
+                    added_launch += 1
+            if has_ad_semantic_for_collected(cls) and (not gid or gid == "mediation"):
+                if cls not in ad_map[b]:
+                    ad_map[b].add(cls)
+                    added_ad += 1
+
+    for b, e in sorted((collected.get("bundles") or {}).items()):
+        if not isinstance(e, dict) or not bs_valid_hint_bundle(b):
+            continue
+        classes = list(e.get("classes") or [])
+        candidates = list(e.get("candidateClasses") or [])
+        for cls in classes + candidates:
+            ingest_class(cls, [b], cls in candidates)
+            if cls not in candidates and ad_type_for_class_name(cls):
+                hb = hints.setdefault(b, {})
+                ctypes = hb.setdefault("c", {})
+                if cls not in ctypes:
+                    ctypes[cls] = ad_type_for_class_name(cls)
+                    added_c += 1
+        collected_selectors.update(e.get("selectors") or [])
+        # 精确 hookPairs 仅在 selector 已有先验支撑时补 action，绝不臆造
+        for pair in (e.get("hookPairs") or []):
+            if not isinstance(pair, list) or len(pair) != 2:
+                continue
+            cls, sel = pair
+            if not isinstance(cls, str) or not isinstance(sel, str):
+                continue
+            prior = priors.get(sel)
+            if not isinstance(prior, list) or len(prior) < 4:
+                continue
+            score, act, vt, val = int(prior[0]), int(prior[1]), int(prior[2]), prior[3]
+            enc = "v16@0:8" if act in (1, 17) else "@16@0:8"
+            if not CLASS_NAME_RE.match(cls) or cls.startswith(COLLECTED_FRAMEWORK_PREFIXES):
+                continue
+            synth = {
+                "layer": 1, "className": cls, "selector": sel, "isClassMethod": False,
+                "typeEncoding": enc, "action": act, "valueType": vt, "value": val,
+            }
+            e_row = normalize_intel_rule(synth, 72, "逆向去广告包")
+            if not e_row:
+                continue
+            _, _, _, p_act, p_vt, p_val, weight, src = e_row
+            hb = hints.setdefault(b, {})
+            rows = hb.setdefault("m", [])
+            key = (cls, sel, 0)
+            if any(r[0] == cls and r[1] == sel and int(r[2]) == 0 for r in rows):
+                continue
+            if len(rows) >= 2000:
+                continue
+            rows.append([cls, sel, 0, p_act, p_vt, p_val, weight, src])
+            ctypes = hb.setdefault("c", {})
+            t = ad_type_for_class_name(cls)
+            if t and cls not in ctypes:
+                ctypes[cls] = t
+                added_c += 1
+            added_m += 1
+
+    # 精确 hookPairs 中的类名 / selector 也补全局类画像与先验支持度
+    for sel in sorted(collected_selectors):
+        prior = priors.get(sel)
+        if isinstance(prior, list) and len(prior) >= 5:
+            try:
+                sup = int(prior[4])
+                if 1 <= sup < 9999:
+                    prior[4] = min(9999, sup + 1)
+            except (TypeError, ValueError):
+                pass
+
+    # 回写 knowledge
+    knowledge["adClasses"] = {b: sorted(s)[:1200] for b, s in sorted(ad_map.items()) if s}
+    knowledge["launchClasses"] = {b: sorted(s)[:600] for b, s in sorted(launch_map.items()) if s}
+    sdk_out = []
+    for gid in sorted(sdk_groups.keys()):
+        classes = sorted(sdk_groups[gid])[:1200]
+        if not classes:
+            continue
+        key = gid.split(".", 1)[-1]
+        sdk_out.append({
+            "sdkKey": gid,
+            "name": group_names.get(key, key)[:80],
+            "prefixes": SDK_SAFE_PREFIXES_FOR_GROUP.get(key, [])[:50],
+            "classes": classes,
+            "frameworkHints": [],
+        })
+    if sdk_out:
+        knowledge["adSDKs"] = sdk_out
+    intel["selectorPriors"] = priors
+    intel["bundleHints"] = hints
+
+    stats["collected_intel_loaded"] = len(collected.get("bundles") or {})
+    stats["collected_dylibs"] = int(collected.get("dylibCount") or 0)
+    stats["collected_bundles"] = int(collected.get("bundleCount") or 0)
+    stats["collected_ad_classes_added"] = added_ad
+    stats["collected_launch_classes_added"] = added_launch
+    stats["collected_sdk_classes_added"] = added_sdk
+    stats["collected_hint_methods_added"] = added_m
+    stats["collected_hint_class_types_added"] = added_c
+    stats["knowledge_ad_classes_total"] = sum(len(v) for v in knowledge["adClasses"].values())
+    stats["knowledge_launch_classes_total"] = sum(len(v) for v in knowledge["launchClasses"].values())
+    stats["knowledge_sdk_groups"] = len(sdk_out)
+    stats["intel_selector_priors"] = len(priors)
+    stats["intel_hint_bundles"] = len(hints)
+    stats["intel_hint_methods"] = sum(len(h.get("m") or []) for h in hints.values())
+    stats["intel_hint_class_types"] = sum(len(h.get("c") or {}) for h in hints.values())
+
+
 def main() -> int:
     script_root = Path(__file__).resolve().parents[1]
     default_reverse = Path(r"C:\Users\YH\Downloads\Flex_4\资料\_reverse")
@@ -1566,12 +1769,14 @@ def main() -> int:
     ap.add_argument("--project-root", type=Path, default=script_root)
     ap.add_argument("--reverse-dir", type=Path, default=default_reverse)
     ap.add_argument("--abc-dir", type=Path, default=None, help="默认 <project-root>/_re_abc")
+    ap.add_argument("--collected-intel", type=Path, default=None, help="默认 <project-root>/Packs/collected_intel.json")
     ap.add_argument("--no-app-bundle", action="store_true", help="只写 Packs/，不复制到 Manager Resources/SmartPacks")
     args = ap.parse_args()
 
     project_root = args.project_root.resolve()
     reverse_dir = args.reverse_dir.resolve()
     abc_dir = (args.abc_dir or (project_root / "_re_abc")).resolve()
+    collected_path = (args.collected_intel or (project_root / "Packs" / "collected_intel.json")).resolve()
     if not reverse_dir.is_dir():
         print(f"找不到逆向资料目录：{reverse_dir}（可用 --reverse-dir 指定）", file=sys.stderr)
         return 2
@@ -1593,6 +1798,7 @@ def main() -> int:
     measured_pack = build_pack_measured(measured, stats)
     flex3_pack = build_pack_flex3(reverse_dir / "patches.plist", stats)
     engine_pack = build_pack_ad_intelligence_engine(knowledge_pack, measured, flex3_pack, stats)
+    apply_collected_intel(engine_pack, load_collected_intel(collected_path), stats)
     jb_generic = build_pack_jb_generic(stats)
     jb_abc = build_pack_jb_abc(abc_dir, stats)
     unified_pack = build_pack_unified_builtin(engine_pack, jb_generic, jb_abc, stats)

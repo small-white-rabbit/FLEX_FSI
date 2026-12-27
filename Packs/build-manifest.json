@@ -2,6 +2,14 @@
   "buildStats": {
     "abc_dedup_dropped": 0,
     "abc_filter_counts": {},
+    "collected_ad_classes_added": 252,
+    "collected_bundles": 226,
+    "collected_dylibs": 247,
+    "collected_hint_class_types_added": 148,
+    "collected_hint_methods_added": 80,
+    "collected_intel_loaded": 226,
+    "collected_launch_classes_added": 135,
+    "collected_sdk_classes_added": 9,
     "flex3_dedup_dropped": 7,
     "flex3_filter_counts": {
       "non-ad-or-system-bundle-patch": 14,
@@ -9,14 +17,14 @@
       "vip-or-non-ad-unit": 367
     },
     "flex3_pre_dedup": 953,
-    "intel_hint_bundles": 67,
-    "intel_hint_class_types": 408,
-    "intel_hint_methods": 1464,
+    "intel_hint_bundles": 90,
+    "intel_hint_class_types": 556,
+    "intel_hint_methods": 1544,
     "intel_launch_flow_patterns": 9,
     "intel_method_patterns": 19,
     "intel_selector_priors": 613,
-    "knowledge_ad_classes_total": 475,
-    "knowledge_launch_classes_total": 237,
+    "knowledge_ad_classes_total": 727,
+    "knowledge_launch_classes_total": 372,
     "knowledge_reject_generic": 54,
     "knowledge_reject_shape": 118,
     "knowledge_sdk_groups": 7,
@@ -28,29 +36,29 @@
     "unified_builtin_method_rules": 26,
     "unified_builtin_templates": 2
   },
-  "builtAt": "2026-12-25T00:00:00Z",
+  "builtAt": "2026-12-27T00:00:00Z",
   "format": "FLEXing.Pack/v1",
   "packs": [
     {
-      "adClassBundles": 108,
-      "adClasses": 475,
+      "adClassBundles": 138,
+      "adClasses": 727,
       "bundledInApp": true,
       "category": "mixed",
       "file": "flexing-smart-pack-cn.fxpack",
-      "gzipBytes": 38307,
-      "hintBundles": 67,
-      "hintMethods": 1464,
+      "gzipBytes": 43370,
+      "hintBundles": 90,
+      "hintMethods": 1544,
       "id": "flexing-smart-pack-cn",
-      "launchClasses": 237,
+      "launchClasses": 372,
       "launchFlowPatterns": 9,
       "launchFlowProfiles": 0,
       "methodPatterns": 19,
       "methodRules": 26,
       "networkRules": 0,
-      "rawBytes": 221820,
+      "rawBytes": 242189,
       "sdkGroups": 7,
       "selectorPriors": 613,
-      "version": "2.3.1"
+      "version": "2.4.0"
     }
   ]
 }
