@@ -1,6 +1,46 @@
 Package: com.roothide.flexpatch
 Name: FlexPatch Beta
 Pre-Depends: firmware (>= 15.0)
+Depends: mobilesubstrate
+Conflicts: libflex
+Replaces: libflex
+Description: FlexPatch: FLEX4 UI explorer + Flex3-style method hooks + ad blocking (rootful / roothide / rootless).
+Maintainer: FlexPatch
+Author: FlexPatch
+Section: Tweaks
+Architecture: iphoneos-arm
+Version: 3.10.9
+Installed-Size: 6228
+Filename: debs/com.roothide.flexpatch_3.10.9_iphoneos-arm.deb
+Size: 1809988
+MD5sum: c7e24c70441515177f5e61d697437356
+SHA1: 22c4324d615488425102dbb4236dd871bb60411c
+SHA256: 250ae9fb082dcee5f85dacaacba3ece53feed2563cc1850c95f34f86988ef3fc
+SHA512: e9441f729da4368feb4639360b2d1318c6f068e05671c82db6d0ed5e0d04776092cac7c878ce651c03cae0a66e7a8a7ad87f52ec3be31e37f6624e7219005bfe
+
+Package: com.roothide.flexpatch
+Name: FlexPatch Beta
+Pre-Depends: firmware (>= 15.0)
+Depends: ellekit
+Conflicts: libflex
+Replaces: libflex
+Description: FlexPatch: FLEX4 UI explorer + Flex3-style method hooks + ad blocking (rootful / roothide / rootless).
+Maintainer: FlexPatch
+Author: FlexPatch
+Section: Tweaks
+Architecture: iphoneos-arm64
+Version: 3.10.9
+Installed-Size: 12628
+Filename: debs/com.roothide.flexpatch_3.10.9_iphoneos-arm64.deb
+Size: 2870414
+MD5sum: f301c5663235bf7704e08ec6e5825c60
+SHA1: 4a7246719d2eb33960f1eb662818c0fa1c0364e9
+SHA256: 89502f886e4809bcb0f16d931c74cc7ba210e9cb1cb273a74c2a90ed88b53ee0
+SHA512: b80bc9ab209471a32217a57b6ca08596b60b8563d73e90abbf051636cee2fa77aaa3447634f136e3add9a78456b139eaa4659a21eb209d9bf32de8efa078097c
+
+Package: com.roothide.flexpatch
+Name: FlexPatch Beta
+Pre-Depends: firmware (>= 15.0)
 Depends: ellekit
 Conflicts: libflex
 Replaces: libflex
@@ -32,9 +72,9 @@ Architecture: iphoneos-arm64e
 Version: 3.10.9
 Installed-Size: 6180
 Filename: debs/com.roothide.flexpatch_3.10.9_iphoneos-arm64e.deb
-Size: 1780872
-MD5sum: b5dd7077136660135a652a9b9963e27f
-SHA1: c15cec70d78885633cc19a53c0cabb16c3a7a7e9
-SHA256: 9b46102602afe6fb8981f548012b37ed8dcf217cddee53eb03fdd6dc28b8f009
-SHA512: 41fad0f44ea4c151bd1f51c559790effa0a3a8b0c7377ce53bdcf6641840405f8afbcbcdce65e99ab48a4045681fea4432b18a948848d22023e974bc473486e3
+Size: 1778962
+MD5sum: 6321fbe4e7ad4e2e9872d0be4839d00f
+SHA1: a3bca1b83bfdfc8a802506999fd901a8df55a41b
+SHA256: d7b5703407ba0170d04c455a2e5bdc5ce35c219b7fe840d5555b75fc1fb1b45a
+SHA512: 3616f97a38a5eac565fb36155e1bc3e73e09264f4b693673fad51794faccd2ec4a4d2720bdc329165e5fac118a65ccfbd5ad3f7555ff003bf84ec764e5311c84
 
