@@ -1970,6 +1970,38 @@ def main() -> int:
           "NSArray<FLEXingNetworkRule *> *rules = [store displayRulesForBundle:bundleID] ?: @[];" not in patch_list_m and
           "self.networkRuleCacheRevision != revision" in patch_list_m,
           "测试台网络规则搜索仍按按键全量拷贝规则 / 未按 revision 缓存（搜索卡死回归）")
+    # FLEX 面板刚打开的全局规则（如用户自加的 taobao.com）重启后自动关闭，而订阅规则正常：
+    # ① 镜像导入不得用镜像里过期的 enabled 覆盖已存在的全局本地规则（面板对全局规则只写覆盖，
+    #    镜像里的 enabled 只是上次读到的旧副本），专属规则只认属主自己最新镜像里的 enabled；
+    # ② 镜像按时间从新到旧处理，覆盖表每个属主只取自己最新的镜像；
+    # ③ 管理端任何写盘动作前先吸收比共享文件新的容器镜像，避免本次写盘生成更新 savedAt 把待导入镜像
+    #    打成旧快照永久丢失；
+    # ④ FLEX 面板批量启停写后逐条校验，不一致立刻重放一次并留诊断 trace。
+    check("- (NSDictionary<NSString *, NSNumber *> *)_mergeLocalRulesLocked:(NSArray<FLEXingNetworkRule *> *)rules\n"
+          "                                         preferIncomingEnabled:(BOOL)preferIncomingEnabled\n"
+          "                                                    ownerBundle:(NSString *)ownerBundle;" in ns_store_m and
+          "BOOL dedicatedToOwner = scope.length > 0 && ownerBundle.length > 0 &&" in ns_store_m and
+          "if (preferIncomingEnabled && dedicatedToOwner) existing.enabled = incoming.enabled;" in ns_store_m,
+          "镜像导入仍会用旧镜像的 enabled 覆盖全局本地规则 / 非属主专属规则（taobao.com 重启回关回归）")
+    check("sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b)" in ns_store_m and
+          "BOOL preferIncomingEnabled = [mirror[@\"newer\"] boolValue] && ownerNewest;" in ns_store_m and
+          "[store _mergeLocalRulesLocked:rules\n                   preferIncomingEnabled:preferIncomingEnabled\n                              ownerBundle:owner];" in ns_store_m and
+          "preferIncomingEnabled:preferIncomingEnabled ownerBundle:nil]" in ns_store_m,
+          "镜像导入未按时间倒序取每个属主最新镜像 / 覆盖表可能取到旧镜像（开关被旧副本覆盖回归）")
+    check("+ (void)absorbPendingMirrorsBeforeWrite {" in ns_store_m and
+          "static BOOL gFLEXingNetImportInProgress = NO;" in ns_store_m and
+          "if (gFLEXingNetImportInProgress) return;" in ns_store_m and
+          "if (![self hasNewerPendingContainerMirror]) return;" in ns_store_m and
+          "[self importPendingRulesFromContainers];" in ns_store_m and
+          ns_store_m.count("[FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];") >= 12,
+          "管理端写盘前未先吸收更新的容器镜像（写盘把 FLEX 面板改动打成旧快照永久丢失回归）")
+    probe_m = (ROOT / "Patches/FLEXingNetworkProbe.m").read_text(encoding="utf-8")
+    check('FLEXingTraceLaunch(@"netrules.batch"' in probe_m and
+          'FLEXingTraceLaunch(@"netrules.batch.mismatch"' in probe_m and
+          "- (NSArray<FLEXingNetworkRule *> *)rulesNotMatchingEnabled:(BOOL)enabled" in probe_m and
+          "if ([store setRulesEnabled:enabled forRules:mismatched bundleID:self.bundleID error:&retryError])" in probe_m and
+          "NSArray<FLEXingNetworkRule *> *mismatched = [self rulesNotMatchingEnabled:enabled from:targets];" in probe_m,
+          "FLEX 面板批量启停缺少写后逐条校验 / 重放 / 不一致诊断（批量开关被旧快照压回回归）")
     check("BOOL returnsBlock = rtRaw && rtRaw[0] == '@' && rtRaw[1] == '?';" in ue_m and
           "返回 block 的方法（拦截返回 nil/空集合会让调用方调用 block 崩溃，已拦截安装）" in ue_m and
           "if (rt != '@' || blockReturn) return nil;" in ue_m and

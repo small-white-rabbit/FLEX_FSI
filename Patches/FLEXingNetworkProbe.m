@@ -234,6 +234,9 @@ static NSString *FLEXingProbeRegexEscapedLiteral(NSString *literal) {
 @property (nonatomic, copy) NSArray<UIBarButtonItem *> *normalRightItems;
 - (void)reloadProbeAndRules;
 - (void)refreshSnapshotIfNeededForce:(BOOL)force;
+- (FLEXingNetworkRule *)effectiveRuleMatchingRule:(FLEXingNetworkRule *)rule;
+- (NSArray<FLEXingNetworkRule *> *)rulesNotMatchingEnabled:(BOOL)enabled
+                                                       from:(NSArray<FLEXingNetworkRule *> *)targets;
 - (BOOL)enterSelectionMode;
 - (BOOL)enterSelectionModeAnimated:(BOOL)animated reload:(BOOL)reload;
 - (void)exitSelectionMode;
@@ -473,6 +476,17 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
     [self updateToolbarButtons];
 }
 
+/// 返回 targets 中在当前 effectiveRules 里实际生效状态不等于期望值的规则。
+- (NSArray<FLEXingNetworkRule *> *)rulesNotMatchingEnabled:(BOOL)enabled
+                                                       from:(NSArray<FLEXingNetworkRule *> *)targets {
+    NSMutableArray<FLEXingNetworkRule *> *mismatched = [NSMutableArray array];
+    for (FLEXingNetworkRule *rule in targets) {
+        FLEXingNetworkRule *after = [self effectiveRuleMatchingRule:rule];
+        if (!after || after.enabled != enabled) [mismatched addObject:rule];
+    }
+    return mismatched;
+}
+
 - (void)setSelectedRulesEnabled:(BOOL)enabled {
     NSArray<FLEXingNetworkRule *> *targets = [self selectedRules];
     if (targets.count == 0) return;
@@ -482,13 +496,45 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
                             forRules:targets
                             bundleID:self.bundleID
                                error:&error];
+    FLEXingTraceLaunch(@"netrules.batch",
+        [NSString stringWithFormat:@"bundle=%@ want=%d count=%lu ok=%d err=%@",
+            self.bundleID ?: @"", enabled ? 1 : 0, (unsigned long)targets.count,
+            ok ? 1 : 0, error.localizedDescription ?: @"-"]);
     if (!ok) {
         FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");
         return;
     }
     [FLEXingNetworkFilterRuntime reload];
-    FLEXingShowNotice(enabled ? @"已启用所选规则" : @"已停用所选规则",
-        [NSString stringWithFormat:@"共 %lu 条 · 仅对当前 App 生效", (unsigned long)targets.count]);
+    [self reloadProbeAndRules];
+    // 批量写入后逐条核对生效状态：若被另一份较新的快照（管理端写入 / 其它 App 镜像导入）覆盖，
+    // 立刻重放一次（store 每次落盘 savedAt 严格递增，新快照必然比旧快照新）；
+    // 仍不一致则保留诊断 trace 并提示，避免「显示已启用、重启后又变回关闭」无声发生。
+    NSArray<FLEXingNetworkRule *> *mismatched = [self rulesNotMatchingEnabled:enabled from:targets];
+    NSUInteger retried = 0;
+    if (mismatched.count > 0) {
+        NSError *retryError = nil;
+        if ([store setRulesEnabled:enabled forRules:mismatched bundleID:self.bundleID error:&retryError]) {
+            retried = mismatched.count;
+            [FLEXingNetworkFilterRuntime reload];
+            [self reloadProbeAndRules];
+            mismatched = [self rulesNotMatchingEnabled:enabled from:targets];
+        }
+    }
+    if (mismatched.count > 0) {
+        FLEXingNetworkRule *first = mismatched.firstObject;
+        NSString *key = [first dedupeKey];
+        NSString *diag = [store diagnosticsSummaryForBundle:self.bundleID ruleKey:key];
+        FLEXingTraceLaunch(@"netrules.batch.mismatch",
+            [NSString stringWithFormat:@"bundle=%@ want=%d count=%lu retried=%lu firstKey=%@ %@",
+                self.bundleID ?: @"", enabled ? 1 : 0, (unsigned long)mismatched.count,
+                (unsigned long)retried, key ?: @"", diag ?: @"-"]);
+        FLEXingShowNotice(@"部分规则启停未生效",
+            [NSString stringWithFormat:@"%lu 条规则的状态被另一份较新的规则快照覆盖，请在管理端重新切换一次。",
+                (unsigned long)mismatched.count]);
+    } else {
+        FLEXingShowNotice(enabled ? @"已启用所选规则" : @"已停用所选规则",
+            [NSString stringWithFormat:@"共 %lu 条 · 仅对当前 App 生效", (unsigned long)targets.count]);
+    }
     [self exitSelectionMode];
     [self reloadProbeAndRules];
 }

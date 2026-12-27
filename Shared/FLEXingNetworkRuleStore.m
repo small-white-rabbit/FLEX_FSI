@@ -22,6 +22,12 @@ const NSTimeInterval FLEXingNetworkDefaultUpdateInterval = 24 * 60 * 60;
 /// 本进程最近一次写盘时间：管理 App 据此忽略自己写入触发的 Darwin 通知回声。
 static CFAbsoluteTime gFLEXingNetLastLocalWriteTime = 0;
 
+#ifdef FLEXING_MANAGER_APP
+/// 管理端正在导入容器镜像（importPendingRulesFromContainers 持锁执行期间为 YES）：
+/// 防止导入内部触发的写盘前吸收再次递归进入导入。
+static BOOL gFLEXingNetImportInProgress = NO;
+#endif
+
 /// 注入进程容器里的镜像相对路径（相对容器根）：与管理 App 扫描容器时使用的相对路径保持一致。
 static NSString * const FLEXingNetContainerMirrorRelativePath =
     @"Library/Preferences/com.roothide.flexpatch.networkrules.json";
@@ -288,7 +294,8 @@ static NSArray<NSString *> *FLEXingNetUniqueKeyArray(id raw) {
 - (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules
                                    preferIncomingEnabled:(BOOL)preferIncomingEnabled;
 - (NSDictionary<NSString *, NSNumber *> *)_mergeLocalRulesLocked:(NSArray<FLEXingNetworkRule *> *)rules
-                                         preferIncomingEnabled:(BOOL)preferIncomingEnabled;
+                                         preferIncomingEnabled:(BOOL)preferIncomingEnabled
+                                                    ownerBundle:(NSString *)ownerBundle;
 /// 用一份覆盖表替换单个 App 的覆盖项（其它 App 的覆盖原样保留），返回是否有变化（不落盘）。
 - (BOOL)_replaceOverridesLockedForBundle:(NSString *)bundleID map:(nullable id)json;
 @end
@@ -456,11 +463,22 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     return nil;
 }
 
+/// 容器镜像路径列表的短期缓存：管理端每次写盘前都要快速判断是否存在更新的待导入镜像，
+/// 枚举全部 App 容器（LSApplicationWorkspace + 目录扫描）开销较大，这里只缓存「容器路径列表」2 秒；
+/// 镜像是否存在 / 时间戳每次仍实时读取。
+static NSArray<NSDictionary *> *gFLEXingNetCachedContainerStores = nil;
+static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
+
 /// 各 App 容器里的网络规则镜像：优先 LSApplicationWorkspace 的 dataContainerURL，
 /// 拿不到时再用目录扫描兜底。每项包含 path 与属主 bundle（可能为空串）。
 /// 属主信息很关键：镜像里的「仅此 App 启停」覆盖表只是该 App 自己的视角，导入时只能取它自己那一份，
 /// 否则一个 App 的旧镜像会把别的 App 刚切换的开关覆盖掉。
 + (NSArray<NSDictionary *> *)pendingContainerStores {
+    CFAbsoluteTime cacheNow = CFAbsoluteTimeGetCurrent();
+    if (gFLEXingNetCachedContainerStores && cacheNow >= gFLEXingNetCachedContainerStoresAt &&
+        cacheNow - gFLEXingNetCachedContainerStoresAt < 2.0) {
+        return gFLEXingNetCachedContainerStores;
+    }
     NSMutableArray<NSDictionary *> *stores = [NSMutableArray array];
     NSSet<NSString *> *sharedPaths = [NSSet setWithArray:[self storePathCandidates]];
     NSMutableSet<NSString *> *seenPaths = [NSMutableSet set];
@@ -515,7 +533,9 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
             addContainer([root stringByAppendingPathComponent:child], nil);
         }
     }
-    return stores;
+    gFLEXingNetCachedContainerStores = [stores copy];
+    gFLEXingNetCachedContainerStoresAt = CFAbsoluteTimeGetCurrent();
+    return gFLEXingNetCachedContainerStores;
 }
 #endif
 
@@ -525,6 +545,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     NSFileManager *fm = [NSFileManager defaultManager];
 
     [store.lock lock];
+    gFLEXingNetImportInProgress = YES;
     [store reloadFromDisk];
     // 共享文件快照时间取所有候选里最新的一个（按文件内 savedAt，旧文件回退 mtime）。
     // 必须在持锁并重读之后计算：否则和另一轮导入 / 写盘交错时基准时间会过期。
@@ -589,25 +610,36 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
         }];
     }
 
-    NSDictionary *authoritative = nil;
-    for (NSDictionary *mirror in mirrors) {
-        if (![mirror[@"newer"] boolValue]) continue;
-        if (!authoritative ||
-            [mirror[@"modified"] doubleValue] > [authoritative[@"modified"] doubleValue]) {
-            authoritative = mirror;
-        }
-    }
-    // 先合并权威镜像（采用它的 enabled），再合并其余同时间戳镜像
-    NSMutableArray<NSDictionary *> *ordered = [NSMutableArray array];
-    if (authoritative) [ordered addObject:authoritative];
-    for (NSDictionary *mirror in mirrors) {
-        if (mirror != authoritative) [ordered addObject:mirror];
-    }
+    // 按快照时间从新到旧排序：每个属主 App 只取它自己最新的那份镜像（规则 enabled / 覆盖表都以它为准）。
+    // 不能拿其它 App 或更旧镜像里的副本覆盖：每个镜像都是完整快照，其它 App 的条目只是它上次读到共享
+    // 文件时的旧副本，之前按扫描顺序取「权威镜像」会让一个 App 的旧副本把用户刚在别处改好的本地规则
+    // （如自己加的 taobao.com）打回关闭，而订阅规则不参与镜像合并所以看起来正常。
+    NSArray<NSDictionary *> *ordered = [mirrors sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double ta = [a[@"modified"] doubleValue];
+        double tb = [b[@"modified"] doubleValue];
+        if (ta == tb) return NSOrderedSame;
+        return ta > tb ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    // 合并本地规则：
+    //   · 新规则（任意镜像里第一次出现）按镜像内容新增，enabled 采用镜像值；
+    //   · 已存在的专属规则（appScope == 属主 bundle）只认属主自己最新镜像里的 enabled
+    //     （FLEX 面板里的专属规则开关直接改规则自身 enabled）；
+    //   · 已存在的全局规则（appScope 为空）的 enabled 只由管理端 / 共享文件决定 ——
+    //     FLEX 面板对全局规则只写「仅当前 App」覆盖，镜像里的 enabled 只是它上次读到的旧副本，
+    //     拿它覆盖会把管理端 / 其它 App 面板刚改好的全局本地规则打回关闭。
+    NSMutableSet<NSString *> *seenOwners = [NSMutableSet set];
     for (NSDictionary *mirror in ordered) {
         NSArray<FLEXingNetworkRule *> *rules = mirror[@"rules"];
         if (rules.count == 0) continue;
+        NSString *owner = mirror[@"bundle"] ?: @"";
+        NSString *ownerKey = owner.length > 0 ? owner : @"<unknown>";
+        BOOL ownerNewest = ![seenOwners containsObject:ownerKey];
+        [seenOwners addObject:ownerKey];
+        BOOL preferIncomingEnabled = [mirror[@"newer"] boolValue] && ownerNewest;
         NSDictionary<NSString *, NSNumber *> *result =
-            [store _mergeLocalRulesLocked:rules preferIncomingEnabled:(mirror == authoritative)];
+            [store _mergeLocalRulesLocked:rules
+                   preferIncomingEnabled:preferIncomingEnabled
+                              ownerBundle:owner];
         imported += [result[@"added"] unsignedIntegerValue];
         if ([result[@"added"] unsignedIntegerValue] + [result[@"updated"] unsignedIntegerValue] > 0) {
             anyChange = YES;
@@ -642,6 +674,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     }
     if (anyChange && sharedNow > sharedModified + 0.0005) {
         [store _restoreFullStateLocked:snapshot];
+        gFLEXingNetImportInProgress = NO;
         [store.lock unlock];
         return 0;
     }
@@ -658,9 +691,11 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     if (anyChange) ok = [store _persistLocked:YES savedAt:persistSavedAt error:nil];
     if (!ok) {
         [store _restoreFullStateLocked:snapshot];
+        gFLEXingNetImportInProgress = NO;
         [store.lock unlock];
         return 0;
     }
+    gFLEXingNetImportInProgress = NO;
     [store.lock unlock];
     // 只删除本次实际读到的那个版本；如果导入期间该 App 又写了更新的镜像，保留给下一轮导入。
     NSMutableArray<NSDictionary *> *cleanup = [NSMutableArray arrayWithArray:mirrors];
@@ -676,6 +711,42 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
     return imported;
 #else
     return 0;
+#endif
+}
+
+#ifdef FLEXING_MANAGER_APP
+/// 共享文件当前最新快照时间（各候选路径取最大）。
++ (NSTimeInterval)_newestSharedSnapshotTimestamp {
+    NSTimeInterval newest = 0;
+    for (NSString *candidate in [self storePathCandidates]) {
+        NSTimeInterval t = FLEXingNetStoreFileTimestamp(candidate);
+        if (t > newest) newest = t;
+    }
+    return newest;
+}
+
+/// 是否存在比共享文件更新的容器镜像待导入（管理端写盘前快速判断用）。
++ (BOOL)hasNewerPendingContainerMirror {
+    NSTimeInterval sharedModified = [self _newestSharedSnapshotTimestamp];
+    for (NSDictionary *containerStore in [self pendingContainerStores]) {
+        NSString *path = containerStore[@"path"];
+        if (!FLEXingPathExists(path)) continue;
+        NSTimeInterval t = FLEXingNetStoreFileTimestamp(path);
+        if (t > sharedModified + 0.0005) return YES;
+    }
+    return NO;
+}
+#endif
+
+/// 管理端任何写盘动作之前调用：先把比共享文件更新的容器镜像（FLEX 面板刚改的启停 / 覆盖）
+/// 导入合并，避免本次写盘用过期内存生成新的 savedAt，把待导入镜像打成「旧快照」而永久丢失改动
+/// （表现为 FLEX 面板里刚打开的全局规则重启后又自动关闭，而订阅规则不受影响）。
+/// 注入侧为空操作。
++ (void)absorbPendingMirrorsBeforeWrite {
+#ifdef FLEXING_MANAGER_APP
+    if (gFLEXingNetImportInProgress) return;
+    if (![self hasNewerPendingContainerMirror]) return;
+    [self importPendingRulesFromContainers];
 #endif
 }
 
@@ -1449,6 +1520,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
               bundleID:(NSString *)bundleID
                  error:(NSError **)outError {
     if (!rule) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
     [self.lock lock];
     // 改之前先读盘：注入进程内存可能落后于共享文件（管理端刚改过、或镜像刚被导入），
@@ -1475,6 +1547,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                bundleID:(NSString *)bundleID
                   error:(NSError **)outError {
     if (rules.count == 0) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     NSString *bundle = FLEXingNetStoreTrim(bundleID ?: @"");
     [self.lock lock];
     // 同上：批量启停前先读盘，避免用过期内存覆盖管理端 / 镜像的最新状态。
@@ -1543,6 +1616,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                                                  userInfo:@{NSLocalizedDescriptionKey: @"规则内容不能为空"}];
         return NO;
     }
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     FLEXingNetworkRule *stored = [rule copy];
@@ -1600,6 +1674,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
 
 - (BOOL)deleteLocalRuleWithUUID:(NSString *)uuid error:(NSError **)outError {
     if (uuid.length == 0) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     NSUInteger removedIndex = NSNotFound;
@@ -1630,6 +1705,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
         subscriptionID:(NSString *)subscriptionID
                  error:(NSError **)outError {
     if (uuid.length == 0) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     // 改之前先读盘：管理端内存可能落后于共享文件（注入侧镜像刚导入 / 另一页面刚改过），
     // 不先重载就会用旧快照覆盖刚写入的启停状态。
@@ -1681,6 +1757,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                           subscriptionID:(NSString *)subscriptionID
                                    error:(NSError **)outError {
     if (subscriptionID.length == 0 || uuids.count == 0) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     NSSet<NSString *> *targetUUIDs = [NSSet setWithArray:uuids];
     [self.lock lock];
     [self reloadFromDisk];
@@ -1725,6 +1802,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
 - (BOOL)restoreDeletedRulesForSubscriptionID:(NSString *)subscriptionID
                                        error:(NSError **)outError {
     if (subscriptionID.length == 0) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     FLEXingNetworkSubscription *target = nil;
@@ -1756,6 +1834,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                   subscriptionID:(NSString *)subscriptionID
                            error:(NSError **)outError {
     if (subscriptionID.length == 0 || keys.count == 0) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     FLEXingNetworkSubscription *target = nil;
@@ -1797,11 +1876,12 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
 /// （容器镜像比共享文件新，说明启停是刚在 FLEX 面板里改的）。
 - (NSDictionary<NSString *, NSNumber *> *)mergeLocalRules:(NSArray<FLEXingNetworkRule *> *)rules
                                    preferIncomingEnabled:(BOOL)preferIncomingEnabled {
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     NSDictionary *snapshot = [self _fullStateSnapshotLocked];
     NSDictionary<NSString *, NSNumber *> *result =
-        [self _mergeLocalRulesLocked:rules preferIncomingEnabled:preferIncomingEnabled];
+        [self _mergeLocalRulesLocked:rules preferIncomingEnabled:preferIncomingEnabled ownerBundle:nil];
     BOOL changed = [result[@"added"] unsignedIntegerValue] + [result[@"updated"] unsignedIntegerValue] > 0;
     BOOL ok = changed ? [self _persistLocked:YES error:nil] : YES;
     if (!ok) [self _restoreFullStateLocked:snapshot];
@@ -1812,8 +1892,14 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
 }
 
 /// 调用方必须持有 lock。把导入规则按 dedupeKey 并入 localStorage，返回 added / updated / skipped（不落盘）。
+/// preferIncomingEnabled 只对「已存在且专属（appScope 非空）」的规则生效，并且要求镜像属主与规则作用域一致：
+///   · 专属规则的启停直接写在规则自身 enabled 上，属主镜像是最新可信来源；
+///   · 全局本地规则的启停只由管理端 / 共享文件决定（FLEX 面板对全局规则只写「仅当前 App」覆盖），
+///     镜像里的 enabled 只是该 App 上次读到的旧副本，采用它会把刚改好的状态打回旧值。
+/// 新规则一律按导入方内容新增（enabled 采用镜像值）。
 - (NSDictionary<NSString *, NSNumber *> *)_mergeLocalRulesLocked:(NSArray<FLEXingNetworkRule *> *)rules
-                                         preferIncomingEnabled:(BOOL)preferIncomingEnabled {
+                                         preferIncomingEnabled:(BOOL)preferIncomingEnabled
+                                                    ownerBundle:(NSString *)ownerBundle {
     NSUInteger added = 0, updated = 0, skipped = 0;
     NSMutableDictionary<NSString *, FLEXingNetworkRule *> *byKey = [NSMutableDictionary dictionary];
     for (FLEXingNetworkRule *existing in self.localStorage) byKey[[existing dedupeKey]] = existing;
@@ -1831,7 +1917,10 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
             existing.priority = incoming.priority;
             existing.appScope = incoming.appScope ?: @"";
             if (incoming.note.length > 0) existing.note = incoming.note;
-            if (preferIncomingEnabled) existing.enabled = incoming.enabled;
+            NSString *scope = FLEXingNetStoreNormalizedScope(incoming.appScope);
+            BOOL dedicatedToOwner = scope.length > 0 && ownerBundle.length > 0 &&
+                [scope isEqualToString:ownerBundle];
+            if (preferIncomingEnabled && dedicatedToOwner) existing.enabled = incoming.enabled;
             existing.updatedAt = [[NSDate date] timeIntervalSince1970];
             updated++;
         } else {
@@ -1854,6 +1943,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                     removedUUIDs:(NSArray<NSString *> *)removedUUIDs
             preferIncomingEnabled:(BOOL)preferIncomingEnabled
                            error:(NSError **)outError {
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     NSDictionary *snapshot = [self _fullStateSnapshotLocked];
@@ -1957,6 +2047,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                      ownedUUIDs:(NSArray<NSString *> *)ownedUUIDs
                           error:(NSError **)outError {
     if (ownedUUIDs.count == 0) return YES;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     NSDictionary *snapshot = [self _fullStateSnapshotLocked];
@@ -1986,6 +2077,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                                                  userInfo:@{NSLocalizedDescriptionKey: @"订阅地址不能为空"}];
         return NO;
     }
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     FLEXingNetworkSubscription *stored = [subscription copy];
@@ -2023,6 +2115,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
 
 - (BOOL)deleteSubscriptionWithID:(NSString *)subscriptionID error:(NSError **)outError {
     if (subscriptionID.length == 0) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     NSUInteger removedIndex = NSNotFound;
@@ -2052,6 +2145,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                 subscriptionID:(NSString *)subscriptionID
                          error:(NSError **)outError {
     if (subscriptionID.length == 0) return NO;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
@@ -2076,6 +2170,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
                                 error:(NSError **)outError {
     if (subscriptionID.length == 0) return NO;
     NSTimeInterval now = date ? [date timeIntervalSince1970] : [[NSDate date] timeIntervalSince1970];
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     FLEXingNetworkSubscription *target = nil;
@@ -2137,6 +2232,7 @@ static NSString *FLEXingNetContainerOwnerBundleID(NSString *container) {
 
 - (NSDictionary<NSString *, NSNumber *> *)mergeSubscriptions:(NSArray<FLEXingNetworkSubscription *> *)subscriptions {
     NSUInteger added = 0, updated = 0, skipped = 0;
+    [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
     NSDictionary *snapshot = [self _fullStateSnapshotLocked];
