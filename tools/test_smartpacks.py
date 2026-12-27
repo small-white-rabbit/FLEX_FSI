@@ -2065,6 +2065,29 @@ def main() -> int:
           "淘股吧 GBAdManager 具备完整启动链路，应判定为 coupled")
     check(im.launch_state_machine_signals(simple_switch_class)["coupled"] is False,
           "简单开关型类没有收尾链路，不得误判为 coupled（否则误伤靠开关关广告的 App）")
+    # 3.10.12 回归：耦合判据此前用 timer/finish/request 三类宽信号 >=2 类，
+    # 导致 UIViewController / UIView / AFURLSessionManager / FMDatabase 等普通类凭
+    # completion / request / close 被误判耦合，ADS 里所有 show/load/open/start 类 Skip 建议
+    # 被成片砍掉（淘股吧 979 个详细类里 94 个误判 coupled，仅 GBAdManager 真正需要保护）。
+    for ordinary_methods, why in (
+        (["viewDidLoad", "loadView", "dismissViewControllerAnimated:completion:",
+          "viewDidDisappear:", "loadViewIfNeeded"], "UIViewController"),
+        (["requestWithMethod:URLString:parameters:error:", "dataTaskWithRequest:completionHandler:",
+          "finishTasksAndInvalidate", "closeSession"], "AFURLSessionManager"),
+        (["open", "close", "executeUpdate:withArgumentsInArray:",
+          "finishDB", "beginTransaction"], "FMDatabase"),
+    ):
+        sig = im.launch_state_machine_signals(ordinary_methods)
+        check(sig["coupled"] is False,
+              f"普通类 {why} 不得被误判为完整启动状态机链路（否则 ADS 识别骤减）")
+    # 真正的开屏 SDK 类：展示入口 + 广告语境收尾伴随方法仍须判 coupled。
+    for sdk_methods, why in (
+        (["showSplashAd", "splashAdClosed:", "removeSplashView", "loadSplashAd"], "开屏 SDK"),
+        (["showStartADView:", "loadStartAdInfo", "adTimerOperate:", "removeAdContainerView:",
+          "pressDismissBtn:"], "淘股吧 GBAdManager"),
+    ):
+        check(im.launch_state_machine_signals(sdk_methods)["coupled"] is True,
+              f"{why} 具备完整启动链路，必须判 coupled 以保护启动状态机")
     # 举一反三：编排动词判定不依赖固定方法名词表，覆盖 openSplash: / presentADController 等；
     # 且必须与 coupled 类判定组合使用，不能单独封禁简单开关型 App。
     for orch_sel in ("showStartADView:", "openSplash:", "presentADViewController:", "loadStartAdInfo"):
@@ -2073,6 +2096,37 @@ def main() -> int:
                          "pressDismissBtn:", "removeAdContainerView:", "enterApp"):
         check(not im.is_launch_orchestration(non_orch_sel),
               f"启动编排动词判定误伤构建期/结束/倒计时方法：{non_orch_sel}")
+    # ADS 扫描卡死回归：IsLaunchOrchestration 曾在每个方法名上无条件调用昂贵的
+    # FLEXingSelectorIsCloseOrExitAction 分词（逐字符 appendFormat），扫描热路径
+    # 累积到秒级阻塞主线程。现在必须先做便宜的排除/动词子串短路，动词命中后才分词；
+    # 链路判定只沿非系统父类链上溯（不把 UIViewController 等系统类算进来），缓存带上限。
+    orch_src = lat_m_src[lat_m_src.index("BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration"):]
+    orch_body = orch_src[:orch_src.index("\n}\n") + 3]
+    check(orch_body.index("for (NSString *ex in excludes)") <
+          orch_body.index("if (FLEXingSelectorIsCloseOrExitAction(selector)) return NO;") and
+          orch_body.index("BOOL verbHit = NO;") <
+          orch_body.index("if (FLEXingSelectorIsCloseOrExitAction(selector)) return NO;"),
+          "IsLaunchOrchestration 必须先做子串短路、动词命中后才跑分词判定（否则 ADS 扫描卡主线程）")
+    check("FLEXingLATSystemImageClass" in lat_m_src and
+          "strncmp(img, \"/System/Library/\", 16) == 0" in lat_m_src and
+          "kLATAdScopeTokens" in lat_m_src and
+          "kLATCompanionSignals" in lat_m_src and
+          "kLATStateMachineCacheLimit" in lat_m_src and
+          "FLEXingLATSystemImageClass(cur)) break;" in lat_m_src,
+          "启动链路判定必须跳过系统父类链（UIViewController 等）并带广告语境伴随信号 + 缓存上限")
+    scout_trace_src = (ROOT / "Patches/FLEXingGlobalAdScoutController.m").read_text(encoding="utf-8")
+    check("ads.scan.begin" in scout_trace_src and "ads.scan.stage.begin" in scout_trace_src and
+          "ads.scan.stage.done" in scout_trace_src and "ads.scan.end" in scout_trace_src and
+          "ads.scan.prefetch.done" in scout_trace_src,
+          "ADS 扫描阶段缺少 trace 埋点（打开 ADS 卡死时无法定位卡在哪个阶段）")
+    # 打开 ADS 卡死：阶段 3 的全类扫描（全局扫描 / 扩展包推理 / 摇一摇专项）原本同步跑在
+    # 主线程，整页无响应且「停止」点不动。必须改为后台队列预取，回主线程只做视图相关合并。
+    check("methodPointPrefetching" in scout_trace_src and
+          "methodPointHeavyReady" in scout_trace_src and
+          "dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)" in scout_trace_src and
+          "strongSelf.scanStart != generation" in scout_trace_src and
+          "strongSelf.methodPointInferred = inferred ?: @[];" in scout_trace_src,
+          "ADS 阶段 3 全类扫描必须后台预取（带代次校验防旧结果覆盖新扫描），不得阻塞主线程")
     for lifecycle_sel in ("loadView", "loadViewIfNeeded", "viewSafeAreaInsetsDidChange",
                           "updateViewConstraints", "traitCollectionDidChange:",
                           "prepareForSegue:sender:", "shouldPerformSegueWithIdentifier:sender:"):

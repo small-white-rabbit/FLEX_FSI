@@ -74,15 +74,19 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString * _Nullabl
 /// 纯字符串判定，与 tools/inference_mirror.py 的 is_launch_show_entry 严格对齐。
 BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString * _Nullable selector);
 
-/// 判定目标类（含最多 4 层父类链）是否具备完整的启动广告状态机链路特征：
-/// 同类上除展示/请求入口外，还同时存在「计时/跳过」「收尾/撤容器/进主页」「请求/加载」
-/// 三类伴随信号中的至少两类（如淘股吧 GBAdManager 同时有 loadStartAdInfo、
-/// adTimerOperate:、pressDismissBtn:、removeAdContainerView:）。
+/// 判定目标类（含最多 4 层非系统父类链）是否具备完整的启动广告状态机链路特征：
+/// 同类方法里既有开屏展示/请求入口（showStartADView: / loadStartAdInfo 等），又有
+/// 「广告语境 token + 计时/跳过/收尾伴随信号」的方法（adTimerOperate: /
+/// removeAdContainerView: / splashAdClosed: 等），才算完整链路（如淘股吧 GBAdManager）。
+/// 只沿非系统父类链上溯（不进入 UIKit 等系统类），且伴随信号必须带广告语境 token：
+/// 早期用 timer/finish/request 三类宽信号 >=2 类，会让 UIViewController / UIView /
+/// AFURLSessionManager / FMDatabase 等普通类凭 completion/request/close 被误判耦合，
+/// 导致 ADS 大量有效建议被排除（用户实测识别骤减）。
 /// 只有这类耦合链路上，无条件 Skip 展示入口或把展示开关写 NO 才会打断
 /// 「结束回调 → 移除启动图 → 进主页」而卡在开屏 logo；简单开关型 App（类上只有
 /// isShowingStartAD / setShowingStartAD:、没有收尾链路）用 ReturnValue NO / SetArgument NO
 /// 就能干净关掉启动广告，不应被一刀切排除。
-/// 只读 class_copyMethodList，不触发 +initialize，无副作用。
+/// 只读 class_copyMethodList，不触发 +initialize，无副作用；结果按类名缓存（有上限）。
 BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString * _Nullable className);
 
 /// 判定 selector 是否为「启动/开屏运行时编排动词」（show/present/display/load/start/

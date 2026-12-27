@@ -826,30 +826,41 @@ def is_launch_show_entry(sel: str) -> bool:
     return any(v in low for v in LAUNCH_SHOW_ENTRY_VERBS)
 
 
-LAUNCH_SM_TIMER = ("timer", "countdown", "dismissbtn", "skiptime", "timeout", "tick", "duration")
-LAUNCH_SM_FINISH = ("removead", "removesplash", "destroysplash", "hidesplash", "close",
-                    "finish", "complete", "enterapp", "enterhome", "cleanup")
-LAUNCH_SM_REQUEST = ("loadstartad", "request", "fetch", "preload", "loadad", "loadsplash")
+# 启动链路耦合判据（与 ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 对齐）：
+# 只有「同类既有开屏展示/请求入口，又有广告语境下的计时/跳过或撤容器/收尾伴随方法」才算
+# 完整链路（如淘股吧 GBAdManager：showStartADView: / loadStartAdInfo + adTimerOperate: /
+# removeAdContainerView:）。此前用 timer/finish/request 三类宽信号 >=2 类，会让
+# UIViewController / AFURLSessionManager / FMDatabase 等普通类凭 completion/request/close
+# 被误判为耦合，把 ADS 大量有效建议排除掉（用户实测识别骤减）。
+LAUNCH_SM_AD_SCOPE = (
+    "startad", "launchad", "splashad", "splashview", "startsplash", "kaiping", "openscreen",
+    "flashscreen", "adcontainer", "adtimer", "adtime", "adinterval", "adview", "admanager",
+    "adcontroller", "adcell", "adslot", "removead", "closead", "dismissad", "hidead",
+    "skipad", "adclose", "addismiss", "adskip", "adsplash",
+)
+LAUNCH_SM_COMPANION = (
+    "timer", "countdown", "dismiss", "skip", "remove", "close", "finish",
+    "complete", "timeup", "cleanup", "enterapp", "enterhome", "hide", "destroy",
+)
 
 
 def launch_state_machine_signals(methods) -> dict:
     """与 ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 严格对齐的纯函数判据。
 
-    同类方法清单里「计时/跳过」「收尾/撤容器/进主页」「请求/加载」三类伴随信号
-    命中 >=2 类时，认定该类处于完整启动状态机链路（coupled=True）：
-    此时 Skip 展示入口或把展示开关写 NO 会打断结束回调、卡在开屏 logo。
-    简单开关型 App（只有 isShowingStartAD / setShowingStartAD: 等）coupled=False，
-    允许用 ReturnValue NO / SetArgument NO 干净关闭启动广告。
+    返回 {"entry", "companion", "coupled"}：同类方法里既命中开屏展示/请求入口
+    （is_launch_show_entry），又命中「广告语境 token + 计时/跳过/收尾伴随信号」时，
+    认定该类处于完整启动状态机链路（coupled=True）：此时 Skip 展示入口或把展示开关
+    写 NO 会打断结束回调、卡在开屏 logo。简单开关型 App（只有 isShowingStartAD /
+    setShowingStartAD:）coupled=False，允许用 ReturnValue NO / SetArgument NO 干净关闭。
     """
     lows = [str(m).lower() for m in (methods or [])]
-    timer = any(any(t in s for t in LAUNCH_SM_TIMER) for s in lows)
-    finish = any(any(t in s for t in LAUNCH_SM_FINISH) for s in lows)
-    request = any(any(t in s for t in LAUNCH_SM_REQUEST) for s in lows)
+    entry = any(is_launch_show_entry(str(m)) for m in (methods or []))
+    companion = any(any(a in s for a in LAUNCH_SM_AD_SCOPE) and
+                    any(t in s for t in LAUNCH_SM_COMPANION) for s in lows)
     return {
-        "timer": timer,
-        "finish": finish,
-        "request": request,
-        "coupled": int(timer) + int(finish) + int(request) >= 2,
+        "entry": entry,
+        "companion": companion,
+        "coupled": entry and companion,
     }
 
 

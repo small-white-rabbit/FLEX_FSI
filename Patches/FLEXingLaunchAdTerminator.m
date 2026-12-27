@@ -2026,10 +2026,61 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString *selector) {
 }
 
 /// 类方法链判定结果缓存：ADS 全局扫描 / 推理引擎会对同一批候选类反复调用，
-/// 每次 class_copyMethodList + 父类链枚举在 5 万类环境下会造成主线程秒级卡顿
-/// （用户实测第二次打开 ADS 卡死）。类方法列表在进程内不变，按类名缓存一次即可。
+/// 每次 class_copyMethodList + 父类链枚举在 5 万类环境下会造成主线程秒级卡顿。
+/// 类方法列表在进程内不变，按类名缓存一次即可；超过上限整体清空，避免无界增长。
 static NSMutableDictionary<NSString *, NSNumber *> *gLATStateMachineCache;
 static dispatch_once_t gLATStateMachineCacheOnce;
+static const NSUInteger kLATStateMachineCacheLimit = 40000;
+
+static BOOL FLEXingLATSystemImageClass(Class cls) {
+    const char *img = cls ? class_getImageName(cls) : NULL;
+    if (!img) return NO;
+    return strncmp(img, "/System/Library/", 16) == 0 ||
+           strncmp(img, "/usr/lib/", 9) == 0 ||
+           strncmp(img, "/Developer/", 11) == 0 ||
+           strstr(img, "/System/Library/") != NULL;
+}
+
+static size_t FLEXingLATLowerCopy(const char *name, char *low, size_t cap) {
+    if (!name || cap == 0) return 0;
+    size_t n = strlen(name);
+    if (n >= cap) n = cap - 1;
+    for (size_t k = 0; k < n; k++) {
+        char c = name[k];
+        low[k] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    low[n] = '\0';
+    return n;
+}
+
+static BOOL FLEXingLATContainsAny(const char *low, const char *const *tokens, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (tokens[i] && strstr(low, tokens[i])) return YES;
+    }
+    return NO;
+}
+
+/// 启动广告命名 token（与 FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry 一致）。
+static const char * const kLATLaunchTokens[] = {
+    "startad", "launchad", "splashad", "splashview", "kaipingad", "openscreenad", "startsplash"
+};
+/// 展示 / 请求入口动词（setupLaunchAd 属构建期安全 Skip 点，不在此列）。
+static const char * const kLATEntryVerbs[] = {
+    "show", "present", "display", "load", "start", "request", "prepare"
+};
+/// 广告语境 token：只有带这些词的方法才参与链路伴随信号判定，避免
+/// UIViewController / AFURLSessionManager 这类普通类凭 request/close/finish 被误判耦合。
+static const char * const kLATAdScopeTokens[] = {
+    "startad", "launchad", "splashad", "splashview", "startsplash", "kaiping", "openscreen",
+    "flashscreen", "adcontainer", "adtimer", "adtime", "adinterval", "adview", "admanager",
+    "adcontroller", "adcell", "adslot", "removead", "closead", "dismissad", "hidead",
+    "skipad", "adclose", "addismiss", "adskip", "adsplash"
+};
+/// 计时/跳过 + 收尾/撤容器/进主页 伴随信号（必须与广告语境 token 同时出现才算）。
+static const char * const kLATCompanionSignals[] = {
+    "timer", "countdown", "dismiss", "skip", "remove", "close", "finish",
+    "complete", "timeup", "cleanup", "enterapp", "enterhome", "hide", "destroy"
+};
 
 BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString *className) {
     if (className.length == 0) return NO;
@@ -2043,50 +2094,52 @@ BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString *className) {
     Class cls = objc_getClass(className.UTF8String);
     BOOL result = NO;
     if (cls) {
-        BOOL hasTimer = NO, hasFinish = NO, hasRequest = NO;
+        BOOL hasEntry = NO, hasCompanion = NO;
         Class cur = cls;
+        // 只沿非系统父类链上溯（最多 4 层）：UIKit 的 UIViewController / UIView 等
+        // 系统类自带 timer / request / close / completion 方法，纳入会把几乎所有
+        // VC / 视图子类误判成耦合链路类，导致 ADS 大量有效建议被排除。
         for (int depth = 0; cur && depth < 4; depth++) {
+            if (depth > 0 && FLEXingLATSystemImageClass(cur)) break;
             unsigned int count = 0;
             Method *list = class_copyMethodList(cur, &count);
             for (unsigned int i = 0; i < count; i++) {
                 const char *name = sel_getName(method_getName(list[i]));
                 if (!name) continue;
                 char low[256];
-                size_t n = strlen(name);
-                if (n >= sizeof(low)) n = sizeof(low) - 1;
-                for (size_t k = 0; k < n; k++) {
-                    char c = name[k];
-                    low[k] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+                size_t n = FLEXingLATLowerCopy(name, low, sizeof(low));
+                if (!hasEntry && n >= 8 &&
+                    FLEXingLATContainsAny(low, kLATLaunchTokens,
+                                          sizeof(kLATLaunchTokens) / sizeof(kLATLaunchTokens[0])) &&
+                    FLEXingLATContainsAny(low, kLATEntryVerbs,
+                                          sizeof(kLATEntryVerbs) / sizeof(kLATEntryVerbs[0]))) {
+                    hasEntry = YES;
                 }
-                low[n] = '\0';
-                if (!hasTimer && (strstr(low, "timer") || strstr(low, "countdown") ||
-                    strstr(low, "dismissbtn") || strstr(low, "skiptime") ||
-                    strstr(low, "timeout") || strstr(low, "tick") ||
-                    strstr(low, "duration"))) {
-                    hasTimer = YES;
+                if (!hasCompanion &&
+                    FLEXingLATContainsAny(low, kLATAdScopeTokens,
+                                          sizeof(kLATAdScopeTokens) / sizeof(kLATAdScopeTokens[0])) &&
+                    FLEXingLATContainsAny(low, kLATCompanionSignals,
+                                          sizeof(kLATCompanionSignals) / sizeof(kLATCompanionSignals[0]))) {
+                    hasCompanion = YES;
                 }
-                if (!hasFinish && (strstr(low, "removead") || strstr(low, "removesplash") ||
-                    strstr(low, "destroysplash") || strstr(low, "hidesplash") ||
-                    strstr(low, "close") || strstr(low, "finish") ||
-                    strstr(low, "complete") || strstr(low, "enterapp") ||
-                    strstr(low, "enterhome") || strstr(low, "cleanup"))) {
-                    hasFinish = YES;
-                }
-                if (!hasRequest && (strstr(low, "loadstartad") || strstr(low, "request") ||
-                    strstr(low, "fetch") || strstr(low, "preload") ||
-                    strstr(low, "loadad") || strstr(low, "loadsplash"))) {
-                    hasRequest = YES;
-                }
-                if (hasTimer && hasFinish && hasRequest) break;
+                if (hasEntry && hasCompanion) break;
             }
             free(list);
-            if (hasTimer && hasFinish && hasRequest) break;
+            if (hasEntry && hasCompanion) break;
             cur = class_getSuperclass(cur);
             if (cur == [NSObject class]) break;
         }
-        result = ((hasTimer ? 1 : 0) + (hasFinish ? 1 : 0) + (hasRequest ? 1 : 0)) >= 2;
+        // 完整链路：同类既有开屏展示/请求入口（showStartADView: / loadStartAdInfo），
+        // 又有广告语境下的计时/跳过或撤容器/收尾伴随方法（adTimerOperate: /
+        // removeAdContainerView:）。只有这种类上 Skip 入口或把开关写 NO 才会打断
+        // 「结束回调 → 撤启动图 → 进主页」；简单开关型类（只有 isShowingStartAD /
+        // setShowingStartAD:）hasCompanion=NO，保持放行。
+        result = hasEntry && hasCompanion;
     }
     @synchronized (gLATStateMachineCache) {
+        if (gLATStateMachineCache.count >= kLATStateMachineCacheLimit) {
+            [gLATStateMachineCache removeAllObjects];
+        }
         gLATStateMachineCache[className] = @(result);
     }
     return result;
@@ -2110,11 +2163,15 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchOrchestration(NSString *selector) 
     for (NSString *ex in excludes) {
         if ([lower containsString:ex]) return NO;
     }
-    if (FLEXingSelectorIsCloseOrExitAction(selector)) return NO;
+    BOOL verbHit = NO;
     for (NSString *v in verbs) {
-        if ([lower containsString:v]) return YES;
+        if ([lower containsString:v]) { verbHit = YES; break; }
     }
-    return NO;
+    if (!verbHit) return NO;
+    // 昂贵的分词判定（关闭/退出动作）只在动词命中后才跑：ADS 扫描热路径里绝大多数
+    // 方法名不含编排动词，先短路掉才能避免主线程被逐个 selector 的分词拖死。
+    if (FLEXingSelectorIsCloseOrExitAction(selector)) return NO;
+    return YES;
 }
 
 #pragma mark - 规则隐藏标记
