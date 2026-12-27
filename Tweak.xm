@@ -517,14 +517,19 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
                         NSString *step = began ? @"panel.touch.began" :
                             (cancelled ? @"panel.touch.cancelled" : @"panel.touch.ended");
                         FLEXingTraceLaunch(step, [NSString stringWithFormat:
-                            @"panel=%@ touch=%p window=%@ view=%@ inPanel=%d inNavBar=%d flexKey=%d inToolbar=%d pointInNavBar=%d hitParent=%@",
+                            @"panel=%@ touch=%p window=%@ view=%@ inPanel=%d inNavBar=%d flexKey=%d inToolbar=%d pointInNavBar=%d hitParent=%@ point=%@ panelRect=%@ barRect=%@ toolbarRect=%@ navHidden=%d barHidden=%d hidesOnTap=%d hidesOnSwipe=%d",
                             panel, (__bridge void *)touch, window ? NSStringFromClass(window.class) : @"none",
                             view ? NSStringFromClass(view.class) : @"none",
                             panelView && [view isDescendantOfView:panelView],
                             bar && [view isDescendantOfView:bar], flexWindow.isKeyWindow,
                             nav.toolbar && [view isDescendantOfView:nav.toolbar],
                             bar.window == window && window && CGRectContainsPoint(bar.bounds, [touch locationInView:bar]),
-                            view.superview ? NSStringFromClass(view.superview.class) : @"none"]);
+                            view.superview ? NSStringFromClass(view.superview.class) : @"none",
+                            NSStringFromCGPoint([touch locationInView:flexWindow]),
+                            panelView.window == flexWindow ? NSStringFromCGRect([panelView convertRect:panelView.bounds toView:flexWindow]) : @"detached",
+                            bar.window == flexWindow ? NSStringFromCGRect([bar convertRect:bar.bounds toView:flexWindow]) : @"detached",
+                            nav.toolbar.window == flexWindow ? NSStringFromCGRect([nav.toolbar convertRect:nav.toolbar.bounds toView:flexWindow]) : @"detached",
+                            nav.navigationBarHidden, bar.hidden, nav.hidesBarsOnTap, nav.hidesBarsOnSwipe]);
                     }
                 }
             }
