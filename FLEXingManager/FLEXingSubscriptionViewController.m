@@ -817,20 +817,19 @@ static CGFloat FLEXingSubscriptionFooterHeight(NSString *text, UITableView *tabl
 - (void)subscriptionSwitchChanged:(UISwitch *)sender {
     if (sender.tag < 0 || sender.tag >= (NSInteger)self.subscriptions.count) return;
     FLEXingNetworkSubscription *sub = self.subscriptions[(NSUInteger)sender.tag];
-    NSError *error = nil;
-    if (![[FLEXingNetworkRuleStore sharedStore] setSubscriptionEnabled:sender.isOn
-                                                        subscriptionID:sub.subscriptionID
-                                                                 error:&error]) {
-        sender.on = !sender.isOn;
-        FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法写入网络规则文件");
-        return;
-    }
-    // 订阅开关同时同步其方法规则：关闭订阅 → 停用其方法规则；打开订阅 → 恢复启用。
-    FLEXingRuleStore *ruleStore = [FLEXingRuleStore sharedStore];
-    if ([ruleStore applyEnabled:sender.isOn toSubscriptionRulesWithID:sub.subscriptionID] > 0) {
-        [ruleStore schedulePersistAfter:0];
-    }
-    [self reloadFromStore];
+    BOOL requestedEnabled = sender.isOn;
+    BOOL previousEnabled = !requestedEnabled;
+    sender.enabled = NO;
+    [[FLEXingRuleStore sharedStore] setSubscriptionRulesEnabled:requestedEnabled
+                                                subscriptionID:sub.subscriptionID
+                                                     completion:^(BOOL success, NSError *error) {
+        sender.enabled = YES;
+        if (!success) {
+            sender.on = previousEnabled;
+            FLEXingShowNotice(@"保存失败", error.localizedDescription ?: @"无法保存订阅规则");
+        }
+        [self reloadFromStore];
+    }];
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {

@@ -930,19 +930,35 @@ def main() -> int:
           < coordinator.find("[ioLock unlock]"), "混合提交必须遵守方法库 IO 锁 → 网络库锁的顺序")
 
     subscription_ui = (ROOT / "FLEXingManager/FLEXingSubscriptionViewController.m").read_text(encoding="utf-8")
-    network_store = (ROOT / "Shared/FLEXingNetworkRuleStore.m").read_text(encoding="utf-8")
+    toggle_ui = subscription_ui.partition("- (void)subscriptionSwitchChanged:")[2].split("\n}", 1)[0]
+    check("setSubscriptionRulesEnabled:" in toggle_ui and "sender.enabled = NO" in toggle_ui
+          and "sender.on = previousEnabled" in toggle_ui, "订阅开关须等待落盘确认，失败回退控件状态")
     method_store = (ROOT / "Patches/FLEXingRuleStore.m").read_text(encoding="utf-8")
-    toggle_coordinator = method_store.partition("- (BOOL)setSubscriptionRulesEnabled:")[2].split("\n}", 1)[0]
-    check(0 <= toggle_coordinator.find("[ioLock lock]") < toggle_coordinator.find("setSubscriptionEnabled:")
-          < toggle_coordinator.find("applyEnabled:") < toggle_coordinator.find("persistCurrentRulesWithError:")
+    toggle_coordinator = method_store.partition("- (void)setSubscriptionRulesEnabled:")[2].split("\n}", 1)[0]
+    check("dispatch_async(dispatch_get_main_queue()" in toggle_coordinator
+          and "completion(ok, ok ? nil : commitError)" in toggle_coordinator,
+          "订阅开关完成回调必须切回主线程")
+    check(0 <= toggle_coordinator.find("[ioLock lock]") < toggle_coordinator.find("[self reloadFromDisk]")
+          < toggle_coordinator.find("setSubscriptionEnabled:") < toggle_coordinator.find("persistCurrentRulesWithError:")
           < toggle_coordinator.find("[ioLock unlock]"), "订阅开关两侧写入必须在固定 IO 锁内完成")
-    check("[self reloadFromDisk]" in toggle_coordinator
-          and "_recordDeletedMethodRuleKeysForRules:" in method_store,
-          "订阅开关必须锁内重读，并保留方法规则删除留痕")
-    enabled = network_store.partition("- (BOOL)setSubscriptionEnabled:")[2].split("\n}", 1)[0]
-    check("commitMethodRules" in enabled and "snapshot" in enabled and "rollbackError" in enabled,
-          "方法规则持久化失败时必须恢复网络订阅状态")
-    check("completion(YES, nil)" in toggle_coordinator and "completion(NO, persistError)" in toggle_coordinator,
+    enabled = network_store.partition("- (BOOL)setSubscriptionEnabled:")[2]
+    enabled = enabled[enabled.find("- (BOOL)setSubscriptionEnabled:"):]
+    enabled = enabled.split("\n}", 1)[0]
+    check("commitMethodRules(target, &methodError)" in enabled and "rollbackError = nil" in enabled
+          and "self.subscriptionStorage[targetIndex] = snapshot" in enabled,
+          "方法规则持久化失败时必须先回退网络订阅状态")
+    rollback_failure = enabled.partition("if (![self _persistLocked:NO error:&rollbackError]) {")[2].partition("}")[0]
+    check("self.subscriptionStorage[targetIndex] = target" in rollback_failure,
+          "网络状态回滚写盘失败时内存须与已落盘的新状态一致")
+    check("恢复旧订阅状态失败" in enabled and "methodError.localizedDescription" in enabled
+          and "rollbackError.localizedDescription" in enabled,
+          "部分提交无法恢复时必须报告方法失败与网络回滚失败")
+    check("_hasPendingEnabledChanges = NO" in toggle_coordinator
+          and "_pendingEnabledGeneration += 1" in toggle_coordinator,
+          "方法规则写入失败后必须取消待落盘标记，防止之后重放失败开关")
+    check("completion(ok, ok ? nil : commitError)" in toggle_coordinator
+          and "completion:^(BOOL success, NSError *error)" in toggle_ui
+          and "sender.on = previousEnabled" in toggle_ui,
           "调用方必须获得统一提交的真实成功或失败结果")
     check(subscription_ui.count("[[FLEXingRuleStore sharedStore] deleteNetworkSubscriptionWithID:") == 2
           and "deleteSubscriptionRulesWithID:" not in subscription_ui,

@@ -163,6 +163,11 @@ FOUNDATION_EXPORT const NSTimeInterval FLEXingNetworkDefaultUpdateInterval;
 - (BOOL)deleteSubscriptionWithID:(NSString *)subscriptionID
                deleteMethodRules:(BOOL (^)(NSError **))deleteMethodRules
                            error:(NSError *__autoreleasing _Nullable *)error;
+/// 调用方先持有方法库 IO 锁；回调同步执行，不得调用网络库。
+- (BOOL)setSubscriptionEnabled:(BOOL)enabled
+                subscriptionID:(NSString *)subscriptionID
+            commitMethodRules:(BOOL (^)(FLEXingNetworkSubscription *, NSError **))commitMethodRules
+                         error:(NSError *__autoreleasing _Nullable *)error;
 - (BOOL)setSubscriptionEnabled:(BOOL)enabled
                 subscriptionID:(NSString *)subscriptionID
                          error:(NSError *__autoreleasing _Nullable *)error;

@@ -1971,6 +1971,61 @@ static NSString * const FLEXingDiagnosticFileName = @"Preferences/com.roothide.f
 #endif
 }
 
+- (void)setSubscriptionRulesEnabled:(BOOL)enabled
+                    subscriptionID:(NSString *)subscriptionID
+                         completion:(void (^)(BOOL, NSError *))completion {
+    if (subscriptionID.length == 0) {
+        completion(NO, [NSError errorWithDomain:@"FLEXingRuleStore" code:1
+                                      userInfo:@{NSLocalizedDescriptionKey: @"无效的订阅 ID"}]);
+        return;
+    }
+    dispatch_async(FLEXingRulePersistQueue(), ^{
+        NSRecursiveLock *ioLock = FLEXingRuleIOLock();
+        [ioLock lock];
+        [self reloadFromDisk];
+        FLEXingNetworkRuleStore *networkStore = [FLEXingNetworkRuleStore sharedStore];
+        __block NSUInteger changed = 0;
+        NSError *commitError = nil;
+        BOOL ok = [networkStore setSubscriptionEnabled:enabled subscriptionID:subscriptionID
+            commitMethodRules:^BOOL(FLEXingNetworkSubscription *sub, NSError **outError) {
+                [self->_lock lock];
+                NSMutableArray<FLEXingRule *> *changedRules = [NSMutableArray array];
+                NSMutableArray<NSNumber *> *previousValues = [NSMutableArray array];
+                for (FLEXingRule *rule in self->_localRules) {
+                    if (![self _ruleBelongsToSubscription:rule subscriptionID:subscriptionID] || rule.enabled == enabled) continue;
+                    [changedRules addObject:rule];
+                    [previousValues addObject:@(rule.enabled)];
+                    rule.enabled = enabled;
+                }
+                changed = changedRules.count;
+                [self->_lock unlock];
+                if (changed == 0) return YES;
+                NSError *methodError = nil;
+                [self->_lock lock];
+                self->_hasPendingEnabledChanges = YES;
+                self->_pendingEnabledGeneration += 1;
+                [self->_lock unlock];
+                if ([self persistCurrentRulesWithError:&methodError]) return YES;
+                [self->_lock lock];
+                [changedRules enumerateObjectsUsingBlock:^(FLEXingRule *rule, NSUInteger idx, BOOL *stop) {
+                    rule.enabled = previousValues[idx].boolValue;
+                }];
+                self->_hasPendingEnabledChanges = NO;
+                self->_pendingEnabledGeneration += 1;
+                [self->_lock unlock];
+                NSString *message = [NSString stringWithFormat:@"方法规则保存失败：%@",
+                                     methodError.localizedDescription ?: @"无法写入规则文件"];
+                *outError = [NSError errorWithDomain:@"FLEXingRuleStore" code:2
+                                           userInfo:@{NSLocalizedDescriptionKey: message}];
+                return NO;
+            } error:&commitError];
+        [ioLock unlock];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(ok, ok ? nil : commitError);
+        });
+    });
+}
+
 - (NSUInteger)applyEnabled:(BOOL)enabled toSubscriptionRulesWithID:(NSString *)subscriptionID {
     if (subscriptionID.length == 0) return 0;
     NSUInteger changed = 0;

@@ -150,6 +150,10 @@ typedef NS_ENUM(NSInteger, FLEXingRuleOutcomeEvent) {
                                  atDate:(NSDate *)date
                                   error:(NSError *__autoreleasing _Nullable *)error;
 
+- (void)setSubscriptionRulesEnabled:(BOOL)enabled
+                    subscriptionID:(NSString *)subscriptionID
+                         completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
+
 - (BOOL)deleteNetworkSubscriptionWithID:(NSString *)subscriptionID
                                   error:(NSError *__autoreleasing _Nullable *)error;
 

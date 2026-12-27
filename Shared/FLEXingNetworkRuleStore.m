@@ -2358,21 +2358,56 @@ static CFAbsoluteTime gFLEXingNetCachedContainerStoresAt = 0;
 - (BOOL)setSubscriptionEnabled:(BOOL)enabled
                 subscriptionID:(NSString *)subscriptionID
                          error:(NSError **)outError {
+    return [self setSubscriptionEnabled:enabled subscriptionID:subscriptionID commitMethodRules:nil error:outError];
+}
+
+- (BOOL)setSubscriptionEnabled:(BOOL)enabled
+                subscriptionID:(NSString *)subscriptionID
+            commitMethodRules:(BOOL (^)(FLEXingNetworkSubscription *, NSError **))commitMethodRules
+                         error:(NSError **)outError {
     if (subscriptionID.length == 0) return NO;
     [FLEXingNetworkRuleStore absorbPendingMirrorsBeforeWrite];
     [self.lock lock];
     [self reloadFromDisk];
-    NSDictionary *snapshot = [self _enabledStateSnapshotLocked];
-    BOOL found = NO;
-    for (FLEXingNetworkSubscription *sub in self.subscriptionStorage) {
-        if ([sub.subscriptionID isEqualToString:subscriptionID]) {
-            sub.enabled = enabled;
-            found = YES;
-            break;
+    NSUInteger targetIndex = NSNotFound;
+    FLEXingNetworkSubscription *target = nil;
+    for (NSUInteger i = 0; i < self.subscriptionStorage.count; i++) {
+        FLEXingNetworkSubscription *sub = self.subscriptionStorage[i];
+        if ([sub.subscriptionID isEqualToString:subscriptionID]) { targetIndex = i; target = sub; break; }
+    }
+    if (!target) {
+        [self.lock unlock];
+        if (outError) *outError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:2
+                                                 userInfo:@{NSLocalizedDescriptionKey: @"订阅已删除"}];
+        return NO;
+    }
+    FLEXingNetworkSubscription *snapshot = [self _deepCopiedSubscription:target];
+    target.enabled = enabled;
+    NSError *networkError = nil;
+    BOOL ok = commitMethodRules ? [self _persistLocked:NO error:&networkError]
+                                : [self _persistLocked:YES error:&networkError];
+    if (!ok) {
+        self.subscriptionStorage[targetIndex] = snapshot;
+        if (outError) *outError = networkError;
+    } else if (commitMethodRules) {
+        NSError *methodError = nil;
+        if (commitMethodRules(target, &methodError)) {
+            [self _postRulesChangeWithMirror:NO];
+        } else {
+            ok = NO;
+            self.subscriptionStorage[targetIndex] = snapshot;
+            NSError *rollbackError = nil;
+            if (![self _persistLocked:NO error:&rollbackError]) {
+                self.subscriptionStorage[targetIndex] = target;
+                [self _postRulesChangeWithMirror:NO];
+                NSString *message = [NSString stringWithFormat:@"%@；恢复旧订阅状态失败：%@",
+                    methodError.localizedDescription, rollbackError.localizedDescription];
+                methodError = [NSError errorWithDomain:@"FLEXingNetworkStore" code:3
+                                             userInfo:@{NSLocalizedDescriptionKey: message}];
+            }
+            if (outError) *outError = methodError;
         }
     }
-    BOOL ok = found ? [self _persistLocked:YES error:outError] : NO;
-    if (found && !ok) [self _restoreEnabledStateLocked:snapshot];
     [self.lock unlock];
     return ok;
 }
