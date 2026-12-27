@@ -6292,8 +6292,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     self.lastHeaderHeight = labelHeight;
     self.lastAppliedHeaderText = text;
 
-    label.frame = CGRectMake(16, 10, textWidth, labelHeight);
-    container.frame = CGRectMake(0, 0, safeWidth, labelHeight + 20.0);
+    label.frame = CGRectMake(16, 6, textWidth, labelHeight);
+    container.frame = CGRectMake(0, 0, safeWidth, labelHeight + 12.0);
     // 只有确实变化时才重新赋值，触发 tableView 重算 header 高度。
     self.tableView.tableHeaderView = container;
 }
@@ -8260,6 +8260,10 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     if ([self _isMethodSection:section]) return (NSInteger)self.methodGroups.count;
     if ([self _isStaticSection:section]) return (NSInteger)self.staticGroups.count;
     return (NSInteger)self.groups.count;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
+    return section == 0 && self.methodGroups.count > 0 ? 8.0 : UITableViewAutomaticDimension;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {

@@ -530,6 +530,19 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
                             bar.window == flexWindow ? NSStringFromCGRect([bar convertRect:bar.bounds toView:flexWindow]) : @"detached",
                             nav.toolbar.window == flexWindow ? NSStringFromCGRect([nav.toolbar convertRect:nav.toolbar.bounds toView:flexWindow]) : @"detached",
                             nav.navigationBarHidden, bar.hidden, nav.hidesBarsOnTap, nav.hidesBarsOnSwipe]);
+                        if ([panel isEqualToString:@"ads"] && nav.topViewController == root && window == flexWindow) {
+                            UITableView *table = ((UITableViewController *)root).tableView;
+                            if (!began || [view isDescendantOfView:table]) {
+                                UIPanGestureRecognizer *pan = table.panGestureRecognizer;
+                                UIEdgeInsets inset = table.adjustedContentInset;
+                                CGFloat minY = -inset.top;
+                                CGFloat maxY = MAX(minY, table.contentSize.height - CGRectGetHeight(table.bounds) + inset.bottom);
+                                FLEXingTraceLaunch(@"panel.ads.scroll.sample", [NSString stringWithFormat:
+                                    @"phase=%@ touch=%p enabled=%d panEnabled=%d panState=%ld dragging=%d decelerating=%d offsetY=%.1f rangeY=[%.1f,%.1f]",
+                                    step, (__bridge void *)touch, table.scrollEnabled, pan.enabled, (long)pan.state,
+                                    table.dragging, table.decelerating, table.contentOffset.y, minY, maxY]);
+                            }
+                        }
                     }
                 }
             }
