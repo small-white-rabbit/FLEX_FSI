@@ -537,10 +537,17 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
                                 UIEdgeInsets inset = table.adjustedContentInset;
                                 CGFloat minY = -inset.top;
                                 CGFloat maxY = MAX(minY, table.contentSize.height - CGRectGetHeight(table.bounds) + inset.bottom);
+                                NSMutableArray<NSString *> *recognizers = [NSMutableArray array];
+                                for (UIGestureRecognizer *recognizer in touch.gestureRecognizers) {
+                                    [recognizers addObject:[NSString stringWithFormat:@"%@/%@:%ld%@",
+                                        NSStringFromClass(recognizer.class), recognizer.view ? NSStringFromClass(recognizer.view.class) : @"none",
+                                        (long)recognizer.state, recognizer == pan ? @"(tablePan)" : @""]];
+                                }
                                 FLEXingTraceLaunch(@"panel.ads.scroll.sample", [NSString stringWithFormat:
-                                    @"phase=%@ touch=%p enabled=%d panEnabled=%d panState=%ld dragging=%d decelerating=%d offsetY=%.1f rangeY=[%.1f,%.1f]",
+                                    @"phase=%@ touch=%p enabled=%d panEnabled=%d panState=%ld dragging=%d decelerating=%d offsetY=%.1f rangeY=[%.1f,%.1f] recognizers=%@",
                                     step, (__bridge void *)touch, table.scrollEnabled, pan.enabled, (long)pan.state,
-                                    table.dragging, table.decelerating, table.contentOffset.y, minY, maxY]);
+                                    table.dragging, table.decelerating, table.contentOffset.y, minY, maxY,
+                                    [recognizers componentsJoinedByString:@","]]);
                             }
                         }
                     }

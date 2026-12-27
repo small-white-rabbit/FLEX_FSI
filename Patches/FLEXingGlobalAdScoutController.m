@@ -8262,8 +8262,14 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     return (NSInteger)self.groups.count;
 }
 
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    return section == 0 && self.groups.count == 0 ? CGFLOAT_MIN : UITableViewAutomaticDimension;
+}
+
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
-    return section == 0 && self.methodGroups.count > 0 ? 8.0 : UITableViewAutomaticDimension;
+    if (section != 0) return UITableViewAutomaticDimension;
+    if (self.groups.count == 0) return CGFLOAT_MIN;
+    return self.methodGroups.count > 0 ? 8.0 : UITableViewAutomaticDimension;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -8293,6 +8299,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         if (disabled > 0) [header appendFormat:@" · 已停用 %ld", (long)disabled];
         return header;
     }
+    if (self.groups.count == 0) return nil;
     NSInteger total = 0;
     for (FLEXingGlobalAdGroup *group in self.groups) total += group.views.count;
     return [NSString stringWithFormat:
