@@ -587,6 +587,11 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
     NSString *lower = FLEXingLower(selector);
     // 关闭/退出类动作绝不生成控制点建议（Skip 它们 = 广告关不掉）；兜底防止绕过 unsafe 检查的调用方。
     if (FLEXingSelectorIsCloseOrExitAction(selector)) return nil;
+    // 开屏展示/请求入口与状态 setter（showStartADView / setShowingStartADView / loadStartAdInfo 等）
+    // 与宿主启动状态机一体：无论 Skip 还是把开关写成 NO，都会让「展示 → 结束回调 → 撤启动图 → 进主页」
+    // 链条断在半路，卡在开屏 logo。这类方法的自动控制点一律不自动生成，留给请求/配置层、
+    // 倒计时归零或带 homeTransition 兜底的 launchFlow 处理。
+    if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;
     char ret = encoding.length > 0 ? [encoding characterAtIndex:0] : 'v';
     BOOL countdown = FLEXingSelectorLooksLikeCountdownControl(selector);
     // 摇一摇 / 陀螺仪 / 加速度计互动广告：类名或选择器带运动语义 + 广告语境。
@@ -673,10 +678,6 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
 
     switch (ret) {
         case 'v':
-            // 开屏展示/请求入口（showStartADView / loadStartAdInfo 等）与宿主启动状态机耦合：
-            // 无条件 Skip 会砍掉广告显示却不触发结束回调，启动图永久残留、卡在开屏 logo。
-            // 这类方法改由请求/配置层改写、倒计时归零或带 homeTransition 兜底的 launchFlow 处理。
-            if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;
             s.action = FLEXingRuleActionSkip;
             s.valueType = FLEXingRuleValueTypeVoid;
             s.value = nil;

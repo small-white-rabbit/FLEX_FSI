@@ -1430,6 +1430,12 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
          FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector))) {
         return nil;
     }
+    // 开屏展示状态 setter / 入口的泛化改写同样禁止（setShowingStartADView: 写 NO 与
+    // Skip showStartADView: 是一体两面，都会让启动图常驻）。合法倒计时/配置 setter 不受影响。
+    if (matchedHint == nil && plan.action == FLEXingRuleActionSetArgument &&
+        FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) {
+        return nil;
+    }
 
     s.action = plan.action;
     s.valueType = plan.valueType;

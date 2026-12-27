@@ -6808,15 +6808,15 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     }
     self.motionAdDetectedCount = (NSInteger)[FLEXingMotionAdShield detectedMotionAdClassNames].count;
 
-    // 集中拦截「开屏展示/请求入口」的无条件 Skip 建议（覆盖全局扫描、内置包精确线索、
-    // 启动链路与结束点候选）：Skip showStartADView / loadStartAdInfo 只会让广告不显示，
-    // 却不驱动宿主「结束回调 → 移除启动图 → 进主页」的后半段，直接卡在开屏 logo。
+    // 集中拦截「开屏展示/请求入口及状态 setter」的自动控制建议（覆盖全局扫描、内置包精确线索、
+    // 启动链路与结束点候选）：showStartADView / setShowingStartADView: / loadStartAdInfo
+    // 与宿主启动状态机一体——无论跳过还是把展示开关写成 NO，都只砍掉广告显示却不驱动
+    // 「结束回调 → 移除启动图 → 进主页」的后半段，直接卡在开屏 logo。
     // 需要根治开屏时改用请求/配置层改写、倒计时归零，或带 12s 窗口 + homeTransition
     // 兜底的 launchFlow；用户手动规则不受此拦截。
     NSMutableArray<FLEXingAdControlSuggestion *> *safeSuggestions = [NSMutableArray array];
     for (FLEXingAdControlSuggestion *candidate in suggestions) {
-        if (candidate.action == FLEXingRuleActionSkip &&
-            FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector)) {
+        if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector)) {
             continue;
         }
         [safeSuggestions addObject:candidate];

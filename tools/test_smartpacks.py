@@ -2042,14 +2042,16 @@ def main() -> int:
           "def is_close_or_exit_action" in mirror_src,
           "关闭/退出类动作保护未在 LaunchAdTerminator / 推理引擎 / ADS 启发式 / Scout / Python 镜像全链路同步")
 
-    # ── 开屏展示/请求入口 Skip 保护 + loadView 生命周期硬排除 ──
+    # ── 开屏展示/请求入口与状态 setter 保护 + loadView 生命周期硬排除 ──
     # 实测（cn.com.taoguba.Taoguba-App-Client）：ADS 批量加入 GBAdManager.showStartADView:
-    # 的 Skip 规则后，广告不显示但宿主「结束回调 → 移除启动图 → 进主页」链条也不走，
-    # 直接卡在开屏 logo（采集 537ms 正常完成，非死锁）；同批 ADViewController.loadView
-    # 被 Skip 又打断了页面生命周期。两者都必须在生成侧与存量安装门禁全链路拦住。
-    for launch_sel in ("showStartADView:", "loadStartAdInfo", "showLaunchAd", "showSplashAd"):
+    # 的 Skip 规则或 setShowingStartADView: / setShowingStartAD: 的开关改写后，广告不显示但
+    # 宿主「结束回调 → 移除启动图 → 进主页」链条也不走，直接卡在开屏 logo（采集 537ms 正常
+    # 完成，非死锁）；同批 ADViewController.loadView 被 Skip 又打断了页面生命周期。
+    # 这几类入口必须在生成侧（Skip / ReturnValue / SetArgument）与存量安装门禁全链路拦住。
+    for launch_sel in ("showStartADView:", "setShowingStartADView:", "setShowingStartAD:",
+                       "loadStartAdInfo", "showLaunchAd", "showSplashAd"):
         check(im.is_launch_show_entry(launch_sel),
-              f"开屏展示/请求入口未被识别：{launch_sel}")
+              f"开屏展示/请求入口或状态 setter 未被识别：{launch_sel}")
     for safe_sel in ("setupLaunchAd", "loadAd", "showAd", "showJailbreakAlert"):
         check(not im.is_launch_show_entry(safe_sel),
               f"开屏展示入口判据误伤构建期/普通广告方法：{safe_sel}")
@@ -2060,12 +2062,15 @@ def main() -> int:
     check("FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry" in lat_h and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry" in lat_m_src and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector)" in ue_m and
+          "rule.action == FLEXingRuleActionSetArgument || rule.action == FLEXingRuleActionReturnValue" in ue_m and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;" in heur_m_src and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)" in eng_m_txt and
+          "plan.action == FLEXingRuleActionSetArgument &&" in eng_m_txt and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector)" in scout_m_src and
           "is_launch_show_entry(sel)" in mirror_src and
+          "pl[0] == ACT_SET_ARG and is_launch_show_entry(sel)" in mirror_src and
           "def is_launch_show_entry" in mirror_src,
-          "开屏展示入口 Skip 保护未在安装门禁 / 启发式 / 推理引擎 / Scout / Python 镜像全链路同步")
+          "开屏展示入口/状态 setter 保护未在安装门禁 / 启发式 / 推理引擎 / Scout / Python 镜像全链路同步")
     check('@"loadview"' in eng_m_txt and '"loadview"' in mirror_src and '@"loadview"' in heur_m_src,
           "loadView 生命周期硬排除未在推理引擎 / Python 镜像 / 启发式同步")
     embedded_pack = json.loads(gzip.decompress(embedded))
@@ -2075,7 +2080,8 @@ def main() -> int:
     for b_id, hb in (intel_data.get("bundleHints") or {}).items():
         for row in hb.get("m") or []:
             low_sel = str(row[1]).lower()
-            check(low_sel not in ("loadview", "loadviewifneeded", "showstartadview:", "loadstartadinfo"),
+            check(low_sel not in ("loadview", "loadviewifneeded", "showstartadview:",
+                                  "setshowingstartadview:", "setshowingstartad:", "loadstartadinfo"),
                   f"内置包仍残留生命周期 / 实测卡屏入口线索：{b_id}:{row[0]}.{row[1]}")
 
     check("returnEmptyDict" in eng_m_txt and "returnEmptyDict" in pack_m_src and

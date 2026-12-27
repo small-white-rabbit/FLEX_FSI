@@ -809,9 +809,10 @@ LAUNCH_SHOW_ENTRY_VERBS = ("show", "present", "display", "load", "start", "reque
 def is_launch_show_entry(sel: str) -> bool:
     """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry 严格对齐（纯子串口径）。
 
-    识别与宿主启动状态机耦合的开屏展示/请求入口（showStartADView / loadStartAdInfo /
-    showLaunchAd / showSplashAd 等）：无条件 Skip 会砍掉广告显示却不驱动结束回调，
-    启动图常驻、卡在开屏 logo。setupLaunchAd 属构建期安全 Skip 点，不在此列。
+    识别与宿主启动状态机耦合的开屏展示/请求入口及状态 setter（showStartADView /
+    setShowingStartADView: / loadStartAdInfo / showLaunchAd / showSplashAd 等）：
+    无条件 Skip 或把展示开关写成 NO 只会砍掉广告显示，却不驱动结束回调与启动图移除，
+    卡在开屏 logo。setupLaunchAd 属构建期安全 Skip 点，不在此列。
     """
     if not isinstance(sel, str) or len(sel) < 8:
         return False
@@ -894,6 +895,9 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
             is_exit_critical_callback(cls_name, sel) or is_setter_selector(sel)
             or is_launch_show_entry(sel)
         ):
+            return None
+        # 开屏展示状态 setter 的泛化改写与 Skip 是一体两面（setShowingStartADView: 写 NO 同样卡启动图）
+        if matched_hint is None and pl[0] == ACT_SET_ARG and is_launch_show_entry(sel):
             return None
         return {
             "className": cls_name,

@@ -497,6 +497,17 @@ static void FLEXingRestoreDirectUnitRecord(FLEXingUnitRecord *record) {
         rule.installStatus = @"已安全停用：自动规则跳过了开屏展示/请求入口、倒计时状态回调或 setter，会导致启动图常驻卡在开屏 logo（已拦截安装）";
         return FLEXingUnitInstallResultDisabled;
     }
+    // 开屏展示状态 setter / 入口的自动改写（如 setShowingStartADView: 写 NO、setShowingStartAD: 写 NO）：
+    // 与 showStartADView: 同属一条启动状态机，把开关写成 NO 同样会让结束回调与启动图移除不执行。
+    // 只中和 [全局广告探索] 的自动规则；倒计时归零、广告配置 setter 与用户手动规则一律不动。
+    if ((rule.action == FLEXingRuleActionSetArgument || rule.action == FLEXingRuleActionReturnValue) &&
+        !rule.hasConditions &&
+        rule.source == FLEXingRuleSourceLocal &&
+        [rule.note hasPrefix:@"[全局广告探索]"] &&
+        FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector)) {
+        rule.installStatus = @"已安全停用：自动规则改写了开屏展示状态入口（如 setShowingStartADView:），会导致启动图常驻卡在开屏 logo（已拦截安装）";
+        return FLEXingUnitInstallResultDisabled;
+    }
 
     // 系统框架类上的 [全局广告探索] 自动规则一律中和：ADS 全局探索会把 CoreMotion 的
     // CMHeadphoneMotionManager 这类系统类误判成广告类（15:18 七猫包 6 条），在系统框架上装
