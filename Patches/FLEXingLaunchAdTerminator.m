@@ -1930,7 +1930,69 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString *className
     // 这是 Manager 收到「加载已完成」后执行 notiSplashFinishLoaded / splashAdViewDisplay 的驱动入口，
     // 被泛化 Skip 后广告 View 永远停在 0 高度、logo 常驻，只能干等外层计时器。
     if ([lower containsString:@"didfinishloading"] || [lower containsString:@"didcompleteloading"]) return YES;
+    // 5) 关闭/退出类动作（adClose / closeAd / dismissAd / splashAdClosed: / handleSkipVideo 等）：
+    //    Skip 它们会让广告关闭流程不执行，广告一直留在屏幕上（用户实测 adClose 反馈）。
+    if (FLEXingSelectorIsCloseOrExitAction(selector)) return YES;
     return NO;
+}
+
+/// 关闭/退出类动作判定：与 tools/inference_mirror.py 的 is_close_or_exit_action 逐 token 对齐。
+/// 分词规则与 FLEXingInferTokens 一致（camelCase 切分、小写化、保留出现顺序）。
+BOOL FLEXingSelectorIsCloseOrExitAction(NSString *selector) {
+    if (selector.length == 0) return NO;
+    NSMutableArray<NSString *> *ordered = [NSMutableArray array];
+    NSMutableString *cur = [NSMutableString string];
+    unichar prev = 0;
+    for (NSUInteger i = 0; i < selector.length; i++) {
+        unichar ch = [selector characterAtIndex:i];
+        BOOL ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  (ch >= '0' && ch <= '9') || ch >= 0x80;
+        if (!ok) {
+            if (cur.length > 0) { [ordered addObject:cur.lowercaseString]; cur = [NSMutableString string]; }
+            prev = ch;
+            continue;
+        }
+        BOOL cu = (ch >= 'A' && ch <= 'Z');
+        BOOL pl = (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9');
+        BOOL pu = (prev >= 'A' && prev <= 'Z');
+        BOOL nl = (i + 1 < selector.length) &&
+                  ([selector characterAtIndex:i + 1] >= 'a' && [selector characterAtIndex:i + 1] <= 'z');
+        if (cur.length > 0 && ((cu && pl) || (cu && pu && nl))) {
+            [ordered addObject:cur.lowercaseString];
+            cur = [NSMutableString string];
+        }
+        [cur appendFormat:@"%C", ch];
+        prev = ch;
+    }
+    if (cur.length > 0) [ordered addObject:cur.lowercaseString];
+    if (ordered.count == 0) return NO;
+
+    NSSet<NSString *> *toks = [NSSet setWithArray:ordered];
+    static NSSet<NSString *> *timerTokens;
+    static NSSet<NSString *> *timerEndTokens;
+    static NSSet<NSString *> *closeExitTokens;
+    static NSSet<NSString *> *queryFirstTokens;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        timerTokens = [NSSet setWithArray:@[@"countdown", @"timer", @"duration"]];
+        timerEndTokens = [NSSet setWithArray:@[@"skip", @"end", @"finish", @"complete", @"timeup"]];
+        closeExitTokens = [NSSet setWithArray:@[
+            @"close", @"closed", @"closing", @"dismiss", @"dismissed", @"dismissing", @"dismissal",
+            @"remove", @"removed", @"removing", @"destroy", @"destroyed", @"destroying",
+            @"exit", @"quit", @"hide", @"hidden", @"cleanup", @"clear", @"skip"
+        ]];
+        queryFirstTokens = [NSSet setWithArray:@[
+            @"is", @"are", @"has", @"have", @"can", @"could", @"should", @"will", @"would", @"do", @"does",
+            @"need", @"needs", @"allow", @"allows", @"show", @"shows", @"get", @"gets", @"fetch", @"check",
+            @"set", @"add", @"adds", @"config", @"configure", @"enable", @"enables", @"update", @"updates",
+            @"use", @"uses", @"contains", @"find", @"query", @"display"
+        ]];
+    });
+    // 倒计时结束动作（skipCountdown / endCountdown / countdownTimeUp）是合法的「立刻结束」控制点。
+    if ([toks intersectsSet:timerTokens] && [toks intersectsSet:timerEndTokens]) return NO;
+    if (![toks intersectsSet:closeExitTokens]) return NO;
+    if ([queryFirstTokens containsObject:ordered.firstObject]) return NO;
+    return YES;
 }
 
 BOOL FLEXingLaunchAdTerminatorSelectorIsSetterName(NSString *selector) {

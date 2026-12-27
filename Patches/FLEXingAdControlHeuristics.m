@@ -8,6 +8,7 @@
 #import "FLEXingUnitEngine.h"
 #import "FLEXingElementPriors.h"
 #import "FLEXingAdSDKPresets.h"
+#import "FLEXingLaunchAdTerminator.h"
 #import <objc/runtime.h>
 
 @implementation FLEXingAdControlSuggestion
@@ -516,6 +517,9 @@ static NSInteger FLEXingAdLaunchRootScore(NSString *selector, FLEXingRuleAction 
 /// 这些选择器要么会让对象失效、要么会破坏基础布局，绝不能批量生成规则。
 static BOOL FLEXingSuggestionSelectorUnsafe(NSString *selector) {
     NSString *lower = FLEXingLower(selector);
+    // 关闭/退出类动作（adClose / closeAd / dismissAd / splashAdClosed: / handleSkipVideo 等）：
+    // 生成 Skip 建议会阻止广告关闭流程执行，广告一直留在屏幕上（用户实测 adClose 反馈）。
+    if (FLEXingSelectorIsCloseOrExitAction(selector)) return YES;
     NSArray<NSString *> *blocked = @[
         @"init", @"shared", @"default", @"dealloc", @"cxx_destruct",
         @"setdelegate", @"setframe", @"sethidden", @"setalpha", @"setuserinteraction",
@@ -581,6 +585,8 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
                                                             role:(FLEXingAdControlRole)role {
     if (className.length == 0 || selector.length == 0) return nil;
     NSString *lower = FLEXingLower(selector);
+    // 关闭/退出类动作绝不生成控制点建议（Skip 它们 = 广告关不掉）；兜底防止绕过 unsafe 检查的调用方。
+    if (FLEXingSelectorIsCloseOrExitAction(selector)) return nil;
     char ret = encoding.length > 0 ? [encoding characterAtIndex:0] : 'v';
     BOOL countdown = FLEXingSelectorLooksLikeCountdownControl(selector);
     // 摇一摇 / 陀螺仪 / 加速度计互动广告：类名或选择器带运动语义 + 广告语境。

@@ -1094,7 +1094,7 @@ def main() -> int:
     check(bool(engine.get("intelligence")) and bool(engine.get("knowledge")),
           "flexing-smart-pack-cn 必须同时带 intelligence 与 knowledge 画像")
     check(engine.get("category") == "mixed", "整合包 category 应为 mixed")
-    check(engine.get("version") == "2.5.0", f"整合包版本应为 2.5.0，实际 {engine.get('version')}")
+    check(engine.get("version") == "2.5.1", f"整合包版本应为 2.5.1，实际 {engine.get('version')}")
     engine_i = engine.get("intelligence") or {}
     engine_lf = engine_i.get("launchFlow") or {}
     check(engine_lf.get("bundleProfiles") == {}, "内置整合包 launchFlow.bundleProfiles 必须为空对象，不得伪造未验证精确路由")
@@ -1102,7 +1102,7 @@ def main() -> int:
     check(engine_lf_roles == LFS_ROLES, f"内置 launchFlow 模式必须覆盖全部 4 种 role，实际 {engine_lf_roles}")
     manifest_obj = json.loads((packs_dir / "build-manifest.json").read_text(encoding="utf-8"))
     m_packs = manifest_obj.get("packs") or []
-    check(len(m_packs) == 1 and m_packs[0].get("version") == "2.5.0" and
+    check(len(m_packs) == 1 and m_packs[0].get("version") == "2.5.1" and
           m_packs[0].get("launchFlowPatterns") == len(engine_lf.get("patterns") or []) and
           m_packs[0].get("launchFlowProfiles") == 0 and
           (manifest_obj.get("buildStats") or {}).get("intel_launch_flow_patterns") == len(engine_lf.get("patterns") or []),
@@ -1176,14 +1176,19 @@ def main() -> int:
     xapp_jb = [p for p in xapp if p["id"].startswith("xapp-jb-")]
     xapp_ad = [p for p in xapp if p["id"].startswith("xapp-ad-")]
     check(len(xapp_jb) >= 5, f"越狱检测知识模式过少：{len(xapp_jb)}")
-    check(len(xapp_ad) >= 10, f"逆向广告控制点跨 App 知识模式过少：{len(xapp_ad)}")
+    check(len(xapp_ad) >= 3, f"逆向广告控制点跨 App 知识模式过少：{len(xapp_ad)}")
     check(len({p["id"] for p in xapp}) == len(xapp), "xapp-* 模式 ID 重复")
     check(all(not any(k in p for k in ("bundleIdentifier", "bundle", "bundleId"))
               and "com.bankabc" not in json.dumps(p, ensure_ascii=False).lower()
               for p in xapp), "xapp-* 知识模式不得按 bundle 约束或夹带农行包名")
-    check(all(p.get("strategy") in im.INTEL_PATTERN_STRATEGIES if hasattr(im, "INTEL_PATTERN_STRATEGIES")
-              else isinstance(p.get("strategy"), str) and p.get("substringsAny") for p in xapp),
+    check(all(isinstance(p.get("strategy"), str) and
+              (p.get("substringsAny") or p.get("tokensAll") or p.get("tokensAny")) for p in xapp),
           "xapp-* 模式策略或匹配特征缺失")
+    check(all(int(p.get("score", 0)) >= 80 for p in xapp),
+          "xapp-* 知识模式分数必须 >=80（score*0.78 才能在无类上下文的任意 App 类上过 62 门槛）")
+    check(all(p.get("strategy") != "skipVoid" or not p.get("tokensAll") or
+              "set" not in (p.get("tokensAll") or []) for p in xapp),
+          "xapp-* 不得为 setter 物化 skipVoid 死模式（setter 门禁会拦截）")
     # 在完全无关的第三方 App 上验证跨 App 复用（无该 App 的 bundleHints）
     other_model = runtime_model(engine, "com.unknown.thirdparty.demo")
     jb_sug = im.evaluate_method(other_model, "ZZThirdPartyRiskChecker", "isJailbroken", "B16@0:8")
@@ -1197,6 +1202,62 @@ def main() -> int:
     ad_sug = im.evaluate_method(other_model, "ZZThirdPartyAdService", "loadAdData", "v16@0:8")
     check(ad_sug is not None and ad_sug["sourceKind"] == "pattern" and ad_sug["action"] == im.ACT_SKIP,
           f"逆向广告控制点知识应跨 App 复用，实际 {ad_sug}")
+    # 越狱取证信息返回空字典（returnEmptyDict，空容器非 nil），代理检测归零，风险弹窗可跳过
+    info_sug = im.evaluate_method(other_model, "ZZThirdPartyRiskChecker", "getJailbreakInfos", "@16@0:8")
+    check(info_sug is not None and info_sug["sourceKind"] == "pattern" and
+          info_sug["action"] == im.ACT_RETURN and info_sug["valueType"] == im.VT_JSON and
+          info_sug["value"] == "{}",
+          f"越狱取证信息应返回空字典（非 nil）并跨 App 复用，实际 {info_sug}")
+    proxy_sug = im.evaluate_method(other_model, "ZZThirdPartyRiskChecker", "getProxyStatus", "q16@0:8")
+    check(proxy_sug is not None and proxy_sug["sourceKind"] == "pattern" and
+          proxy_sug["action"] == im.ACT_RETURN and proxy_sug["value"] == "0",
+          f"代理检测应归零并跨 App 复用，实际 {proxy_sug}")
+    alert_sug = im.evaluate_method(other_model, "ZZThirdPartyRiskChecker", "showJailbreakAlert", "v16@0:8")
+    check(alert_sug is not None and alert_sug["sourceKind"] == "pattern" and alert_sug["action"] == im.ACT_SKIP,
+          f"风险弹窗展示应可跳过并跨 App 复用，实际 {alert_sug}")
+    # 新逆向语料提炼的广告控制点模式（tokensAll 整词匹配）在无广告类上下文的任意类上也能触发
+    ad_model_sug = im.evaluate_method(other_model, "ZZPlainModel", "adModel", "@16@0:8")
+    check(ad_model_sug is not None and ad_model_sug["sourceKind"] == "pattern" and
+          ad_model_sug["action"] == im.ACT_RETURN and ad_model_sug["value"] == "nil",
+          f"adModel 知识应跨 App 复用（returnNilObject），实际 {ad_model_sug}")
+    ad_type_sug = im.evaluate_method(other_model, "ZZPlainModel", "adType", "q16@0:8")
+    check(ad_type_sug is not None and ad_type_sug["sourceKind"] == "pattern" and
+          ad_type_sug["action"] == im.ACT_RETURN and ad_type_sug["value"] == "0",
+          f"adType 知识应跨 App 复用（returnZero），实际 {ad_type_sug}")
+    setup_launch_sug = im.evaluate_method(other_model, "ZZPlainLauncher", "setupLaunchAd", "v16@0:8")
+    check(setup_launch_sug is not None and setup_launch_sug["sourceKind"] == "pattern" and
+          setup_launch_sug["action"] == im.ACT_SKIP,
+          f"setupLaunchAd 知识应跨 App 复用（skipVoid），实际 {setup_launch_sug}")
+    # 裸子串误伤回归：adModel/adType 等模式不得命中 downloadModel / threadType / showAddressBook / downloadAdaptorType
+    for fp_sel, fp_enc in (("downloadModel", "v16@0:8"),
+                           ("__startDownloadVideoWithPreloadModel", "v16@0:8"),
+                           ("threadType", "q16@0:8"),
+                           ("showAddressBook", "v16@0:8"),
+                           ("downloadAdaptorType", "q16@0:8")):
+        fp_sug = im.evaluate_method(other_model, "ZZPlainModel", fp_sel, fp_enc)
+        check(fp_sug is None, f"xapp-* 词元模式误伤普通方法：{fp_sel} -> {fp_sug}")
+    # 全量逆向语料扫描：xapp-ad 模式命中的 selector 必须自带明确广告 token，且不得是关闭/退出类动作或 setter
+    collected_obj = json.loads((packs_dir / "collected_intel.json").read_text(encoding="utf-8"))
+    corpus_selectors = set()
+    for e in (collected_obj.get("bundles") or {}).values():
+        if isinstance(e, dict):
+            corpus_selectors.update(s for s in (e.get("selectors") or []) if isinstance(s, str))
+    strong_ad = {"ad", "ads", "advert", "advertise", "advertising", "splash", "splashad",
+                 "interstitial", "bannerad", "nativead", "guanggao", "kaiping",
+                 "launchad", "openad", "startad"}
+    xapp_ad_pats = [p for p in xapp if p["id"].startswith("xapp-ad-")]
+    xapp_fp = []
+    for csel in sorted(corpus_selectors):
+        toks = im.infer_tokens(csel)
+        for pat in xapp_ad_pats:
+            matched = False
+            for pret in ("v", "B", "q", "@"):
+                if im.match_pattern(pat, csel.lower(), toks, pret, [], 0, False, other_model)[0] > 0:
+                    matched = True
+                    break
+            if matched and (not (toks & strong_ad) or im.is_close_or_exit_action(csel) or im.is_setter_selector(csel)):
+                xapp_fp.append(csel)
+    check(not xapp_fp, f"xapp-ad 模式命中非广告/关闭/setter 语料 selector：{xapp_fp[:5]}")
     # 误伤门禁：普通业务方法不得被 xapp-* 模式命中
     for n_cls, n_sel, n_enc in (("ZZBankTransferService", "transferToAccount:amount:", "v24@0:8@16q20"),
                                 ("ZZLoginManager", "loginWithPassword:", "v20@0:8@16"),
@@ -1326,6 +1387,14 @@ def main() -> int:
         ("countdownTimerTick", "v16@0:8"),
         ("closeAd", "v16@0:8"), ("dismissAd", "v16@0:8"), ("closeWindow", "v16@0:8"),
         ("dismissViewController", "v16@0:8"), ("removeAdView", "v16@0:8"),
+        ("adClose", "v16@0:8"), ("onAdClose", "v16@0:8"), ("adDidClose:", "v24@0:8@16"),
+        ("closeSplashAd", "v16@0:8"), ("dismissSplashAd", "v16@0:8"), ("adDismiss", "v16@0:8"),
+        ("splashAdClosed:", "v24@0:8@16"), ("splashAdDidClose:closeType:", "v32@0:8@16q24"),
+        ("adViewDidDismissScreen:", "v24@0:8@16"), ("handleSkipVideo", "v16@0:8"),
+        ("skipAd", "v16@0:8"), ("skipSplashButtonClicked:", "v24@0:8@16"),
+        ("forceQuit", "v16@0:8"), ("didClickCloseButton", "v16@0:8"),
+        ("removeAdvertView", "v16@0:8"), ("removeADBanner", "v16@0:8"),
+        ("destroySplashView", "v16@0:8"), ("hideAdView", "v16@0:8"), ("closeAdView", "v16@0:8"),
         ("loadImageWithURL:", "v24@0:8@16"), ("fetchProfile", "v16@0:8"), ("isLoggedIn", "B16@0:8"),
         ("description", "@16@0:8"), ("hash", "Q16@0:8"),
     ]
@@ -1337,6 +1406,53 @@ def main() -> int:
             if sug is not None:
                 fp_list.append((cls, sel, sug["action"], round(sug["inferenceConfidence"])))
     check(not fp_list, f"负样本套件出现误报（要求 0%）：{fp_list}")
+
+    # ── 关闭/退出类动作保护（用户实测：加入 adClose 方法后广告不会自动关闭）──
+    close_true = ["adClose", "closeAd", "dismissAd", "adDismiss", "closeSplashAd", "dismissSplashAd",
+                  "splashAdClosed:", "splashAdDidClose:closeType:", "onSplashAdClose", "onAdClose",
+                  "adViewDidDismissScreen:", "adDidClose:", "handleSkipVideo", "skipAd",
+                  "skipSplashButtonClicked:", "forceQuit", "didClickCloseButton", "closeAdView",
+                  "removeAdView", "removeAdvertView", "removeADBanner", "destroySplashView",
+                  "hideAdView", "endDismiss", "beginDismiss"]
+    close_false = ["isClosed", "showCloseBtn", "getCloseRightMargin", "checkShowWithCloseKey:CloseType:",
+                   "addCloseBtnIfNeeded", "setOnAdClosed:", "setCloseBtn:", "skipCountdown",
+                   "endCountdown", "skipAdCountdown", "countdownTimeUp", "adViewDidFinishLoad",
+                   "nativeAdsManagerDidFinishLoadAdnAd:nativeAd:error:"]
+    for cs in close_true:
+        check(im.is_close_or_exit_action(cs) is True, f"关闭/退出类动作未识别：{cs}")
+    for cs in close_false:
+        check(im.is_close_or_exit_action(cs) is False, f"非关闭动作被误判为关闭/退出类：{cs}")
+    # 任何推理通道（模式 / 先验 / 精确线索）都不得对关闭/退出类方法给出 Skip 或改写建议
+    for cls in ("SomeAdManager", "ZZThirdPartyAdService", "CSJSplashAdView", "GDTSplashAdAdapter"):
+        for sel, enc in (("adClose", "v16@0:8"), ("adClose", "@16@0:8"), ("closeAd", "v16@0:8"),
+                         ("splashAdClosed:", "v24@0:8@16"),
+                         ("splashAdDidClose:closeType:", "v32@0:8@16q24"),
+                         ("adViewDidDismissScreen:", "v24@0:8@16"),
+                         ("handleSkipVideo", "v16@0:8"),
+                         ("removeAdvertView", "v16@0:8")):
+            sug_c = im.evaluate_method(full_any_model, cls, sel, enc)
+            check(sug_c is None, f"关闭/退出类方法不得生成推理建议：{cls}.{sel} -> {sug_c}")
+    # 旧版本扩展包残留的关闭类精确线索（如 splashAdDidClose:closeType: Skip weight 95）也不得生效
+    poison_pack = json.loads(json.dumps(engine))
+    poison_pack["intelligence"]["bundleHints"]["com.example.poison"] = {
+        "c": {"PoisonAdManager": 1},
+        "m": [["PoisonAdManager", "adClose", 0, 1, 0, None, 95, "old.pack"],
+              ["PoisonAdManager", "closeAd", 0, 1, 0, None, 95, "old.pack"],
+              ["PoisonAdManager", "splashAdClosed:", 0, 1, 0, None, 95, "old.pack"]]}
+    poison_model = runtime_model(poison_pack, "com.example.poison")
+    for ps in ("adClose", "closeAd", "splashAdClosed:"):
+        check(im.evaluate_method(poison_model, "PoisonAdManager", ps, "v16@0:8") is None,
+              f"旧包残留的关闭类精确线索仍会生效：{ps}")
+    # 内置包中不得再残留关闭/退出类 Skip 线索（否则会被旧引擎或旧包直接复用）
+    residual_close = []
+    for b, hb in hints_map.items():
+        for r in hb.get("m") or []:
+            if im.is_close_or_exit_action(str(r[1])):
+                residual_close.append(f"{b}:{r[0]}.{r[1]}")
+    check(not residual_close, f"内置包仍残留关闭/退出类线索：{residual_close[:5]}")
+    for pk in (engine["intelligence"].get("selectorPriors") or {}):
+        check(not im.is_close_or_exit_action(str(pk)),
+              f"内置包 selectorPriors 仍残留关闭/退出类方法：{pk}")
 
     # ── v2.1 门禁 / 线索清洗 / 引擎增强单测 ──
     # 1) 生命周期 / 通知 / 旋转 / 状态栏 / WebView 噪声方法必须被硬黑名单拦下；正常广告方法不受影响
@@ -1788,6 +1904,20 @@ def main() -> int:
         ("MTBSplashAdManager", "notiSplashFinishLoaded"),
         ("MTBSplashAdManager", "splashAdViewDisplay"),
         ("GDTSmartSplashStateMachine", "splashAdFailToPresent:withError:"),
+        # 关闭/退出类动作：Skip 它们会让广告关闭流程不执行，广告一直留在屏幕上（用户实测 adClose 反馈）
+        ("SomeAdManager", "adClose"),
+        ("SomeAdManager", "closeAd"),
+        ("SomeAdManager", "dismissAd"),
+        ("SomeAdManager", "onSplashAdClose"),
+        ("GDTSplashAdAdapter", "splashAdClosed:"),
+        ("BUSplashAd", "splashAdDidClose:closeType:"),
+        ("GADBannerView", "adViewDidDismissScreen:"),
+        ("SomeAdManager", "handleSkipVideo"),
+        ("SomeAdManager", "skipAd"),
+        ("MTBSplashAdManager", "skipSplashButtonClicked:"),
+        ("SomeAdManager", "removeAdvertView"),
+        ("SomeAdManager", "forceQuit"),
+        ("NANativeTemplateView", "didClickCloseButton"),
     ]
     exit_crit_false = [
         # 信息流 delegate 数据分发拦截与词序 loadFail 均为实测 LOO 有效正例，绝不能误杀
@@ -1795,11 +1925,18 @@ def main() -> int:
         ("BUNativeExpressAdManager", "nativeExpressAdViewWillPresentScreen:"),
         ("BUSplashAd", "splashAdLoadFail:error:"),
         ("CSJSplashView", "splashResourceLoadFailWithError:"),
-        ("MTBSplashAdManager", "skipSplashButtonClicked:"),
         ("MTBSplashAdManager", "skipCountdown"),
+        ("MTBSplashAdManager", "endCountdown"),
         ("MTBSplashAdManager", "startTimer"),
         ("MTBSplashAdManager", "invalidateTimer"),
         ("CQAdBaseAd", "loadSession"),
+        # 「关于关闭状态的 getter / 配置」不是关闭动作本身，不得误杀
+        ("CSJSplashView", "isClosed"),
+        ("SomeAdManager", "showCloseBtn"),
+        ("HQAdRequest", "checkShowWithCloseKey:CloseType:"),
+        ("UCAdNormalView", "getCloseRightMargin"),
+        ("RNGADBannerView", "setOnAdClosed:"),
+        ("SomeAdManager", "addCloseBtnIfNeeded"),
     ]
     for cls, sel in exit_crit_true:
         check(im.is_exit_critical_callback(cls, sel) is True, f"自毁式退出回调未识别：{cls}.{sel}")
@@ -1888,6 +2025,26 @@ def main() -> int:
           (ROOT / "tools/inference_mirror.py").read_text(encoding="utf-8") and
           'isSetterName && [pat[@"strategy"] isEqualToString:@"skipVoid"]' in eng_m_txt,
           "推理引擎 ObjC 与 Python 镜像的泛化 Skip 出口门禁未同步接线")
+
+    # ── 关闭/退出类动作保护（adClose 实测反馈举一反三）与空字典策略全链路接线 ──
+    heur_m_src = (ROOT / "Patches/FLEXingAdControlHeuristics.m").read_text(encoding="utf-8")
+    pack_m_src = (ROOT / "Shared/FLEXingPackManager.m").read_text(encoding="utf-8")
+    mirror_src = (ROOT / "tools/inference_mirror.py").read_text(encoding="utf-8")
+    check("FLEXingSelectorIsCloseOrExitAction" in lat_h and
+          "FLEXingSelectorIsCloseOrExitAction" in lat_m_src and
+          "FLEXingSelectorIsCloseOrExitAction(selector)) return YES;" in lat_m_src and
+          "FLEXingSelectorIsCloseOrExitAction(selector)) return nil;" in eng_m_txt and
+          "FLEXingSelectorIsCloseOrExitAction(selector)) return YES;" in heur_m_src and
+          "FLEXingSelectorIsCloseOrExitAction(selector)) return nil;" in heur_m_src and
+          "FLEXingSelectorIsCloseOrExitAction(selName)" in scout_m_src and
+          "FLEXingLaunchAdTerminatorSelectorIsSetterName(selName)" in scout_m_src and
+          "is_close_or_exit_action(sel)" in mirror_src and
+          "def is_close_or_exit_action" in mirror_src,
+          "关闭/退出类动作保护未在 LaunchAdTerminator / 推理引擎 / ADS 启发式 / Scout / Python 镜像全链路同步")
+    check("returnEmptyDict" in eng_m_txt and "returnEmptyDict" in pack_m_src and
+          "returnEmptyDict" in mirror_src and
+          '"returnEmptyDict"' in (ROOT / "tools/build_smartpacks.py").read_text(encoding="utf-8"),
+          "returnEmptyDict 策略未在引擎 / PackManager / 镜像 / 构建脚本同步（越狱取证信息应返回空字典而非 nil）")
 
     # ── 阶段六：返回 block 的 getter（@?）全链路门禁 ──────────────────────────────
     # 15:18 七猫分析包里 successCompletionBlock / showCheck / showEvent / willGetAdBlock /

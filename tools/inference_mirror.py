@@ -105,7 +105,25 @@ FEED_SOURCE_EXCLUDE_TOKENS = {
 INTEL_ALLOWED_ACTIONS = {0, 1, 2, 13, 17}
 INTEL_STRATEGIES = {
     "skipOrBoolNo", "returnBoolNo", "returnZero", "returnNilObject", "emptyArrayOrFilter",
-    "setBoolArgSafe", "setNumericArgSafe", "skipVoid", "filterAdItems", "skipAdInsertion", "safeByReturn",
+    "returnEmptyDict", "setBoolArgSafe", "setNumericArgSafe", "skipVoid", "filterAdItems",
+    "skipAdInsertion", "safeByReturn",
+}
+
+# ── 关闭/退出类动作保护（与 ObjC FLEXingSelectorIsCloseOrExitAction 严格对齐）──────────────
+# 这些 selector 负责把广告/开屏窗口从屏幕上关掉或结束会话。泛化 Skip 或改写返回值会让关闭
+# 流程不执行，广告一直留在屏幕上（用户实测：加入 adClose 方法后广告不会自动关闭）。
+CLOSE_EXIT_TOKENS = {
+    "close", "closed", "closing", "dismiss", "dismissed", "dismissing", "dismissal",
+    "remove", "removed", "removing", "destroy", "destroyed", "destroying",
+    "exit", "quit", "hide", "hidden", "cleanup", "clear", "skip",
+}
+# 首个 token 是查询 / 配置 / 展示动词时，是「关于关闭状态的 getter / 开关」而非关闭动作本身
+# （isClosed / showCloseBtn / checkShowWithCloseKey:CloseType: / getCloseRightMargin / setOnAdClosed:）。
+CLOSE_QUERY_FIRST_TOKENS = {
+    "is", "are", "has", "have", "can", "could", "should", "will", "would", "do", "does",
+    "need", "needs", "allow", "allows", "show", "shows", "get", "gets", "fetch", "check",
+    "set", "add", "adds", "config", "configure", "enable", "enables", "update", "updates",
+    "use", "uses", "contains", "find", "query", "display",
 }
 
 Plan = Tuple[int, int, Optional[str], int, bool]  # action, valueType, value, argumentIndex, ok
@@ -221,17 +239,17 @@ def object_class_from_type(arg_type: str) -> Optional[str]:
     return name if len(name) >= 2 else None
 
 
-def infer_tokens(text: Optional[str]) -> Set[str]:
-    """与 FLEXingInferTokens 完全一致的手写 camelCase 分词。"""
+def infer_token_list(text: Optional[str]) -> List[str]:
+    """与 FLEXingInferTokens 完全一致的手写 camelCase 分词，按出现顺序返回 token 列表。"""
     text = text or ""
-    toks: Set[str] = set()
+    toks: List[str] = []
     cur: List[str] = []
     prev = ""
     for i, ch in enumerate(text):
         ok = ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ord(ch) >= 0x80
         if not ok:
             if cur:
-                toks.add("".join(cur).lower())
+                toks.append("".join(cur).lower())
                 cur = []
             prev = ch
             continue
@@ -240,13 +258,41 @@ def infer_tokens(text: Optional[str]) -> Set[str]:
         pu = "A" <= prev <= "Z"
         nl = i + 1 < len(text) and ("a" <= text[i + 1] <= "z")
         if cur and ((cu and pl) or (cu and pu and nl)):
-            toks.add("".join(cur).lower())
+            toks.append("".join(cur).lower())
             cur = []
         cur.append(ch)
         prev = ch
     if cur:
-        toks.add("".join(cur).lower())
+        toks.append("".join(cur).lower())
     return toks
+
+
+def infer_tokens(text: Optional[str]) -> Set[str]:
+    """与 FLEXingInferTokens 完全一致的手写 camelCase 分词（集合视图）。"""
+    return set(infer_token_list(text))
+
+
+def is_close_or_exit_action(sel: str) -> bool:
+    """关闭/退出类动作 selector：adClose / closeAd / dismissAd / splashAdClosed: / handleSkipVideo 等。
+
+    跳过（Skip）或改写返回值会让广告关闭流程不执行，广告留在屏幕上。倒计时结束动作
+    （skipCountdown / endCountdown / countdownTimeup）是合法的「立刻结束」控制点，不在其列；
+    首个 token 为查询/配置动词（isClosed / showCloseBtn / getCloseRightMargin / setOnAdClosed:）也不算。
+    """
+    if not isinstance(sel, str) or not sel:
+        return False
+    ordered = infer_token_list(sel)
+    if not ordered:
+        return False
+    toks = set(ordered)
+    timer_like = bool(toks & {"countdown", "timer", "duration"})
+    if timer_like and (toks & {"skip", "end", "finish", "complete", "timeup"}):
+        return False
+    if not (toks & CLOSE_EXIT_TOKENS):
+        return False
+    if ordered[0] in CLOSE_QUERY_FIRST_TOKENS:
+        return False
+    return True
 
 
 def has_ad_core_token(tokens: Set[str]) -> bool:
@@ -337,6 +383,9 @@ def plan_for_strategy(strategy: str, sel: str, ret: str, args: List[str],
         return rv(VT_INT, "0")
     if strategy == "returnNilObject":
         return rv(VT_OBJECT, "nil") if ret == "@" else NO_PLAN
+    if strategy == "returnEmptyDict":
+        # 空容器而非 nil：调用方随后做 [dict objectForKey:] / count 时行为与真实空字典一致
+        return rv(VT_JSON, "{}") if ret == "@" else NO_PLAN
     if strategy == "setBoolArgSafe":
         if ret == "v" and n == 1 and a1 in ("B", "c"):
             return pv(VT_BOOL, bool_literal_for_selector(sel))
@@ -744,6 +793,10 @@ def is_exit_critical_callback(cls_name: str, sel: str) -> bool:
         return True
     if "didfinishloading" in lower or "didcompleteloading" in lower:
         return True
+    # 5) 关闭/退出类动作（adClose / closeAd / dismissAd / splashAdClosed: / handleSkipVideo 等）：
+    #    Skip 它们会让广告关闭流程不执行，广告留在屏幕上（用户实测 adClose 反馈）。
+    if is_close_or_exit_action(sel):
+        return True
     return False
 
 
@@ -802,6 +855,11 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
     sel_tokens = infer_tokens(sel)
     sel_lower = sel.lower()
     if hard_blocked(sel):
+        return None
+    # 关闭/退出类动作（adClose / closeAd / dismissAd / splashAdClosed: / handleSkipVideo 等）：
+    # 跳过或改写返回值会阻止广告关闭流程执行，广告一直留在屏幕上（用户实测 adClose 反馈）；
+    # 这类方法一律不作为推理候选（精确线索同样不豁免，旧包残留线索也拦得住）。
+    if is_close_or_exit_action(sel):
         return None
 
     ctx_level = _class_ad_context_level(model, cls_name, infer_tokens(cls_name), cls_meta)

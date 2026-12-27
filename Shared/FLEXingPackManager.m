@@ -296,7 +296,7 @@ static NSSet<NSString *> *FLEXingPackIntelligenceStrategySet(void) {
     dispatch_once(&once, ^{
         s = [NSSet setWithArray:@[
             @"skipOrBoolNo", @"returnBoolNo", @"returnZero", @"returnNilObject",
-            @"emptyArrayOrFilter", @"setBoolArgSafe", @"setNumericArgSafe", @"skipVoid",
+            @"emptyArrayOrFilter", @"returnEmptyDict", @"setBoolArgSafe", @"setNumericArgSafe", @"skipVoid",
             @"filterAdItems", @"skipAdInsertion", @"safeByReturn"
         ]];
     });

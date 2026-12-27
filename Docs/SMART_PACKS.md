@@ -1,6 +1,6 @@
 # FLEXing 智能扩展包（`.fxpack`）：识别与推理情报包
 
-> 版本：扩展包格式 `FLEXing.Pack/v1` ｜ 内置整合包 `2.5.0`（插件 3.10.10）｜ 推理引擎 v2.3 ｜ 更新：2026-12-27
+> 版本：扩展包格式 `FLEXing.Pack/v1` ｜ 内置整合包 `2.5.1`（插件 3.10.10）｜ 推理引擎 v2.3 ｜ 更新：2026-12-27
 
 智能扩展包（Smart Pack）的核心定位是：**让 ADS 更快、更准地找到全局广告的关键元素与关键方法控制点，让智能识别中心在选中任意元素后更快找到控制它显示的关键方法**。
 
@@ -241,7 +241,7 @@
 | --- | --- | --- | --- |
 | `format` | string | 是 | 必须为 `FLEXing.Pack/v1`（也兼容读取旧 `schema` 字段） |
 | `id` | string | 是 | 1~80 位字母/数字/点/下划线/短横线，且以字母数字开头；用作存储文件名与规则归属 `pack:<id>` |
-| `version` | string | 建议 | 0~40 字符，空则回退 `1.0.0`；当前整合包 `2.5.0` |
+| `version` | string | 建议 | 0~40 字符，空则回退 `1.0.0`；当前整合包 `2.5.1` |
 | `title` | string | 建议 | 0~80 字符，空则回退为 `id` |
 | `summary` | string | 否 | 最长 500 字符，超出截断 |
 | `category` | string | 建议 | `ad` / `jailbreak` / `mixed` / `knowledge`，非法回退 `mixed` |
@@ -410,7 +410,7 @@
 
 ### 5.2 启停语义（按是否带 `intelligence` 区分）
 
-- **推理包（`intelligence` 非空，内置整合包即此类）**：安装即推荐开启。单独导入时按钮显示「安装并开启识别增强」（也可选「仅安装」）。开启后推理增强立即生效，**不自动 Hook 任何广告方法**；内置 2.5.0 整合包 0 静态规则、0 按 App 约束，知识（`xapp-*` 模式）按真实类/方法签名在所有已授权 App 中跨 App 复用。
+- **推理包（`intelligence` 非空，内置整合包即此类）**：安装即推荐开启。单独导入时按钮显示「安装并开启识别增强」（也可选「仅安装」）。开启后推理增强立即生效，**不自动 Hook 任何广告方法**；内置 2.5.1 整合包 0 静态规则、0 按 App 约束，知识（`xapp-*` 模式）按真实类/方法签名在所有已授权 App 中跨 App 复用。
 - **纯规则包（不含 `intelligence`）**：新安装默认关闭（`enabled = NO`），需手动开启总开关。升级已有包时保留原总开关。
 - **已安装扩展包 UI**：列表只保留包总开关，无详情子页、无按 App 生效开关、无越狱绑定页；切换总开关会清空历史 `bundleOverrides`。底层 `FLEXingPackManager` 仍兼容读取旧索引中的 `bundleOverrides` 以免升级后残留状态影响老包。
 - **卸载**：只删本包归属规则与账本记录的网络规则 UUID。用户在规则列表手动删除的包内规则键记入账本 `removedMethodKeys`，重装/升级不复活。
@@ -424,8 +424,8 @@
 | 画像类元素先验 / 开屏识别 / SDK 指纹 | **否**（内置基线常驻；外部扩展包仍需生效） | 是（对应功能运行时） | 依原功能门禁 | 否 |
 | **启动流程级跳过（`launchFlow`）** | **否**（内置基线常驻；外部扩展包仍需生效） | **否**（可在只开「启动广告处理」的未准入进程路径运行；已准入 App 同样生效） | — | **否**（只临时装开屏窗口钩子，不落常驻规则） |
 | 跨 App 通用知识模式（`xapp-*`） | **否**（内置基线常驻；外部包需总开关开启） | 是 | 按真实类/方法签名命中复用，不按 bundleId 约束 | **否**（只增强推理建议） |
-| 外部包内越狱方法规则 | 是 | 是 | 2.5.0 内置包已无静态规则 | 按包总开关同步写入规则 `enabled` |
-| 通用越狱模板 | 仅定义，不自动实例化 | 是 | 2.5.0 内置包不绑定任何 App | — |
+| 外部包内越狱方法规则 | 是 | 是 | 2.5.1 内置包已无静态规则 | 按包总开关同步写入规则 `enabled` |
+| 通用越狱模板 | 仅定义，不自动实例化 | 是 | 2.5.1 内置包不绑定任何 App | — |
 | C 层路径隐藏 | 是（已安装且总开关开启） | 是 | 运行期原子表切换生效 | — |
 
 > 其它常规对象的实际生效判定：`FLEXingIsBundleAdmittedForPatches(bundleID)` + 包对 App 实际生效（`bundleOverrides` 或总开关）。安全模式已于 2026-12-25 取消（见 §14 补丁 4/5），规则是否生效只由单 App 开关、总开关与逐条启停决定。启动流程级跳过有自己的独立门禁 `FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)`（见下表）。
@@ -577,7 +577,7 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
 
 ---
 
-## 8. 构建产物、清洗与实测数据（v2.5.0）
+## 8. 构建产物、清洗与实测数据（v2.5.1）
 
 ### 8.1 唯一产物
 
@@ -588,16 +588,16 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
 
 实测导出规则与 Flex3 `patches.plist` 只在构建脚本内存中清洗后用于提炼 `intelligence`（先验、模式、方法线索）与画像，不单独输出规则包文件。
 
-### 8.2 内置整合包内容（v2.5.0，`builtAt = 2026-12-27T00:00:00Z`）
+### 8.2 内置整合包内容（v2.5.1，`builtAt = 2026-12-27T00:00:00Z`）
 
 | 项目 | 数值 |
 | --- | --- |
-| 格式 / 版本 | `FLEXing.Pack/v1` / `2.5.0`（标题「FLEXing 智能增强包（跨 App 通用知识 + 启动流程跳过 + 越狱检测复用）」，category `mixed`） |
-| 体积 | gzip **41,294 B** / raw JSON **228,320 B**（`bundleHints` 保留真实大小写键，含 16 个含大写字母的 App bundleID） |
-| `intelligence.selectorPriors` | **613** 条（新逆向语料仅对已有先验做支持度佐证，不改动作/分值） |
+| 格式 / 版本 | `FLEXing.Pack/v1` / `2.5.1`（标题「FLEXing 智能增强包（跨 App 通用知识 + 启动流程跳过 + 越狱检测复用）」，category `mixed`） |
+| 体积 | gzip **39,951 B** / raw JSON **218,408 B**（`bundleHints` 保留真实大小写键，含 16 个含大写字母的 App bundleID） |
+| `intelligence.selectorPriors` | **580** 条（关闭/退出类动作不再入先验；新逆向语料仅对已有先验做支持度佐证，不改动作/分值） |
 | `intelligence.launchFlow` | **9** 条通用 `patterns`（`adGate` 3、`stageEntry` 4、`homeTransition` 1、`completion` 1，score 降序/id 升序；window 12s、maxStageSkips 8）；`bundleProfiles: {}`（归一化后键省略，`launchFlowProfiles = 0`） |
-| `intelligence.methodPatterns` | **37** 条 = 19 条策展模式 + **18 条 `xapp-*` 跨 App 通用知识**（5 条 `xapp-jb-*` 越狱检测形态抽象 + 13 条 `xapp-ad-*` 226 App 逆向广告控制点家族）；实际使用 7 种策略：`skipVoid`、`returnBoolNo`、`returnNilObject`、`returnZero`、`emptyArrayOrFilter`、`setBoolArgSafe`、`skipAdInsertion` |
-| `intelligence.bundleHints` | **90** 个 App、**1,544** 条方法线索（含 80 条逆向精确 hookPairs 线索）、**556** 条类类型图（`c`） |
+| `intelligence.methodPatterns` | **27** 条 = 19 条策展模式 + **8 条 `xapp-*` 跨 App 通用知识**（5 条 `xapp-jb-*` 越狱检测形态抽象 + 3 条 `xapp-ad-*` 逆向语料广告控制点模式，`tokensAll` 整词匹配、与策展模式去重、分数 ≥80）；实际使用 8 种策略：`skipVoid`、`returnBoolNo`、`returnNilObject`、`returnEmptyDict`、`returnZero`、`emptyArrayOrFilter`、`setBoolArgSafe`、`skipAdInsertion` |
+| `intelligence.bundleHints` | **90** 个 App、**1,483** 条方法线索（关闭/退出类线索已剔除）、**553** 条类类型图（`c`） |
 | `knowledge.adClasses` | **727** 个类 / **138** 个 App |
 | `knowledge.launchClasses` | **372** 个类 / **113** 个 App |
 | `knowledge.adSDKs` | **7** 组：`reverse.abu`(6 前缀/12 类)、`reverse.baidu`(1/20)、`reverse.csj`(1/42)、`reverse.gdt`(1/81)、`reverse.ksad`(2/8)、`reverse.mediation`(0/37，仅精确类)、`reverse.mtg`(1/9) |
@@ -607,12 +607,12 @@ stageEntry / sourceLoad / 窄路由命中 → 锁内检查窗口与 stageSkips <
 | `jailbreak` | `methodTemplates` **2** 条通用越狱模板定义（`bundleIdentifier = "$target"`，**不设 `autoBundles`、不自动实例化**）；`paths` 21 条通用 C 路径；`profiles: {}`（无按 App 专属越狱画像）；`notes` 4 条说明 |
 | 广告 SDK 的 `frameworkHints` | 全部为空（解析/合并链路已支持，当前构建未生成数据） |
 
-> 关键约束：内置整合包 `methodRules` / `networkRules` / `jailbreak.profiles` 全部为空，且无任何按 App 约束；18 条 `xapp-*` 知识模式不携带 bundle 字段或农行包名，走现有 `methodPatterns` 全局匹配通道，在任意 App 上按真实类/方法签名命中复用；测试对此做硬断言且含普通业务方法误伤门禁。
+> 关键约束：内置整合包 `methodRules` / `networkRules` / `jailbreak.profiles` 全部为空，且无任何按 App 约束；8 条 `xapp-*` 知识模式不携带 bundle 字段或农行包名，走现有 `methodPatterns` 全局匹配通道，在任意 App 上按真实类/方法签名命中复用；测试对此做硬断言，并含普通业务方法误伤门禁、全量逆向语料 0 误伤门禁与「关闭/退出类动作不得生成建议」门禁。
 
 ### 8.3 构建期清洗规则（v2.1 加强）
 
 - **bundle 规范化**：`hint_bundle_of()` 统一 `strip().lower()`，`bs_valid_hint_bundle()` 只接受小写合法 bundle（修复 `Com.mengchong.richanng` 这类大小写混写导致的线索挂空）；测试断言内置包所有 `bundleHints` 键为全小写（`*` 除外）。
-- **selector 噪声清洗**：线索与先验都会过 `normalize_intel_rule` / 硬黑名单：生命周期（`application*/viewdid*/viewwill*/awake/encode/dealloc/...`）、通知（`notification*/addObserver/removeObserver/postNotification`）、旋转/方向（`autorotate/interfaceorientation/orientation`）、状态栏（`statusbar/prefersstatusbar`）、WebView（`webview/setWebView`）、前后台切换（`enterbackground/enterforeground/becomeactive/resignactive`）、内存警告、键盘、终止/退出语义（`terminate` 等）、关闭广告（`close/dismiss` 前缀）、`.` 开头方法（如 `.cxx_destruct`）、`fontSize`/`decrypt` 前缀、视觉/存取样板属性（`backgroundColor`、`delegate`、`setFontSize:` 等），以及生命周期/VIP/支付/静音/埋点/账号类 selector。
+- **selector 噪声清洗**：线索与先验都会过 `normalize_intel_rule` / 硬黑名单：生命周期（`application*/viewdid*/viewwill*/awake/encode/dealloc/...`）、通知（`notification*/addObserver/removeObserver/postNotification`）、旋转/方向（`autorotate/interfaceorientation/orientation`）、状态栏（`statusbar/prefersstatusbar`）、WebView（`webview/setWebView`）、前后台切换（`enterbackground/enterforeground/becomeactive/resignactive`）、内存警告、键盘、终止/退出语义（`terminate` 等）、关闭/退出类动作（`is_close_or_exit_action`：`adClose`/`closeAd`/`dismissAd`/`splashAdClosed:`/`handleSkipVideo`/`removeAdView` 等整词识别，getter 与倒计时结束动作除外）、`.` 开头方法（如 `.cxx_destruct`）、`fontSize`/`decrypt` 前缀、视觉/存取样板属性（`backgroundColor`、`delegate`、`setFontSize:` 等），以及生命周期/VIP/支付/静音/埋点/账号类 selector。
 - **动作可落成校验**：每条线索用 `inference_mirror.adapt_hint_plan` + `validate_plan` 走一遍当前规则模型的 ABI/签名校验，确保“能落成合法 L1 动作”才保留。
 - **模式字段**：`curated_method_patterns` 支持 `tokensNot`，构建时小写化输出；服务端 schema 与 PackManager 归一化字段一一对应。
 - **硬黑名单同步**：`tools/inference_mirror.py` 的 `BAD_PREFIXES_V21`（新增 19 个前缀）/ `BAD_CONTAINS_V21`（12 个子串）/ `BAD_TOKENS_V21`（17 个 token）与 ObjC `FLEXingInferHardBlocked` 逐条对齐；测试覆盖 **11 个噪声方法必须拦截 + 4 个正常广告方法不得误伤**。
@@ -661,7 +661,7 @@ v2.1 新增单测段落覆盖：
 
 v2.2 新增 `launchFlow` 测试段落覆盖：
 
-1. Schema 白名单：版本、`windowSeconds` 4~30、`maxStageSkips` 1~20、四种 role 白名单、字段集合、`returnChars` 合法字符、`maxParams` 0~6、`score` 10~100、模式非空且 id 唯一、bundleProfiles 非 `*` 合法 bundle 与紧凑行权重范围；整合包 `version == "2.5.0"`、`launchFlow.patterns` 覆盖全部 4 种 role、`bundleProfiles` 为空对象、`build-manifest.json` 的 `launchFlowPatterns`/`launchFlowProfiles`/`intel_launch_flow_patterns` 与包一致。
+1. Schema 白名单：版本、`windowSeconds` 4~30、`maxStageSkips` 1~20、四种 role 白名单、字段集合、`returnChars` 合法字符、`maxParams` 0~6、`score` 10~100、模式非空且 id 唯一、bundleProfiles 非 `*` 合法 bundle 与紧凑行权重范围；整合包 `version == "2.5.1"`、`launchFlow.patterns` 覆盖全部 4 种 role、`bundleProfiles` 为空对象、`build-manifest.json` 的 `launchFlowPatterns`/`launchFlowProfiles`/`intel_launch_flow_patterns` 与包一致。
 2. 归一化与合并镜像（`normalize_launch_flow` / `merge_launch_flow`）：越界参数回退默认、非法 role/空条件/重复 id 丢弃、非法字符/权重回退与去重、禁止 `*` profile、全空块归一化为 `{}`、`homes/classes` 不触发 `hasBundleProfile`、多包 window 取合法最大值且 pattern/method 取高分高权重。
 3. 四角色匹配正反例：camelCase 分词（`canShowSplashAd`、`shouldShowLaunchAd`、`showSplashAd`、`showKaiPingAd`、`startLaunchAd`、`loadAndShowAd`、`enterMain`、`splashAdDidClose:` 等）命中对应角色；`closeSplashAd`、`dismissSplashAd`、`tapSkipAd`、倒计时/点击/埋点、`interstitial/banner/reward` 准入、带参或非 `v` 返回的 home、带 `ad` token 的 home 一律不命中；验证 `ad/ads` 只在 `tokensAny/tokensAll` 互通、`tokensNot` 精确排除。
 4. 开关优先级矩阵：override=NO 最高优先、精确 `stages/gates` profile 默认开启（不依赖 `AdSkipFallbackEnabled`）、仅通用模式跟随 `AdSkipFallbackEnabled`。
@@ -777,6 +777,20 @@ v2.3.1 新增启动原生优化镜像与源码接线断言：
 ---
 
 ## 14. 变更记录
+
+### v2.5.1：关闭/退出类动作保护 + 知识模式去重去误伤（2026-12-27，包 `2.5.1`，插件 3.10.10）
+
+用户实测反馈「加入 `adClose` 方法后广告不会自动关闭」：`adClose` 属于关闭广告动作，被泛化 Skip 后 SDK/App 的关闭流程不执行，广告一直留在屏幕上。本轮举一反三做全链路保护并修正 2.5.0 知识模式的质量问题：
+
+- **关闭/退出类动作硬保护（`adClose` 举一反三）**：
+  - 新增统一谓词 `is_close_or_exit_action`（`tools/inference_mirror.py`）与 `FLEXingSelectorIsCloseOrExitAction`（`Patches/FLEXingLaunchAdTerminator.h/.m`，同一套 camelCase 分词）：整词识别 `close/closed/closing/dismiss/dismissed/dismissal/remove/removed/destroy/exit/quit/hide/hidden/cleanup/clear/skip`，覆盖 `adClose`、`closeAd`、`dismissAd`、`adDismiss`、`closeSplashAd`、`splashAdClosed:`、`onSplashAdClose`、`splashAdDidClose:closeType:`、`adViewDidDismissScreen:`、`handleSkipVideo`、`skipAd`、`skipSplashButtonClicked:`、`removeAdView`、`removeAdvertView`、`destroySplashView`、`forceQuit`、`didClickCloseButton` 等；排除查询/配置类首词（`isClosed`、`showCloseBtn`、`checkShowWithCloseKey:CloseType:`、`getCloseRightMargin`、`setOnAdClosed:`）与倒计时结束动作（`skipCountdown`、`endCountdown`、`skipAdCountdown`）。
+  - **全链路拦截**：`FLEXingAdIntelligenceEngine` 在 `FLEXingInferEvaluateMethod` 入口直接拒绝（精确线索也不豁免，旧包残留线索同样拦得住）；`FLEXingAdControlHeuristics` 的 `FLEXingSuggestionSelectorUnsafe` 与 `_suggestionForClassName` 不再生成 ADS 建议；`FLEXingMethodAnalyzer` 两处候选循环不再把关闭类方法列为 Skip 候选；`FLEXingGlobalAdScoutController` 外部情报草稿跳过关闭类方法与 setter；`build_smartpacks.py` 的 `_is_close_or_dismiss` 改用同一谓词，内置包不再包含关闭类先验/线索；`FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback` 同步纳入关闭类动作，旧 `[全局广告探索]` 毒规则中和门禁一并覆盖。
+  - **回归**：`NEG` 负样本新增 `adClose`/`onAdClose`/`splashAdClosed:`/`adViewDidDismissScreen:`/`handleSkipVideo`/`skipAd`/`removeAdvertView` 等 19 个关闭类方法（0 误报）；新增 `is_close_or_exit_action` 正反例、旧包毒线索不生效断言、内置包 0 关闭类残留断言，以及 ObjC/Python 全链路静态接线断言。
+- **知识模式质量修正（2.5.0 评估硬伤）**：
+  - `xapp-ad-*` 从 13 条收敛为 3 条（`adModel`、`adType`、`setupLaunchAd`）：删除 6 条 setter 死模式（setter 门禁本就会拦截 skipVoid）、删除 5 条与策展模式同策略重复的低分模式；匹配方式由裸子串改为 `tokensAll` 整词 + `tokensNot`（set/close/dismiss/remove/destroy/exit/quit/skip），消除 `downloadModel` / `__startDownloadVideoWithPreloadModel` / `threadType` / `showAddressBook` / `downloadAdaptorType` 误伤。
+  - `xapp-jb-*` 分数下限提到 80（`score*0.78 ≥ 62`，无类上下文也能触发）；`xapp-jb-info-empty-dict` 改用新策略 `returnEmptyDict`（返回 `{}` 空字典而非 `nil`，与农行原规则语义一致），同步补齐引擎 / PackManager 策略白名单 / Python 镜像。
+  - `_is_close_or_dismiss` 过滤后 cleanGT 更干净：LOO 召回 45/53 = 84.9%、类覆盖 29/32 = 90.6%、本 App 线索召回 84/84 = 100%、动作兼容 100%，负样本 0 误报。
+- **产物**：`flexing-smart-pack-cn` 升 `2.5.1`：580 个先验、27 个方法模式（19 策展 + 8 `xapp-*`）、1,483 条线索（90 个 bundle / 553 个类类型）、727 广告类 / 372 开屏类、9 条 `launchFlow` 模式、0 方法规则 / 0 网络规则 / 0 按 App 约束；gzip 39,951 B / raw 218,408 B；`Shared/FLEXingBuiltInPackData.h` 与两份 `.fxpack` 已重建，**33,555 项断言通过、0 失败**。
 
 ### v2.5.0：知识化改造 —— 跨 App 通用解法取代按 App 预制规则（2026-12-27，包 `2.5.0`，插件 3.10.10）
 

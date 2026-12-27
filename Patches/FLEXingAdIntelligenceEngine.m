@@ -438,6 +438,12 @@ static FLEXingInferPlan FLEXingInferPlanForStrategy(NSString *strategy,
         p.ok = YES; p.action = FLEXingRuleActionReturnValue; p.valueType = FLEXingRuleValueTypeObject; p.value = @"nil";
         return p;
     }
+    if ([strategy isEqualToString:@"returnEmptyDict"]) {
+        if (ret != '@') return p;
+        // 空字典而非 nil：调用方随后做 objectForKey: / count 时与真实空字典行为一致
+        p.ok = YES; p.action = FLEXingRuleActionReturnValue; p.valueType = FLEXingRuleValueTypeJSON; p.value = @"{}";
+        return p;
+    }
     if ([strategy isEqualToString:@"setBoolArgSafe"]) {
         if (ret != 'v' || argCount != 1 || (arg1 != 'B' && arg1 != 'c')) return p;
         p.ok = YES; p.action = FLEXingRuleActionSetArgument; p.valueType = FLEXingRuleValueTypeBoolean;
@@ -1194,6 +1200,11 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
 
     // 1. 硬黑名单：VIP/会员/支付/账号/埋点/生命周期/布局等一律拒绝
     if (FLEXingInferHardBlocked(selector, selTokens, clsName)) return nil;
+
+    // 1b. 关闭/退出类动作（adClose / closeAd / dismissAd / splashAdClosed: / handleSkipVideo 等）：
+    // 跳过或改写返回值会阻止广告关闭流程执行，广告一直留在屏幕上（用户实测 adClose 反馈）；
+    // 这类方法一律不作为推理候选（精确线索同样不豁免，旧包残留线索也拦得住）。
+    if (FLEXingSelectorIsCloseOrExitAction(selector)) return nil;
 
     NSInteger ctxLevel = FLEXingInferClassAdContextLevel(model, cls, clsName, clsTokens, NULL);
     BOOL isUIViewSub = FLEXingInferClassIsSubclassOf(cls, UIView.class);

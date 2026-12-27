@@ -7,6 +7,7 @@
 #import "FLEXingAdSDKPresets.h"
 #import "FLEXingAdControlHeuristics.h"
 #import "FLEXingAdCaseStore.h"
+#import "FLEXingLaunchAdTerminator.h"
 #import <objc/runtime.h>
 #include <string.h>
 
@@ -626,6 +627,8 @@ static NSSet<NSString *> *FLEXingLifecycleTokens(void) {
             Method method = methods[i];
             NSString *selector = NSStringFromSelector(method_getName(method));
             if (selector.length == 0) continue;
+            // 关闭/退出类动作（adClose/closeAd/dismissAd/splashAdClosed: 等）：Skip 会让广告关不掉，不进候选。
+            if (FLEXingSelectorIsCloseOrExitAction(selector)) continue;
 
             NSString *lower = selector.lowercaseString;
             if ([FLEXingDangerSelectors() containsObject:lower]) continue;
@@ -1136,6 +1139,8 @@ static NSString *FLEXingCaseLibraryFingerprint(NSString *bundleID) {
         Method method = methods[j];
         NSString *selector = NSStringFromSelector(method_getName(method));
         if (selector.length == 0) continue;
+        // 关闭/退出类动作（adClose/closeAd/dismissAd/splashAdClosed: 等）：Skip 会让广告关不掉，不进候选。
+        if (FLEXingSelectorIsCloseOrExitAction(selector)) continue;
 
         NSString *lower = selector.lowercaseString;
         if ([FLEXingDangerSelectors() containsObject:lower]) continue;

@@ -58,12 +58,22 @@ BOOL FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction(void);
 /// 判定一个 selector 是否属于「Skip 掉就会焊死 SDK 关开屏状态机出口」的回调：
 /// 倒计时/计时器结束动作（如 countdownFinish）、计时 fire 回调（如 fireSplashDurationTimer）、
 /// 内部失败通知转发（如 notiFailToDisplayAdWithError:）、开屏类上的 didFail/failToDisplay 回调、
-/// 以及加载完成回调（didFinishLoading / didCompleteLoading，如 adView:didFinishLoadingUsingCache: ——
-/// Skip 它会导致 Manager 永远不进 splashAdViewDisplay，广告 View 高度为 0、logo 常驻干等计时）。
-/// 不包含信息流有效的 delegate 数据分发回调（如 didFinishLoadAd）与用户主动 skip 动作。
+/// 加载完成回调（didFinishLoading / didCompleteLoading，如 adView:didFinishLoadingUsingCache: ——
+/// Skip 它会导致 Manager 永远不进 splashAdViewDisplay，广告 View 高度为 0、logo 常驻干等计时），
+/// 以及关闭/退出类动作（adClose / closeAd / dismissAd / splashAdClosed: / handleSkipVideo 等，
+/// Skip 它们会让广告关闭流程不执行、广告一直留在屏幕上）。不包含信息流有效的 delegate 数据分发回调
+/// （如 didFinishLoadAd）与倒计时结束动作（skipCountdown / endCountdown）。
 /// 纯字符串判定，无副作用，推理引擎与 L1 安装门禁共用同一口径。
 BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString * _Nullable className,
                                                               NSString * _Nullable selector);
+
+/// 判定 selector 是否为「关闭/退出类动作」（adClose / closeAd / dismissAd / adDismiss / closeSplashAd /
+/// splashAdClosed: / onSplashAdClose / adViewDidDismissScreen: / handleSkipVideo / skipAd /
+/// removeAdView / destroySplashView / forceQuit 等）：跳过或改写返回值会阻止广告关闭流程执行，
+/// 广告一直留在屏幕上（用户实测 adClose 反馈）。倒计时结束动作（skipCountdown / endCountdown /
+/// countdownTimeUp）与「关于关闭状态的 getter/配置」（isClosed / showCloseBtn / getCloseRightMargin /
+/// setOnAdClosed:）不算。与 tools/inference_mirror.py 的 is_close_or_exit_action 严格一致。
+BOOL FLEXingSelectorIsCloseOrExitAction(NSString * _Nullable selector);
 
 /// 判定 selector 是否为 setter 命名（set 前缀 + 第 4 个字符为大写字母，如 setIsShowPopviewAd:）。
 /// setter 只能用 SetArgument 改参数，绝不能用 Skip 跳过（Skip setter 会直接破坏状态机标志位）。

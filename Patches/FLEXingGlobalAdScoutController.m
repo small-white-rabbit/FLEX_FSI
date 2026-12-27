@@ -6156,6 +6156,9 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         [existingRules valueForKey:@"deduplicationKey"] ?: @[]];
     for (NSDictionary *e in entries) {
         NSString *cls = e[@"class"], *selName = e[@"selector"];
+        // 关闭/退出类动作（adClose / closeAd / dismissAd / splashAdClosed: / handleSkipVideo 等）：
+        // 生成 Skip 草稿会阻止广告关闭流程执行，广告一直留在屏幕上（用户实测 adClose 反馈），直接跳过。
+        if (FLEXingSelectorIsCloseOrExitAction(selName)) continue;
         BOOL meta = [cls hasPrefix:@"+"];
         NSString *bare = meta ? [cls substringFromIndex:1] : cls;
         Class c = objc_getClass(bare.UTF8String);
@@ -6186,6 +6189,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
                 rule.value = kind == 2 ? @"1" : @"0";
             }
         } else {
+            // setter 只能用 SetArgument 改参数，裸 Skip 会直接破坏状态机标志位；外部情报草稿这里不生成。
+            if (FLEXingLaunchAdTerminatorSelectorIsSetterName(selName)) continue;
             rule.action = FLEXingRuleActionSkip;
         }
         rule.enabled = NO;

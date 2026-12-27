@@ -140,7 +140,7 @@ FlexPatch 是面向 iOS 15 及以上越狱设备的插件：**按 App 授权注�
 | 启动广告处理 | 单 App 开关：扩展包 `launchFlow` 流程级跳过（`adGate` / `stageEntry` / `homeTransition` / `completion`）、S0/S1/S2 结束信号层，以及冷启动 10 秒窗口内的备用点击与位置记忆（稳定 / 周期 / 无规律分别处理，打偏坐标不落盘）。 |
 | 信息流广告 | 数据层在建行之前把广告对象剔掉；视图层兜底隐藏规则没采到的样式子类；F6 占位自愈在四条尺寸通道上收回残留行高；广告类族记忆跨 App 公共资料库按父链命中。 |
 | 摇一摇广告 | 单 App 可选屏蔽（默认关闭）：停掉 CoreMotion 启动调用并吞掉摇动手势，不写常驻规则，关闭即还原。 |
-| 智能扩展包 | 内置 `flexing-smart-pack-cn.fxpack`（v2.5.0：613 个先验、37 个模式含 18 条跨 App 复用 `xapp-*`、1,544 条线索、727 个广告类 / 372 个开屏类画像、9 条 launchFlow 模式，0 条静态规则、0 条网络规则、0 按 App 约束）；其 intelligence + knowledge 基线已编译进二进制常驻。 |
+| 智能扩展包 | 内置 `flexing-smart-pack-cn.fxpack`（v2.5.1：580 个先验、27 个模式含 8 条跨 App 复用 `xapp-*`、1,483 条线索、727 个广告类 / 372 个开屏类画像、9 条 launchFlow 模式，0 条静态规则、0 条网络规则、0 按 App 约束）；其 intelligence + knowledge 基线已编译进二进制常驻。 |
 | AI 分析包 | 单个树形 JSON（schema v3）：视图树、类索引、证据融合、列表结构、数据流、生命周期差异、整页广告位、摇一摇广告，外加校验过的规则回导。 |
 | 诊断 | 注入 trace、几 KB 的识别诊断、「命中 ≠ 有效」的规则检查、钩子仲裁登记表、热路径性能预算。 |
 | 管理 App | 固定四页「首页 / 测试台 / 导入导出 / 设置」：按 App 开关、规则增删改与批量编辑、半自动定位、App 图标滚轮测试台、方法 / 网络规则导入导出、三条分享通道。 |
@@ -395,11 +395,11 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 
 - **入口**：管理 App「导入导出」顶部「智能扩展包」（与订阅管理并列），支持路由 `flexing://packs`；普通规则导入里误选 `.fxpack` 或 `FLEXing.Pack/v1` JSON 会自动转入扩展包安装预览。
 - **内置整合包 `flexing-smart-pack-cn.fxpack`**：同时放在 `Packs/` 与 `FLEXingManager/Resources/SmartPacks/`，随 deb 安装到 `FLEXingManager.app/SmartPacks/`。`intelligence` + `knowledge` 由 `tools/build_smartpacks.py` 同步生成 `Shared/FLEXingBuiltInPackData.h` 编译进二进制，作为 ADS / 智能识别中心的常驻基线，**不依赖管理端安装或开关**；包内规则落盘与 C 层路径隐藏仍只由已安装且总开关开启的包驱动。`postinst` 预写共享目录与初始索引，管理 App 启动时后台对齐版本并默认开启（保留用户手动关闭状态）。
-- **内容（包版本 2.5.0，知识化）**：613 个 selector 先验、37 个方法模式（其中 **18 条 `xapp-*` 跨 App 通用知识**：5 条农行越狱检测形态抽象 + 13 条 226 个 App 逆向广告控制点家族）、1,544 条线索（90 个 bundle / 556 个类类型，含 80 条新逆向精确 hookPairs 线索）、727 个广告类 / 372 个开屏类画像、9 条 `launchFlow` 通用模式（`bundleProfiles` 为空）、2 条通用越狱模板定义、21 条通用 C 路径；**0 条方法规则、0 条网络规则、0 个按 App 专属 `jailbreak.profiles`、0 按 App 约束**。gzip 约 41KB。知识按「同类事件特征形态 → 通用解法」表达，任意 App 出现同类真实类/方法签名即复用或关联发散，不按 bundleId 锁死。新增情报来自 `Packs/collected_intel.json`（247 个去广告 dylib / 226 个 bundle 的全量逆向，详见 `Docs/COLLECTED_SAMPLES_REPORT.md`）。
+- **内容（包版本 2.5.1，知识化）**：580 个 selector 先验、27 个方法模式（其中 **8 条 `xapp-*` 跨 App 通用知识**：5 条农行越狱检测形态抽象 + 3 条 226 个 App 逆向语料提炼的广告控制点模式，全部 `tokensAll`/子串整词匹配、与策展模式去重）、1,483 条线索（90 个 bundle / 553 个类类型，含新逆向精确 hookPairs 线索）、727 个广告类 / 372 个开屏类画像、9 条 `launchFlow` 通用模式（`bundleProfiles` 为空）、2 条通用越狱模板定义、21 条通用 C 路径；**0 条方法规则、0 条网络规则、0 个按 App 专属 `jailbreak.profiles`、0 按 App 约束**。gzip 约 40KB。知识按「同类事件特征形态 → 通用解法」表达，任意 App 出现同类真实类/方法签名即复用或关联发散，不按 bundleId 锁死。新增情报来自 `Packs/collected_intel.json`（247 个去广告 dylib / 226 个 bundle 的全量逆向，详见 `Docs/COLLECTED_SAMPLES_REPORT.md`）。
 - **`launchFlow`（启动流程级跳过）**：`intelligence.launchFlow` 提供 `adGate` / `stageEntry` / `homeTransition` / `completion` 四类定位模式，外部包可用 `bundleProfiles` 给出 App 精确方法地图；由 `FLEXingLaunchFlowSkipper` 消费，只寻找、定位关键方法，不伪造未验证的精确路由。
 - **启停与隔离**：带 `intelligence` 的推理包安装即推荐开启，开启只增强推荐、不自动 Hook 任何广告方法；不含推理模型的纯规则包安装后默认关闭。「智能扩展包」页已安装列表**只保留包总开关**，不再进入详情子页、不设按 App 生效开关；知识对所有已授权注入的 App 通用，按真实类/方法签名命中复用。对某 App 生效还需该 App 已授权注入。外部包内预置规则归属 `subscriptionID = pack:<id>`，手动删过的规则升级不复活，卸载只删本包归属规则。
-- **安全边界**：不包含 VIP / 会员 / 付费破解，不内嵌 dylib，不执行脚本；推理硬黑名单拦截生命周期、布局 / 约束、VIP / 支付、静音与直接关闭广告类 selector，参数与返回类型经完整 typeEncoding 解析与签名预检，泛化推理不对 `tick/countdown` void 方法做 Skip。
-- **离线量化验证**：留一 App 交叉验证泛化 clean GT 方法召回 83.0%（44/53）、关键类覆盖 87.5%（28/32），开启本 App 线索后召回 100%（88/88），负样本 0 误报。
+- **安全边界**：不包含 VIP / 会员 / 付费破解，不内嵌 dylib，不执行脚本；推理硬黑名单拦截生命周期、布局 / 约束、VIP / 支付、静音与直接关闭广告类 selector；**关闭/退出类动作**（`adClose` / `closeAd` / `dismissAd` / `splashAdClosed:` / `handleSkipVideo` / `removeAdView` 等）在推理引擎、ADS 建议、方法候选、外部情报草稿与扩展包构建全链路硬拦截，绝不生成 Skip 或改写规则（跳过它们会让广告关不掉、一直留在屏幕上）；参数与返回类型经完整 typeEncoding 解析与签名预检，泛化推理不对 `tick/countdown` void 方法做 Skip。
+- **离线量化验证**：留一 App 交叉验证泛化 clean GT 方法召回 84.9%（45/53）、关键类覆盖 90.6%（29/32），开启本 App 线索后召回 100%（84/84），负样本 0 误报。
 - 格式规范、存储隔离、运行原理与离线构建命令见 [`Docs/SMART_PACKS.md`](Docs/SMART_PACKS.md)；重建与测试脚本为 `tools/build_smartpacks.py` 和 `tools/test_smartpacks.py`。改内置包后必须重跑 `build_smartpacks.py` 重新生成 `FLEXingBuiltInPackData.h`。
 
 ---

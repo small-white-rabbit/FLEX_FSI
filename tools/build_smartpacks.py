@@ -1039,6 +1039,10 @@ def _is_close_or_dismiss(sel: str) -> bool:
     low = (sel or "").lower()
     if "." in sel or low in BOILERPLATE_SELECTORS or "fontsize" in low:
         return True
+    # 关闭/退出类动作（adClose/closeAd/dismissAd/splashAdClosed:/handleSkipVideo 等）不进入先验与线索：
+    # Skip 它们会让广告关闭流程不执行，广告一直留在屏幕上（用户实测 adClose 反馈）。
+    if im.is_close_or_exit_action(sel):
+        return True
     return any(low.startswith(p) for p in CLOSE_OR_DISMISS_PREFIXES + ("decrypt",))
 
 
@@ -1452,14 +1456,15 @@ def build_cross_app_patterns(collected: Optional[Dict[str, Any]],
     def add(pid: str, label: str, strategy: str, substrings: List[str],
             score: int, return_chars: Optional[List[str]] = None,
             max_params: int = 2, tokens_not: Optional[List[str]] = None,
-            need_ad_context: bool = False) -> None:
-        if pid in seen_ids or not substrings:
+            need_ad_context: bool = False, tokens_all: Optional[List[str]] = None) -> None:
+        if pid in seen_ids or not (substrings or tokens_all):
             return
         seen_ids.add(pid)
         patterns.append({
             "id": pid[:60], "label": label[:80], "strategy": strategy,
-            "tokensAny": [], "tokensAll": [], "tokensNot": tokens_not or [],
-            "substringsAny": [s.lower()[:40] for s in substrings[:30]],
+            "tokensAny": [], "tokensAll": [t.lower() for t in (tokens_all or [])],
+            "tokensNot": tokens_not or [],
+            "substringsAny": [s.lower()[:40] for s in (substrings or [])[:30]],
             "paramTypeTokens": [], "paramIndex": 1,
             "returnChars": return_chars or [], "maxParams": min(3, max(0, max_params)),
             "score": max(10, min(100, score)),
@@ -1467,6 +1472,7 @@ def build_cross_app_patterns(collected: Optional[Dict[str, Any]],
         })
 
     # 1) 越狱检测形态 → 通用解法（农行已验证案例，跨 App 复用）
+    # 分数下限 80：引擎置信度 = score*0.78，80 → 62.4 才能在「类名无广告/越狱上下文」的任意 App 类上过 62 门槛。
     jb_noise = ["close", "dismiss", "skip", "click", "tap", "report", "track", "present", "alert"]
     add("xapp-jb-bool-isjailbroken",
         "跨 App 复用 · 越狱检测布尔判定返回 NO（农行/讯飞等已验证）",
@@ -1480,20 +1486,20 @@ def build_cross_app_patterns(collected: Optional[Dict[str, Any]],
         ["dangerousenvs", "dangerouslinkfiles", "dangerousimages", "jailbreakimages"],
         82, ["@"], 1, jb_noise)
     add("xapp-jb-info-empty-dict",
-        "跨 App 复用 · 越狱取证信息返回空字典（农行已验证）",
-        "returnNilObject",
+        "跨 App 复用 · 越狱取证信息返回空字典（农行已验证，空容器非 nil）",
+        "returnEmptyDict",
         ["getjailbreakinfos", "jailbreakinfo", "riskinfo"],
-        78, ["@"], 1, jb_noise)
+        82, ["@"], 1, jb_noise)
     add("xapp-jb-proxy-zero",
         "跨 App 复用 · 代理/VPN 检测归零（农行 RYTConfig/RiskStub 已验证）",
         "returnZero",
         ["getproxystatus", "abcgetproxystatus", "checkhttpproxystatus", "checkvpnproxystatus"],
-        76, ["B", "c", "i", "q"], 2, jb_noise)
+        82, ["B", "c", "i", "q"], 2, jb_noise)
     add("xapp-jb-risk-alert-skip",
         "跨 App 复用 · 风险/代理弹窗展示跳过（农行已验证）",
         "skipVoid",
         ["proxydetectionandshowalert", "showjailbreakalert", "showriskalert"],
-        74, ["v"], 3, ["login", "pay", "purchase", "order"])
+        80, ["v"], 3, ["login", "pay", "purchase", "order"])
 
     # 2) 新逆向语料中跨 App 重复出现的广告控制点 selector（关联/发散）
     if collected and isinstance(collected.get("bundles"), dict):
@@ -1505,17 +1511,40 @@ def build_cross_app_patterns(collected: Optional[Dict[str, Any]],
             for s in (e.get("selectors") or []):
                 if isinstance(s, str) and s in priors:
                     sel_bundles[s].add(b)
-        candidates = [(s, len(bs)) for s, bs in sel_bundles.items() if len(bs) >= 3]
+            for h in (e.get("hookPairs") or []):
+                s = None
+                if isinstance(h, (list, tuple)) and len(h) >= 2:
+                    s = h[1]
+                elif isinstance(h, dict):
+                    s = h.get("selector")
+                if isinstance(s, str) and s:
+                    sel_bundles[s].add(b)
+        # 只收明确广告语义的整词 token（不含 toast/dialog/popup 这类泛 UI 词，避免误伤普通业务方法）
+        strong_ad_tokens = {"ad", "ads", "advert", "advertise", "advertising", "splash", "splashad",
+                            "interstitial", "bannerad", "nativead", "guanggao", "kaiping",
+                            "launchad", "openad", "startad"}
+        curated = curated_method_patterns()
+        probe = {"priorBySelector": {}, "patterns": curated, "hintMethodsByClass": {},
+                 "hintClassTypes": {}, "knownAdClasses": set(), "launchClasses": set(),
+                 "adPrefixes": [], "sdkExact": [], "sdkPrefixes": []}
+        candidates = [(s, len(bs)) for s, bs in sel_bundles.items() if len(bs) >= 2]
         candidates.sort(key=lambda x: (-x[1], x[0]))
-        for sel, support in candidates[:24]:
-            low = sel.lower().rstrip(":")
-            # 只收明确广告语义的 selector（按驼峰分词，避免 load/forward 等含 "oad" 的泛化方法污染）
-            if not (set(camel_tokens(sel)) & (COLLECTED_AD_CLASS_TOKENS | {"launchad", "openad", "startad", "kaiping"})):
+        for sel, support in candidates:
+            toks = im.infer_tokens(sel)
+            # 至少两个 token：load/show/view/setupViews 这类单词泛化 selector 不提炼
+            if not (toks & strong_ad_tokens) or len(toks) < 2 or len(toks) > 5:
                 continue
-            if im.hard_blocked(sel) or _is_close_or_dismiss(sel):
+            # 关闭/退出类动作、setter、硬黑名单不进跨 App 模式（Skip 它们会阻止广告关闭/破坏状态机）
+            if im.hard_blocked(sel) or _is_close_or_dismiss(sel) or im.is_setter_selector(sel):
                 continue
-            row = priors[sel]
-            act, vt, val = int(row[1]), int(row[2]), row[3]
+            row = priors.get(sel)
+            if row:
+                act, vt, val = int(row[1]), int(row[2]), row[3]
+            else:
+                # 仅出现在逆向 hookPairs、未进实测先验：只收加载/展示类 void 动作
+                if not (toks & {"load", "request", "fetch", "preload", "show", "present", "display"}):
+                    continue
+                act, vt, val = 1, 0, None
             if act == 1:
                 strategy, ret_chars = "skipVoid", ["v"]
             elif act == 0:
@@ -1526,15 +1555,25 @@ def build_cross_app_patterns(collected: Optional[Dict[str, Any]],
                 elif vt in (9, 1) and val == "[]":
                     strategy, ret_chars = "emptyArrayOrFilter", ["@"]
                 elif vt == 9 and val == "{}":
-                    strategy, ret_chars = "returnNilObject", ["@"]
+                    strategy, ret_chars = "returnEmptyDict", ["@"]
                 else:
                     strategy, ret_chars = "returnNilObject", ["@"]
             else:
                 continue
+            # 与既有策展模式同策略重复（策展模式分数更高、覆盖更全）不再重复物化
+            probe_ret = {"skipVoid": "v", "returnBoolNo": "B", "returnZero": "q"}.get(strategy, "@")
+            if any(im.match_pattern(pat, sel.lower(), toks, probe_ret, [], 0, False, probe)[0] > 0 and
+                   pat.get("strategy") == strategy for pat in curated):
+                continue
+            # 词元全匹配（tokensAll）而非裸子串：adModel 只匹配 token 含 ad+model 的 selector，
+            # 不会误伤 downloadModel / threadType / showAddressBook / downloadAdaptorType。
+            score = min(92, 80 + support)
             label = f"跨 App 复用 · {sel}（{support} 个 App 案例）"
-            add(f"xapp-ad-{re.sub(r'[^a-z0-9]+', '-', low)[:40]}",
-                label, strategy, [low], min(82, 64 + support), ret_chars, 2,
-                ["login", "pay", "purchase", "vip"])
+            add(f"xapp-ad-{re.sub(r'[^a-z0-9]+', '-', sel.lower().rstrip(':'))[:40]}",
+                label, strategy, [], score, ret_chars, max(2, min(3, sel.count(":"))),
+                ["login", "pay", "purchase", "vip", "set",
+                 "close", "closed", "dismiss", "remove", "destroy", "exit", "quit", "skip"],
+                tokens_all=sorted(toks))
     stats["cross_app_patterns"] = len(patterns)
     return patterns
 
@@ -1635,11 +1674,11 @@ def build_pack_unified_builtin(engine_pack: Dict[str, Any], jb_generic: Dict[str
     return {
         "format": PACK_FORMAT,
         "id": "flexing-smart-pack-cn",
-        "version": "2.5.0",
+        "version": "2.5.1",
         "title": "FLEXing 智能增强包（跨 App 通用知识 + 启动流程跳过 + 越狱检测复用）",
         "summary": (
             f"内置唯一整合包（0 条拦截规则、0 网络规则、0 按 App 约束）：① 跨 App 通用知识（{xapp_pats} 条 xapp-* 复用模式，"
-            f"含农行越狱检测形态抽象与 226 个 App 逆向的广告控制点家族，按真实类/方法签名命中即复用或发散推荐）与识别推理情报"
+            f"含农行越狱检测形态抽象与 226 个 App 逆向语料提炼的广告控制点模式，按真实类/方法签名命中即复用或发散推荐）与识别推理情报"
             f"（{priors} 个 selector 先验、{pats} 条方法模式、{len(hints)} 个 App 的 {hint_m_total} 条方法线索）及广告/开屏类画像、SDK 指纹；"
             f"② 启动流程跳过情报 launchFlow（{lf_pats} 条 adGate/stageEntry/homeTransition/completion 模式、{lf_profiles} 个精确 App 画像）；"
             "③ 通用越狱路径/scheme 特征与模板定义（不自动落盘、不绑定特定 App）。"
