@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -895,18 +896,40 @@ def main() -> int:
     actual_builtin = sorted(p.name for p in app_packs_dir.glob("*.fxpack"))
     check(actual_builtin == expected_builtin, f"App 内置 SmartPacks 应只有唯一 1 个整合包 {expected_builtin}，实际 {actual_builtin}")
 
-    # 确定性重建：完整重跑一次构建脚本，要求所有产物字节级一致，且内置目录无多余残留
-    snapshot_packs = {p.name: p.read_bytes() for p in fx_files}
-    snapshot_app = {p.name: p.read_bytes() for p in app_packs_dir.glob("*.fxpack")}
-    res2 = subprocess.run([sys.executable, str(HERE / "build_smartpacks.py")], capture_output=True, text=True)
-    check(res2.returncode == 0, f"build_smartpacks.py 重建失败：{res2.stderr}")
-    for name, blob in snapshot_packs.items():
-        check((packs_dir / name).exists() and (packs_dir / name).read_bytes() == blob, f"{name} 两次构建字节不一致")
-    check(sorted(p.name for p in app_packs_dir.glob("*.fxpack")) == actual_builtin,
-          "重建后 App 内置目录出现额外 .fxpack 文件")
-    for name, blob in snapshot_app.items():
-        check((app_packs_dir / name).exists() and (app_packs_dir / name).read_bytes() == blob,
-              f"内置 {name} 两次构建字节不一致")
+    installer = (ROOT / "Patches/FLEXingRuleInstaller.m").read_text(encoding="utf-8")
+    teardown = installer.split("- (void)_teardownAllModulesOnMain {", 1)[1].split("\n}", 1)[0]
+    check("self.lastAppliedViewRulesSignature = nil;" in teardown,
+          "停机清空视图规则后必须使签名失效，以便相同快照恢复时重新注册")
+
+    with tempfile.TemporaryDirectory(prefix="flex-fsi-smartpacks-") as tmp:
+        rebuild_root = Path(tmp)
+        (rebuild_root / "Shared").mkdir()
+        command = [sys.executable, str(HERE / "build_smartpacks.py"),
+                   "--project-root", tmp, "--abc-dir", str(ROOT / "_re_abc"),
+                   "--collected-intel", str(packs_dir / "collected_intel.json")]
+        rebuild_packs = rebuild_root / "Packs"
+        rebuild_app = rebuild_root / app_packs_dir.relative_to(ROOT)
+        outputs = [*(rebuild_packs / name for name in expected_builtin),
+                   *(rebuild_app / name for name in expected_builtin),
+                   rebuild_packs / "build-manifest.json",
+                   rebuild_root / "Shared/FLEXingBuiltInPackData.h"]
+        first = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+        check(first.returncode == 0, f"build_smartpacks.py 首次重建失败：{first.stderr}")
+        if first.returncode == 0:
+            check(sorted(p.name for p in rebuild_app.glob("*.fxpack")) == expected_builtin,
+                  "重建后 App 内置扩展包文件清单不一致")
+            for fp in fx_files:
+                check(gzip.decompress((rebuild_packs / fp.name).read_bytes()) == gzip.decompress(fp.read_bytes()),
+                      f"{fp.name} 重建与仓库版本的解压内容不一致")
+            snapshot = {path: path.read_bytes() for path in outputs}
+            for path in outputs:
+                path.unlink()
+            second = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+            check(second.returncode == 0, f"build_smartpacks.py 第二次重建失败：{second.stderr}")
+            if second.returncode == 0:
+                for path, blob in snapshot.items():
+                    check(path.is_file() and path.read_bytes() == blob,
+                          f"{path.relative_to(rebuild_root)} 同工具链两次重建字节不一致")
 
     forbidden_re = re.compile(r"破解|解锁vip|vip破解|解锁会员|终身会员|授权日期|licenseDate|isVip\b|vipLevel\b|isVIPValid", re.I)
     jb_scheme_re = re.compile(r"^[a-z0-9][a-z0-9+.-]*://$", re.I)
@@ -2443,7 +2466,7 @@ def main() -> int:
     postinst_src = (ROOT / "postinst").read_text(encoding="utf-8")
     check("flexing-smart-pack-cn" in postinst_src and "0.0.0-seeded" in postinst_src,
           "postinst 未预置内置整合包到共享 Preferences")
-    import tempfile, shutil
+    import shutil
     syn = subprocess.run(["bash", "-n", str(ROOT / "postinst")], capture_output=True, text=True)
     check(syn.returncode == 0, f"postinst shell 语法检查失败：{syn.stderr}")
     # 在沙箱工作区内模拟 postinst 全新安装预置段（改写 PREF_DIRS 与日志/权限命令，验证产出的 JSON 合法）

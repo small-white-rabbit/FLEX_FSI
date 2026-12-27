@@ -890,6 +890,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     [[FLEXingUnitEngine sharedEngine] uninstallAllRules];
     [[FLEXingViewEngine sharedEngine] unregisterAllDeferredRules];
     [[FLEXingViewEngine sharedEngine] uninstallAllPersistentRules];
+    self.lastAppliedViewRulesSignature = nil;
     [FLEXingNetworkAdBlocker setEnabled:NO hostKeywords:nil];
     // 独立网络规则引擎同步停机（撤销授权 / 全部卸载共用此清单）。
     [FLEXingNetworkFilterRuntime stop];

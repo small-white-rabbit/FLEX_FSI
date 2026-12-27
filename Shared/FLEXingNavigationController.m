@@ -8,9 +8,33 @@
 
 @interface FLEXingNavigationController () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UISwipeGestureRecognizer *navigationBarDismissSwipe;
+@property (nonatomic) BOOL tracedNavigationBarHide;
 @end
 
 @implementation FLEXingNavigationController
+
+- (void)traceNavigationBarHide:(BOOL)hidden animated:(BOOL)animated {
+    if (!hidden || self.tracedNavigationBarHide || !self.viewIfLoaded.window) return;
+    NSString *root = NSStringFromClass(self.viewControllers.firstObject.class);
+    if (![root isEqualToString:@"FLEXingGlobalAdScoutController"] &&
+        ![root isEqualToString:@"FLEXingNetworkMonitorController"]) return;
+    self.tracedNavigationBarHide = YES;
+    NSArray<NSString *> *stack = NSThread.callStackSymbols;
+    NSUInteger count = MIN(stack.count, 12);
+    FLEXingTraceLaunch(@"panel.nav.hide.request", [NSString stringWithFormat:
+        @"root=%@ animated=%d stack=%@", root, animated,
+        [[stack subarrayWithRange:NSMakeRange(0, count)] componentsJoinedByString:@" | "]]);
+}
+
+- (void)setNavigationBarHidden:(BOOL)hidden animated:(BOOL)animated {
+    [self traceNavigationBarHide:hidden animated:animated];
+    [super setNavigationBarHidden:hidden animated:animated];
+}
+
+- (void)setNavigationBarHidden:(BOOL)hidden {
+    [self traceNavigationBarHide:hidden animated:NO];
+    [super setNavigationBarHidden:hidden];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
