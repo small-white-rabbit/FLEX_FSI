@@ -28,7 +28,7 @@ BAD_PREFIXES = [
     "settransform", "setuserinteractionenabled", "setcontentmode", "setopaque",
     "addsubview", "insertsubview", "removefromsuperview", "bringsubviewtofront", "sendsubviewtoback",
     "layout", "drawrect", "setneeds", "sizetofit", "awake", "encode", "initwith",
-    "viewdid", "viewwill", "willmoveto", "didmoveto", "willtransition",
+    "loadview", "viewdid", "viewwill", "willmoveto", "didmoveto", "willtransition",
     "setdelegate", "setdatasource", "constraintsvisualformat", "addconstraint", "removeconstraint",
     "observevalue", "willchangevalue", "didchangevalue",
     "methodsignature", "forwardinvocation", "resolvesinstance", "resolveinstance",
@@ -800,6 +800,27 @@ def is_exit_critical_callback(cls_name: str, sel: str) -> bool:
     return False
 
 
+LAUNCH_SHOW_ENTRY_TOKENS = (
+    "startad", "launchad", "splashad", "splashview", "kaipingad", "openscreenad", "startsplash",
+)
+LAUNCH_SHOW_ENTRY_VERBS = ("show", "present", "display", "load", "start", "request", "prepare")
+
+
+def is_launch_show_entry(sel: str) -> bool:
+    """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry 严格对齐（纯子串口径）。
+
+    识别与宿主启动状态机耦合的开屏展示/请求入口（showStartADView / loadStartAdInfo /
+    showLaunchAd / showSplashAd 等）：无条件 Skip 会砍掉广告显示却不驱动结束回调，
+    启动图常驻、卡在开屏 logo。setupLaunchAd 属构建期安全 Skip 点，不在此列。
+    """
+    if not isinstance(sel, str) or len(sel) < 8:
+        return False
+    low = sel.lower()
+    if not any(t in low for t in LAUNCH_SHOW_ENTRY_TOKENS):
+        return False
+    return any(v in low for v in LAUNCH_SHOW_ENTRY_VERBS)
+
+
 def is_setter_selector(sel: str) -> bool:
     """与 ObjC FLEXingLaunchAdTerminatorSelectorIsSetterName 一致：set 前缀 + 第 4 字符大写。
 
@@ -871,6 +892,7 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
         # 与 ObjC 出口门禁一致：只拦泛化 Skip（精确 matched_hint 是已验证线索，豁免）。
         if matched_hint is None and pl[0] == ACT_SKIP and (
             is_exit_critical_callback(cls_name, sel) or is_setter_selector(sel)
+            or is_launch_show_entry(sel)
         ):
             return None
         return {

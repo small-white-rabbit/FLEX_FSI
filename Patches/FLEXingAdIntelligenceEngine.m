@@ -242,7 +242,7 @@ static BOOL FLEXingInferHardBlocked(NSString *sel, NSSet<NSString *> *tokens, NS
             @"settransform", @"setuserinteractionenabled", @"setcontentmode", @"setopaque",
             @"addsubview", @"insertsubview", @"removefromsuperview", @"bringSubviewToFront", @"sendSubviewToBack",
             @"layout", @"drawrect", @"setneeds", @"sizetofit", @"awake", @"encode", @"initwith",
-            @"viewdid", @"viewwill", @"willmoveto", @"didmoveto", @"willtransition",
+            @"loadview", @"viewdid", @"viewwill", @"willmoveto", @"didmoveto", @"willtransition",
             @"setdelegate", @"setdatasource", @"constraintsvisualformat", @"addconstraint", @"removeconstraint",
             @"observevalue", @"willchangevalue", @"didchangevalue",
             @"methodsignature", @"forwardinvocation", @"resolvesinstance", @"resolveinstance",
@@ -1426,7 +1426,8 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
     // 不在此拦截；信息流有效的 didFinishLoad 数据分发拦截也不在此列。与 inference_mirror make_sug 一致。
     if (matchedHint == nil && plan.action == FLEXingRuleActionSkip &&
         (FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(clsName, selector) ||
-         FLEXingLaunchAdTerminatorSelectorIsSetterName(selector))) {
+         FLEXingLaunchAdTerminatorSelectorIsSetterName(selector) ||
+         FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector))) {
         return nil;
     }
 

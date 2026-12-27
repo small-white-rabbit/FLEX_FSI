@@ -524,7 +524,7 @@ static BOOL FLEXingSuggestionSelectorUnsafe(NSString *selector) {
         @"init", @"shared", @"default", @"dealloc", @"cxx_destruct",
         @"setdelegate", @"setframe", @"sethidden", @"setalpha", @"setuserinteraction",
         @"addsubview", @"removefromsuperview", @"layoutsubviews", @"didmoveto",
-        @"awakefromnib", @"encodewith", @"copywithzone", @"isEqual",
+        @"awakefromnib", @"encodewith", @"copywithzone", @"loadview", @"isEqual",
         @"description", @"hash", @"class", @"superclass"
     ];
     for (NSString *b in blocked) {
@@ -673,6 +673,10 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
 
     switch (ret) {
         case 'v':
+            // 开屏展示/请求入口（showStartADView / loadStartAdInfo 等）与宿主启动状态机耦合：
+            // 无条件 Skip 会砍掉广告显示却不触发结束回调，启动图永久残留、卡在开屏 logo。
+            // 这类方法改由请求/配置层改写、倒计时归零或带 homeTransition 兜底的 launchFlow 处理。
+            if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;
             s.action = FLEXingRuleActionSkip;
             s.valueType = FLEXingRuleValueTypeVoid;
             s.value = nil;

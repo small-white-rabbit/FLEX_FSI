@@ -67,6 +67,15 @@ BOOL FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction(void);
 BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString * _Nullable className,
                                                               NSString * _Nullable selector);
 
+/// 判定 selector 是否属于「开屏/启动广告展示入口」（showStartADView / loadStartAdInfo /
+/// showLaunchAd / showSplashAd 等与宿主启动状态机耦合的 void 展示/请求动作）。
+/// 无条件 Skip 它们只会砍掉「显示广告」前半段，却不驱动「结束回调 → 移除启动图 → 进主页」
+/// 后半段：用户实测加入 GBAdManager.showStartADView: 的 Skip 规则后直接卡在开屏 logo。
+/// 这类方法的 ADS 自动 Skip 建议一律禁止生成、存量规则安装时安全停用；
+/// 要用也是请求/配置层改写、倒计时归零，或带窗口预算与 homeTransition 兜底的 launchFlow。
+/// 纯字符串判定，与 tools/inference_mirror.py 的 is_launch_show_entry 严格对齐。
+BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString * _Nullable selector);
+
 /// 判定 selector 是否为「关闭/退出类动作」（adClose / closeAd / dismissAd / adDismiss / closeSplashAd /
 /// splashAdClosed: / onSplashAdClose / adViewDidDismissScreen: / handleSkipVideo / skipAd /
 /// removeAdView / destroySplashView / forceQuit 等）：跳过或改写返回值会阻止广告关闭流程执行，

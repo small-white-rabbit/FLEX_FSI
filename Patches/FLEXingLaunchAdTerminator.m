@@ -2001,6 +2001,30 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsSetterName(NSString *selector) {
     return (c >= 'A' && c <= 'Z');
 }
 
+BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString *selector) {
+    if (selector.length < 8) return NO;
+    NSString *lower = selector.lowercaseString;
+    static NSArray<NSString *> *launchTokens;
+    static NSArray<NSString *> *entryVerbs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        launchTokens = @[@"startad", @"launchad", @"splashad", @"splashview",
+                         @"kaipingad", @"openscreenad", @"startsplash"];
+        // 只认展示/请求/加载编排动词：setupLaunchAd 属于「构建期」安全 Skip 点，不在此列。
+        entryVerbs = @[@"show", @"present", @"display", @"load", @"start",
+                       @"request", @"prepare"];
+    });
+    BOOL launchNamed = NO;
+    for (NSString *t in launchTokens) {
+        if ([lower containsString:t]) { launchNamed = YES; break; }
+    }
+    if (!launchNamed) return NO;
+    for (NSString *v in entryVerbs) {
+        if ([lower containsString:v]) return YES;
+    }
+    return NO;
+}
+
 #pragma mark - 规则隐藏标记
 
 static const void *kFLEXingLATHiddenByRuleKey = &kFLEXingLATHiddenByRuleKey;
