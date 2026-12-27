@@ -2117,8 +2117,18 @@ def main() -> int:
     scout_trace_src = (ROOT / "Patches/FLEXingGlobalAdScoutController.m").read_text(encoding="utf-8")
     check("ads.scan.begin" in scout_trace_src and "ads.scan.stage.begin" in scout_trace_src and
           "ads.scan.stage.done" in scout_trace_src and "ads.scan.end" in scout_trace_src and
-          "ads.scan.prefetch.done" in scout_trace_src,
+          "ads.scan.prefetch.done" in scout_trace_src and
+          "ads.scan.filter" in scout_trace_src and "ads.scan.methods" in scout_trace_src,
           "ADS 扫描阶段缺少 trace 埋点（打开 ADS 卡死时无法定位卡在哪个阶段）")
+    # 实测（3.10.13 trace）：ads.scan.end 在 1.7s 内正常结束，卡死发生在扫描收尾的
+    # UI 刷新阶段。收尾各步与清扫落盘必须逐步埋点，trace 最后一行即卡住位置。
+    for step_marker in ('ads.finish.step", @"1.refreshApplied"', 'ads.finish.step", @"2.evidence"',
+                        'ads.finish.step", @"3.defaultSelection"', 'ads.finish.step", @"4.reloadData"',
+                        'ads.finish.step", @"5.cleanButton"', 'ads.finish.step", @"6.summary"',
+                        'ads.finish.step", @"7.done"', 'ads.clean.begin', 'ads.clean.save',
+                        'ads.clean.saved', 'ads.clean.end', 'ads.header.layout.loop'):
+        check(step_marker in scout_trace_src,
+              f"ADS 收尾/清扫/header 布局缺少埋点：{step_marker}")
     # 打开 ADS 卡死：阶段 3 的全类扫描（全局扫描 / 扩展包推理 / 摇一摇专项）原本同步跑在
     # 主线程，整页无响应且「停止」点不动。必须改为后台队列预取，回主线程只做视图相关合并。
     check("methodPointPrefetching" in scout_trace_src and

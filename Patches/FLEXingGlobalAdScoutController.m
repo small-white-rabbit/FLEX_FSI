@@ -6310,6 +6310,13 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     label.frame = CGRectMake(16, 10, textWidth, labelHeight);
     container.frame = CGRectMake(0, 0, safeWidth, labelHeight + 20.0);
     // 只有确实变化时才重新赋值，触发 tableView 重算 header 高度。
+    // 布局环检测：正常扫描期间最多十几次赋值；若超过阈值说明 header 布局在互相触发，
+    // 写一条 trace 方便定位「打开 ADS 后界面卡死、按钮无响应」。
+    static NSInteger sHeaderAssignCount = 0;
+    sHeaderAssignCount++;
+    if (sHeaderAssignCount == 200) {
+        FLEXingTraceLaunch(@"ads.header.layout.loop", @"tableHeaderView assigned 200 times");
+    }
     self.tableView.tableHeaderView = container;
 }
 
@@ -6884,6 +6891,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     // 简单开关型 App 用 isShowingStartAD 返回 NO / setShowingStartAD: 写 NO 关广告有效，
     // 不能按 selector 名一刀切（用户反馈无条件排除会砍掉大量有效建议）。
     // 先做便宜的字符串判定，再查类级链路（有缓存），避免每个候选都枚举类方法导致卡顿。
+    NSUInteger preSafeCount = suggestions.count;
     NSMutableArray<FLEXingAdControlSuggestion *> *safeSuggestions = [NSMutableArray array];
     for (FLEXingAdControlSuggestion *candidate in suggestions) {
         if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector) ||
@@ -6896,6 +6904,10 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         [safeSuggestions addObject:candidate];
     }
     suggestions = safeSuggestions;
+    FLEXingTraceLaunch(@"ads.scan.filter",
+        [NSString stringWithFormat:@"merged=%lu safe=%lu inferred=%lu motion=%lu",
+         (unsigned long)preSafeCount, (unsigned long)suggestions.count,
+         (unsigned long)packInferred.count, (unsigned long)motionSuggestions.count]);
 
     NSMutableDictionary<NSString *, FLEXingGlobalAdMethodGroup *> *groupByClass =
         [NSMutableDictionary dictionary];
@@ -6923,6 +6935,18 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
             }
             return [a.className compare:b.className];
         }];
+    {
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        for (FLEXingGlobalAdMethodGroup *group in self.methodGroups) {
+            if (parts.count >= 24) break;
+            [parts addObject:[NSString stringWithFormat:@"%@:%lu", group.className,
+                              (unsigned long)group.suggestions.count]];
+        }
+        FLEXingTraceLaunch(@"ads.scan.methods",
+            [NSString stringWithFormat:@"groups=%lu list=%@",
+             (unsigned long)self.methodGroups.count,
+             [parts componentsJoinedByString:@","]]);
+    }
     self.scanStage = FLEXingScoutStageStaticClasses;
 }
 
@@ -7668,15 +7692,21 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         if (group.conflicted) self.countConflict++;
     }
 
+    FLEXingTraceLaunch(@"ads.finish.step", @"1.refreshApplied");
     [self _refreshAppliedState];
+    FLEXingTraceLaunch(@"ads.finish.step", @"2.evidence");
     @try { [self _rebuildEvidenceRows]; } @catch (__unused NSException *exception) { self.evidenceRows = @[]; }
+    FLEXingTraceLaunch(@"ads.finish.step", @"3.defaultSelection");
     [self _applyDefaultSelection];
+    FLEXingTraceLaunch(@"ads.finish.step", @"4.reloadData");
     [self.tableView reloadData];
+    FLEXingTraceLaunch(@"ads.finish.step", @"5.cleanButton");
     [self _updateCleanButton];
-
+    FLEXingTraceLaunch(@"ads.finish.step", @"6.summary");
     NSString *summary = [self _scanSummaryText];
     [self _setHeaderText:reason.length > 0
         ? [NSString stringWithFormat:@"%@\n%@", reason, summary] : summary];
+    FLEXingTraceLaunch(@"ads.finish.step", @"7.done");
 
     if (self.groups.count == 0 && self.methodGroups.count == 0 &&
         self.staticGroups.count == 0 && !self.didShowEmptyAlert) {
@@ -9142,6 +9172,8 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
 
 - (void)_cleanSelected {
     NSArray<NSIndexPath *> *selected = self.tableView.indexPathsForSelectedRows;
+    FLEXingTraceLaunch(@"ads.clean.begin",
+        [NSString stringWithFormat:@"selected=%lu", (unsigned long)selected.count]);
     if (selected.count == 0) {
         [self _showAlertWithTitle:@"未选择"
                           message:@"请先勾选要清扫的广告类或控制点。"
@@ -9442,10 +9474,14 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
     }
 
     BOOL saved = YES;
+    FLEXingTraceLaunch(@"ads.clean.save",
+        [NSString stringWithFormat:@"newRules=%lu existing=%ld unsupported=%ld",
+         (unsigned long)rulesToSave.count, (long)skippedExisting, (long)skippedUnsupported]);
     if (rulesToSave.count > 0) {
         NSError *error = nil;
         saved = [[FLEXingRuleStore sharedStore] saveLocalRulesMerged:rulesToSave error:&error];
     }
+    FLEXingTraceLaunch(@"ads.clean.saved", saved ? @"ok" : @"failed");
     // 保存成功后立刻按 store 内存快照重算「已加入」状态（saveLocalRulesMerged 已在锁内
     // 更新内存表，不依赖 0.15s 后的热重载通知），保证原列表马上出现「已加入 / 已停用」变化。
     [self _refreshAppliedState];
@@ -9462,6 +9498,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
     // 页头摘要与分区标题里的「已加入 N」同步刷新，不能只刷新行。
     [self _setHeaderText:[self _scanSummaryText]];
     [[FLEXingRuleInstaller sharedInstaller] reloadRules];
+    FLEXingTraceLaunch(@"ads.clean.end", @"reloaded");
 
     NSString *skipResult = [self _adSkipFallbackEnabled]
         ? [NSString stringWithFormat:@"（备用跳过已开：关闭方法 %ld 次 / 跳过控件 %ld 次，失败均隐藏兜底）",
