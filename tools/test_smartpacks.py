@@ -1957,6 +1957,16 @@ def main() -> int:
           "for (NSString *bundleID in [[FLEXingNetworkRuleStore sharedStore] allScopedBundleIdentifiers] ?: @[])" in loader_m and
           "name:FLEXingNetworkRuleStoreDidChangeNotification object:nil];" in loader_m,
           "只有网络规则的 App 未按「任一规则即可」进入测试台滚轮 / 首页 / 应用选择 / 图标缓存")
+    # 应用加载已启用但没有任何方法规则 / 专属网络规则的 App：默认受全局网络规则影响，
+    # 也必须进入测试台滚轮与搜索候选；启用集合变化（规则未变）时返回测试台要重建滚轮。
+    cfg_h = (ROOT / "Shared/FLEXingConfig.h").read_text(encoding="utf-8")
+    cfg_m = (ROOT / "Shared/FLEXingConfig.m").read_text(encoding="utf-8")
+    check("NSArray<NSString *> *FLEXingEnabledBundleIdentifiers(void);" in cfg_h and
+          "NSArray<NSString *> *FLEXingEnabledBundleIdentifiers(void) {" in cfg_m and
+          "for (NSString *bundleID in FLEXingEnabledBundleIdentifiers() ?: @[])" in patch_list_m and
+          "BOOL enabledBundlesChanged = !(self.lastBuiltEnabledBundleFingerprint == enabledFingerprint ||" in patch_list_m and
+          "self.lastBuiltEnabledBundleFingerprint = [self _enabledBundleFingerprint];" in patch_list_m,
+          "应用加载已启用但无规则的 App 未进入测试台滚轮 / 搜索（全局网络规则下搜不到回归）")
     check("[header systemLayoutSizeFittingSize:" not in patch_list_m and
           "- (CGFloat)headerHeightForWidth:(CGFloat)width" in patch_list_m and
           "- (void)updateHeaderHeightIfNeeded" in patch_list_m and

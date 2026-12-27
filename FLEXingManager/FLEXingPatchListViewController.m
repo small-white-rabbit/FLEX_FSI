@@ -345,6 +345,9 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 /// 上次重建时的规则内容指纹。必须用指纹而不是对象比较：store 返回的是同一批对象，
 /// 原地改置顶等字段后两个数组内容恒等，会被误判为「没变化」而跳过重排。
 @property (nonatomic, copy) NSString *lastBuiltRulesFingerprint;
+/// 上次重建时的「应用加载」启用集合指纹：启用 / 取消 App 不产生规则变化，
+/// 但会改变测试台滚轮候选（启用但无规则的 App 也要能搜索 / 切换）。
+@property (nonatomic, copy) NSString *lastBuiltEnabledBundleFingerprint;
 // 长按分组头拖动排序
 @property (nonatomic, strong) UILongPressGestureRecognizer *sectionReorderGesture;
 @property (nonatomic, copy) NSString *draggingSectionBundleID;
@@ -442,6 +445,7 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 - (void)switchToBundleFromAppSearch:(NSString *)bundleID;
 - (NSArray<NSDictionary *> *)_appSearchHitsForQuery:(NSString *)query;
 - (BOOL)_hasAppSearchSection;
+- (NSString *)_enabledBundleFingerprint;
 - (NSInteger)_ruleSectionIndexForTableSection:(NSInteger)tableSection;
 - (NSDictionary *)_ruleGroupForTableSection:(NSInteger)tableSection;
 - (UIImage *)wheelIconForBundle:(NSString *)bundleID displayName:(NSString *)name;
@@ -1510,6 +1514,12 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     return self.appSearchHits.count > 0;
 }
 
+/// 应用加载勾选项指纹：只用于判断是否需要重建滚轮（启用 / 取消 App 时方法规则可能完全没变）。
+- (NSString *)_enabledBundleFingerprint {
+    NSArray<NSString *> *bundles = FLEXingEnabledBundleIdentifiers() ?: @[];
+    return [bundles componentsJoinedByString:@"|"];
+}
+
 - (NSInteger)_ruleSectionIndexForTableSection:(NSInteger)tableSection {
     if (![self _hasAppSearchSection]) return tableSection;
     return tableSection == 0 ? NSNotFound : tableSection - 1;
@@ -1543,6 +1553,15 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (![ruleBundles containsObject:scope]) {
             [ruleBundles addObject:scope];
             [ruleOrder addObject:scope];
+        }
+    }
+    // 「应用加载」里已启用的 App 即使没有任何方法规则 / 专属网络规则也要进滚轮：
+    // 它们默认受全局网络规则影响，测试台必须能搜索到并切换过去查看 / 启停网络规则。
+    for (NSString *bundleID in FLEXingEnabledBundleIdentifiers() ?: @[]) {
+        if (![bundleID isKindOfClass:NSString.class] || bundleID.length == 0) continue;
+        if (![ruleBundles containsObject:bundleID]) {
+            [ruleBundles addObject:bundleID];
+            [ruleOrder addObject:bundleID];
         }
     }
 
@@ -1708,7 +1727,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
     // 从详情返回时，如果规则内容、选中 App、搜索词都没变，就不要 reloadData：
     // reloadData + tableHeaderView 重新拟合是返回跳动的根源。
-    BOOL contextSame = self.sections != nil &&
+    NSString *enabledFingerprint = [self _enabledBundleFingerprint];
+    BOOL enabledBundlesChanged = !(self.lastBuiltEnabledBundleFingerprint == enabledFingerprint ||
+        [self.lastBuiltEnabledBundleFingerprint isEqualToString:enabledFingerprint]);
+    BOOL contextSame = !enabledBundlesChanged && self.sections != nil &&
         (self.lastBuiltSelectedBundleID == self.selectedBundleID ||
          [self.lastBuiltSelectedBundleID isEqualToString:self.selectedBundleID]) &&
         (self.lastBuiltQuery == self.query ||
@@ -2111,6 +2133,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         FLEXingRuleChangeFingerprint([[FLEXingRuleStore sharedStore] allLocalRules] ?: @[]);
     self.lastBuiltSelectedBundleID = self.selectedBundleID;
     self.lastBuiltQuery = self.query;
+    self.lastBuiltEnabledBundleFingerprint = [self _enabledBundleFingerprint];
     [self updateSummary];
     [self syncNetworkRulesChild];
 }

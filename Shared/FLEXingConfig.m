@@ -1086,6 +1086,22 @@ BOOL FLEXingIsBundleEnabled(NSString *bundleIdentifier) {
     return [enabled respondsToSelector:@selector(boolValue)] ? enabled.boolValue : NO;
 }
 
+NSArray<NSString *> *FLEXingEnabledBundleIdentifiers(void) {
+    NSDictionary *applications = FLEXingApplicationsDictionary();
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (id key in applications) {
+        if (![key isKindOfClass:NSString.class] || [(NSString *)key length] == 0) continue;
+        id settings = applications[key];
+        if (![settings isKindOfClass:NSDictionary.class]) continue;
+        id enabled = settings[FLEXingEnabledKey];
+        if ([enabled respondsToSelector:@selector(boolValue)] && [enabled boolValue]) {
+            [result addObject:key];
+        }
+    }
+    [result sortUsingSelector:@selector(compare:)];
+    return [result copy];
+}
+
 BOOL FLEXingShouldAutoShowBundle(NSString *bundleIdentifier) {
     NSDictionary *settings = FLEXingSettingsForBundle(bundleIdentifier);
     NSNumber *autoShow = settings[FLEXingAutoShowKey];

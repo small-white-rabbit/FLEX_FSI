@@ -95,6 +95,9 @@ NSTimeInterval FLEXingProcessElapsedSinceLaunch(void);
 NSMutableDictionary *FLEXingLoadMutablePreferences(void);
 NSDictionary *FLEXingSettingsForBundle(NSString *bundleIdentifier);
 BOOL FLEXingIsBundleEnabled(NSString *bundleIdentifier);
+/// 应用加载页已勾选启用（Applications[bundleID].Enabled == YES）的 bundleID 列表（按 bundleID 排序）。
+/// 即使没有方法规则 / 专属网络规则，这些 App 也会受全局网络规则影响，测试台需要保留入口。
+NSArray<NSString *> *FLEXingEnabledBundleIdentifiers(void);
 BOOL FLEXingShouldAutoShowBundle(NSString *bundleIdentifier);
 BOOL FLEX4BetaGlobalAutoShowEnabled(void);
 NSString *FLEXingAdjustmentsForBundle(NSString *bundleIdentifier);
