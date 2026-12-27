@@ -68,14 +68,22 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsExitCriticalCallback(NSString * _Nullabl
                                                               NSString * _Nullable selector);
 
 /// 判定 selector 是否属于「开屏/启动广告展示入口及状态 setter」（showStartADView /
-/// setShowingStartADView: / loadStartAdInfo / showLaunchAd / showSplashAd 等与宿主启动
-/// 状态机耦合的展示/请求/开关动作）。无条件 Skip 或把展示开关写成 NO 只会砍掉「显示广告」
-/// 前半段，却不驱动「结束回调 → 移除启动图 → 进主页」后半段：用户实测加入
-/// GBAdManager.showStartADView: 或 setShowingStartADView: 规则后直接卡在开屏 logo。
-/// 这类方法的 ADS 自动建议一律禁止生成、存量规则安装时安全停用；
-/// 要用也是请求/配置层改写、倒计时归零，或带窗口预算与 homeTransition 兜底的 launchFlow。
+/// setShowingStartADView: / loadStartAdInfo / showLaunchAd / showSplashAd 等）。
+/// 这只是「入口候选」标记，不等于一定危险：是否要排除，必须再结合
+/// FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 判断该类是否处于完整启动状态机链路。
 /// 纯字符串判定，与 tools/inference_mirror.py 的 is_launch_show_entry 严格对齐。
 BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString * _Nullable selector);
+
+/// 判定目标类（含最多 4 层父类链）是否具备完整的启动广告状态机链路特征：
+/// 同类上除展示/请求入口外，还同时存在「计时/跳过」「收尾/撤容器/进主页」「请求/加载」
+/// 三类伴随信号中的至少两类（如淘股吧 GBAdManager 同时有 loadStartAdInfo、
+/// adTimerOperate:、pressDismissBtn:、removeAdContainerView:）。
+/// 只有这类耦合链路上，无条件 Skip 展示入口或把展示开关写 NO 才会打断
+/// 「结束回调 → 移除启动图 → 进主页」而卡在开屏 logo；简单开关型 App（类上只有
+/// isShowingStartAD / setShowingStartAD:、没有收尾链路）用 ReturnValue NO / SetArgument NO
+/// 就能干净关掉启动广告，不应被一刀切排除。
+/// 只读 class_copyMethodList，不触发 +initialize，无副作用。
+BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString * _Nullable className);
 
 /// 判定 selector 是否为「关闭/退出类动作」（adClose / closeAd / dismissAd / adDismiss / closeSplashAd /
 /// splashAdClosed: / onSplashAdClose / adViewDidDismissScreen: / handleSkipVideo / skipAd /

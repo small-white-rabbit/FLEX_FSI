@@ -809,10 +809,12 @@ LAUNCH_SHOW_ENTRY_VERBS = ("show", "present", "display", "load", "start", "reque
 def is_launch_show_entry(sel: str) -> bool:
     """与 ObjC FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry 严格对齐（纯子串口径）。
 
-    识别与宿主启动状态机耦合的开屏展示/请求入口及状态 setter（showStartADView /
-    setShowingStartADView: / loadStartAdInfo / showLaunchAd / showSplashAd 等）：
-    无条件 Skip 或把展示开关写成 NO 只会砍掉广告显示，却不驱动结束回调与启动图移除，
-    卡在开屏 logo。setupLaunchAd 属构建期安全 Skip 点，不在此列。
+    识别开屏展示/请求入口及状态 setter（showStartADView / setShowingStartADView: /
+    loadStartAdInfo / showLaunchAd / showSplashAd 等）的「入口候选」标记；
+    是否真的与宿主启动状态机耦合，须再结合 launch_state_machine_signals /
+    ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 的类方法链路证据。
+    无条件 Skip 入口任何 App 都不自动推荐；ReturnValue/SetArgument 只排除耦合链路类，
+    简单开关型 App 靠这两条关广告有效。setupLaunchAd 属构建期安全 Skip 点，不在此列。
     """
     if not isinstance(sel, str) or len(sel) < 8:
         return False
@@ -820,6 +822,33 @@ def is_launch_show_entry(sel: str) -> bool:
     if not any(t in low for t in LAUNCH_SHOW_ENTRY_TOKENS):
         return False
     return any(v in low for v in LAUNCH_SHOW_ENTRY_VERBS)
+
+
+LAUNCH_SM_TIMER = ("timer", "countdown", "dismissbtn", "skiptime", "timeout", "tick", "duration")
+LAUNCH_SM_FINISH = ("removead", "removesplash", "destroysplash", "hidesplash", "close",
+                    "finish", "complete", "enterapp", "enterhome", "cleanup")
+LAUNCH_SM_REQUEST = ("loadstartad", "request", "fetch", "preload", "loadad", "loadsplash")
+
+
+def launch_state_machine_signals(methods) -> dict:
+    """与 ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine 严格对齐的纯函数判据。
+
+    同类方法清单里「计时/跳过」「收尾/撤容器/进主页」「请求/加载」三类伴随信号
+    命中 >=2 类时，认定该类处于完整启动状态机链路（coupled=True）：
+    此时 Skip 展示入口或把展示开关写 NO 会打断结束回调、卡在开屏 logo。
+    简单开关型 App（只有 isShowingStartAD / setShowingStartAD: 等）coupled=False，
+    允许用 ReturnValue NO / SetArgument NO 干净关闭启动广告。
+    """
+    lows = [str(m).lower() for m in (methods or [])]
+    timer = any(any(t in s for t in LAUNCH_SM_TIMER) for s in lows)
+    finish = any(any(t in s for t in LAUNCH_SM_FINISH) for s in lows)
+    request = any(any(t in s for t in LAUNCH_SM_REQUEST) for s in lows)
+    return {
+        "timer": timer,
+        "finish": finish,
+        "request": request,
+        "coupled": int(timer) + int(finish) + int(request) >= 2,
+    }
 
 
 def is_setter_selector(sel: str) -> bool:
@@ -896,9 +925,9 @@ def evaluate_method(model: Dict[str, Any], cls_name: str, sel: str, enc: str,
             or is_launch_show_entry(sel)
         ):
             return None
-        # 开屏展示状态 setter 的泛化改写与 Skip 是一体两面（setShowingStartADView: 写 NO 同样卡启动图）
-        if matched_hint is None and pl[0] == ACT_SET_ARG and is_launch_show_entry(sel):
-            return None
+        # SetArgument/ReturnValue 是否排除取决于运行期类是否具备完整启动状态机链路
+        # （ObjC FLEXingLaunchAdTerminatorClassHasLaunchStateMachine）；离线镜像无类表，
+        # 不对泛化改写一刀切，以免误伤靠 isShowingStartAD / setShowingStartAD: 关广告的 App。
         return {
             "className": cls_name,
             "selector": sel,

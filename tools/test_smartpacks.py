@@ -2047,7 +2047,9 @@ def main() -> int:
     # 的 Skip 规则或 setShowingStartADView: / setShowingStartAD: 的开关改写后，广告不显示但
     # 宿主「结束回调 → 移除启动图 → 进主页」链条也不走，直接卡在开屏 logo（采集 537ms 正常
     # 完成，非死锁）；同批 ADViewController.loadView 被 Skip 又打断了页面生命周期。
-    # 这几类入口必须在生成侧（Skip / ReturnValue / SetArgument）与存量安装门禁全链路拦住。
+    # 分级保护（不按 selector 名一刀切）：无条件 Skip 展示入口一律排除；
+    # ReturnValue/SetArgument 改写开关只排除「具备完整启动状态机链路」的类，
+    # 简单开关型 App 用 isShowingStartAD 返回 NO / setShowingStartAD: 写 NO 关广告仍要放行。
     for launch_sel in ("showStartADView:", "setShowingStartADView:", "setShowingStartAD:",
                        "loadStartAdInfo", "showLaunchAd", "showSplashAd"):
         check(im.is_launch_show_entry(launch_sel),
@@ -2055,22 +2057,36 @@ def main() -> int:
     for safe_sel in ("setupLaunchAd", "loadAd", "showAd", "showJailbreakAlert"):
         check(not im.is_launch_show_entry(safe_sel),
               f"开屏展示入口判据误伤构建期/普通广告方法：{safe_sel}")
+    taoguba_gb_ad_manager = ["loadStartAdInfo", "showStartADView:", "adTimerOperate:",
+                             "pressDismissBtn:", "removeAdContainerView:",
+                             "isShowingStartAD", "setShowingStartAD:"]
+    simple_switch_class = ["isShowingStartAD", "setShowingStartAD:", "showStartADView:"]
+    check(im.launch_state_machine_signals(taoguba_gb_ad_manager)["coupled"] is True,
+          "淘股吧 GBAdManager 具备完整启动链路，应判定为 coupled")
+    check(im.launch_state_machine_signals(simple_switch_class)["coupled"] is False,
+          "简单开关型类没有收尾链路，不得误判为 coupled（否则误伤靠开关关广告的 App）")
     for lifecycle_sel in ("loadView", "loadViewIfNeeded"):
         check(im.hard_blocked(lifecycle_sel), f"UIViewController 生命周期方法未进硬黑名单：{lifecycle_sel}")
     check(not im.hard_blocked("loadAd:") and not im.hard_blocked("showSplashAd"),
           "loadView 硬排除误伤正常广告方法")
     check("FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry" in lat_h and
+          "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine" in lat_h and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry" in lat_m_src and
+          "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine" in lat_m_src and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector)" in ue_m and
+          "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(rule.className)" in ue_m and
           "rule.action == FLEXingRuleActionSetArgument || rule.action == FLEXingRuleActionReturnValue" in ue_m and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;" in heur_m_src and
+          "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className)" in heur_m_src and
           "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)" in eng_m_txt and
+          "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName)" in eng_m_txt and
           "plan.action == FLEXingRuleActionSetArgument &&" in eng_m_txt and
-          "FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector)" in scout_m_src and
+          "FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(candidate.className)" in scout_m_src and
+          "candidate.action == FLEXingRuleActionSkip) continue;" in scout_m_src and
           "is_launch_show_entry(sel)" in mirror_src and
-          "pl[0] == ACT_SET_ARG and is_launch_show_entry(sel)" in mirror_src and
-          "def is_launch_show_entry" in mirror_src,
-          "开屏展示入口/状态 setter 保护未在安装门禁 / 启发式 / 推理引擎 / Scout / Python 镜像全链路同步")
+          "def is_launch_show_entry" in mirror_src and
+          "def launch_state_machine_signals" in mirror_src,
+          "开屏链路分级保护未在安装门禁 / 启发式 / 推理引擎 / Scout / Python 镜像全链路同步")
     check('@"loadview"' in eng_m_txt and '"loadview"' in mirror_src and '@"loadview"' in heur_m_src,
           "loadView 生命周期硬排除未在推理引擎 / Python 镜像 / 启发式同步")
     embedded_pack = json.loads(gzip.decompress(embedded))

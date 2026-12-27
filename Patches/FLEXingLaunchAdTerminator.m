@@ -2025,6 +2025,48 @@ BOOL FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(NSString *selector) {
     return NO;
 }
 
+BOOL FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(NSString *className) {
+    if (className.length == 0) return NO;
+    Class cls = objc_getClass(className.UTF8String);
+    if (!cls) return NO;
+    NSMutableSet<NSString *> *selectors = [NSMutableSet set];
+    Class cur = cls;
+    for (int depth = 0; cur && depth < 4; depth++) {
+        unsigned int count = 0;
+        Method *list = class_copyMethodList(cur, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            SEL s = method_getName(list[i]);
+            if (s) [selectors addObject:NSStringFromSelector(s)];
+        }
+        free(list);
+        cur = class_getSuperclass(cur);
+        if (cur == [NSObject class]) break;
+    }
+    BOOL hasTimer = NO, hasFinish = NO, hasRequest = NO;
+    for (NSString *sel in selectors) {
+        NSString *low = sel.lowercaseString;
+        if ([low containsString:@"timer"] || [low containsString:@"countdown"] ||
+            [low containsString:@"dismissbtn"] || [low containsString:@"skiptime"] ||
+            [low containsString:@"timeout"] || [low containsString:@"tick"] ||
+            [low containsString:@"duration"]) {
+            hasTimer = YES;
+        }
+        if ([low containsString:@"removead"] || [low containsString:@"removesplash"] ||
+            [low containsString:@"destroysplash"] || [low containsString:@"hidesplash"] ||
+            [low containsString:@"close"] || [low containsString:@"finish"] ||
+            [low containsString:@"complete"] || [low containsString:@"enterapp"] ||
+            [low containsString:@"enterhome"] || [low containsString:@"cleanup"]) {
+            hasFinish = YES;
+        }
+        if ([low containsString:@"loadstartad"] || [low containsString:@"request"] ||
+            [low containsString:@"fetch"] || [low containsString:@"preload"] ||
+            [low containsString:@"loadad"] || [low containsString:@"loadsplash"]) {
+            hasRequest = YES;
+        }
+    }
+    return ((hasTimer ? 1 : 0) + (hasFinish ? 1 : 0) + (hasRequest ? 1 : 0)) >= 2;
+}
+
 #pragma mark - 规则隐藏标记
 
 static const void *kFLEXingLATHiddenByRuleKey = &kFLEXingLATHiddenByRuleKey;

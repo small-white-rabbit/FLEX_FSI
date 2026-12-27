@@ -6808,16 +6808,21 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     }
     self.motionAdDetectedCount = (NSInteger)[FLEXingMotionAdShield detectedMotionAdClassNames].count;
 
-    // 集中拦截「开屏展示/请求入口及状态 setter」的自动控制建议（覆盖全局扫描、内置包精确线索、
-    // 启动链路与结束点候选）：showStartADView / setShowingStartADView: / loadStartAdInfo
-    // 与宿主启动状态机一体——无论跳过还是把展示开关写成 NO，都只砍掉广告显示却不驱动
-    // 「结束回调 → 移除启动图 → 进主页」的后半段，直接卡在开屏 logo。
-    // 需要根治开屏时改用请求/配置层改写、倒计时归零，或带 12s 窗口 + homeTransition
-    // 兜底的 launchFlow；用户手动规则不受此拦截。
+    // 分级拦截「开屏展示/请求入口及状态 setter」的自动控制建议（覆盖全局扫描、内置包线索、
+    // 启动链路与结束点候选）：
+    //   · 无条件 Skip 展示入口：任何 App 都不自动推荐（风险最高，应改走配置/倒计时或 launchFlow）；
+    //   · ReturnValue / SetArgument 改写开关：只在该类处于完整启动状态机链路时排除
+    //     （同类有计时/跳过 + 撤容器/收尾 + 请求等伴随信号，或已确认落在当前启动链路家族，
+    //      Skip 或把开关写 NO 会打断「结束回调 → 撤启动图 → 进主页」而卡在开屏 logo）；
+    //     简单开关型 App 用 isShowingStartAD 返回 NO / setShowingStartAD: 写 NO
+    //     就能干净关掉启动广告，这类建议照常保留给用户逐条验证。
     NSMutableArray<FLEXingAdControlSuggestion *> *safeSuggestions = [NSMutableArray array];
     for (FLEXingAdControlSuggestion *candidate in suggestions) {
         if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(candidate.selector)) {
-            continue;
+            BOOL coupled = FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(candidate.className) ||
+                (self.scanLaunchRoots.count > 0 &&
+                 FLEXingScoutClassInLaunchChain(candidate.className, launchFamilies));
+            if (coupled || candidate.action == FLEXingRuleActionSkip) continue;
         }
         [safeSuggestions addObject:candidate];
     }

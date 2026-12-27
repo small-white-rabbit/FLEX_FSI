@@ -1430,10 +1430,12 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
          FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector))) {
         return nil;
     }
-    // 开屏展示状态 setter / 入口的泛化改写同样禁止（setShowingStartADView: 写 NO 与
-    // Skip showStartADView: 是一体两面，都会让启动图常驻）。合法倒计时/配置 setter 不受影响。
+    // 仅「完整启动状态机链路」上的展示状态 setter / 入口禁止泛化改写
+    // （setShowingStartADView: 写 NO 与 Skip showStartADView: 一体两面，都会让启动图常驻）；
+    // 简单开关型 App 用 SetArgument NO 直接关掉启动广告是有效做法，不能一刀切排除。
     if (matchedHint == nil && plan.action == FLEXingRuleActionSetArgument &&
-        FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) {
+        FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) &&
+        FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(clsName)) {
         return nil;
     }
 

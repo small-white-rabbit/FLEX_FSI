@@ -498,13 +498,15 @@ static void FLEXingRestoreDirectUnitRecord(FLEXingUnitRecord *record) {
         return FLEXingUnitInstallResultDisabled;
     }
     // 开屏展示状态 setter / 入口的自动改写（如 setShowingStartADView: 写 NO、setShowingStartAD: 写 NO）：
-    // 与 showStartADView: 同属一条启动状态机，把开关写成 NO 同样会让结束回调与启动图移除不执行。
-    // 只中和 [全局广告探索] 的自动规则；倒计时归零、广告配置 setter 与用户手动规则一律不动。
+    // 只在该类具备完整启动状态机链路（计时/跳过 + 撤容器/收尾 + 请求等伴随信号）时中和——
+    // 这类 App 把开关写 NO 会让结束回调与启动图移除不执行；简单开关型 App 靠这两条关广告
+    // 恰恰有效，绝对不能误伤。倒计时归零、广告配置 setter 与用户手动规则一律不动。
     if ((rule.action == FLEXingRuleActionSetArgument || rule.action == FLEXingRuleActionReturnValue) &&
         !rule.hasConditions &&
         rule.source == FLEXingRuleSourceLocal &&
         [rule.note hasPrefix:@"[全局广告探索]"] &&
-        FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector)) {
+        FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(rule.selector) &&
+        FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(rule.className)) {
         rule.installStatus = @"已安全停用：自动规则改写了开屏展示状态入口（如 setShowingStartADView:），会导致启动图常驻卡在开屏 logo（已拦截安装）";
         return FLEXingUnitInstallResultDisabled;
     }

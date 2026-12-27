@@ -587,11 +587,12 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
     NSString *lower = FLEXingLower(selector);
     // 关闭/退出类动作绝不生成控制点建议（Skip 它们 = 广告关不掉）；兜底防止绕过 unsafe 检查的调用方。
     if (FLEXingSelectorIsCloseOrExitAction(selector)) return nil;
-    // 开屏展示/请求入口与状态 setter（showStartADView / setShowingStartADView / loadStartAdInfo 等）
-    // 与宿主启动状态机一体：无论 Skip 还是把开关写成 NO，都会让「展示 → 结束回调 → 撤启动图 → 进主页」
-    // 链条断在半路，卡在开屏 logo。这类方法的自动控制点一律不自动生成，留给请求/配置层、
-    // 倒计时归零或带 homeTransition 兜底的 launchFlow 处理。
-    if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;
+    // 只排除「完整启动状态机链路」上的展示/请求入口与状态 setter：
+    // 同类上同时具备计时/跳过、收尾/撤容器、请求加载中的至少两类伴随信号时，
+    // Skip 入口或把开关写 NO 会打断「结束回调 → 撤启动图 → 进主页」而卡在开屏 logo。
+    // 简单开关型 App（类上没有收尾链路）照常允许 ReturnValue NO / SetArgument NO 关广告。
+    if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector) &&
+        FLEXingLaunchAdTerminatorClassHasLaunchStateMachine(className)) return nil;
     char ret = encoding.length > 0 ? [encoding characterAtIndex:0] : 'v';
     BOOL countdown = FLEXingSelectorLooksLikeCountdownControl(selector);
     // 摇一摇 / 陀螺仪 / 加速度计互动广告：类名或选择器带运动语义 + 广告语境。
@@ -678,6 +679,9 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
 
     switch (ret) {
         case 'v':
+            // 无论是否处于完整链路，展示/请求入口的「无条件 Skip」一律不自动生成；
+            // 简单开关型 App 仍可用 ReturnValue/SetArgument 把状态开关写成 NO。
+            if (FLEXingLaunchAdTerminatorSelectorIsLaunchShowEntry(selector)) return nil;
             s.action = FLEXingRuleActionSkip;
             s.valueType = FLEXingRuleValueTypeVoid;
             s.value = nil;
