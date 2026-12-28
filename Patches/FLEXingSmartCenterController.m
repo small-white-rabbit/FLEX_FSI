@@ -66,6 +66,8 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"智能识别中心";
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"关闭"
+        style:UIBarButtonItemStylePlain target:self action:@selector(_closeCenter)];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 62.0;
     self.behaviorScanItem = [[UIBarButtonItem alloc] initWithTitle:@"深度扫描"
@@ -81,6 +83,10 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
                                                  name:FLEXingRulesChangedNotification
                                                object:nil];
     [self _startBuild];
+}
+
+- (void)_closeCenter {
+    [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)viewWillAppear:(BOOL)animated {

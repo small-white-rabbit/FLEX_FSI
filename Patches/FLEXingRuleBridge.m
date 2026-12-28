@@ -1296,9 +1296,11 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
         }
     };
 
-    FLEXingNavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:center];
+    FLEXingToolbarNavigationController *nav = [[FLEXingToolbarNavigationController alloc] initWithRootViewController:center];
     nav.disablesNavigationBarDismissSwipe = YES;
-    nav.modalPresentationStyle = UIModalPresentationFormSheet;
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    nav.hidesBarsOnTap = NO;
+    nav.hidesBarsOnSwipe = NO;
     [self _presentSafely:nav onHost:host];
 }
 

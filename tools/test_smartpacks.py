@@ -2561,9 +2561,12 @@ def main() -> int:
     center_m = (ROOT / "Patches/FLEXingSmartCenterController.m").read_text(encoding="utf-8")
     check("inferenceConfidence" in center_m and "拦截广告插入" in center_m, "SmartCenter 未展示推理置信度与新动作")
     nav_m = (ROOT / "Shared/FLEXingNavigationController.m").read_text(encoding="utf-8")
-    check("nav.disablesNavigationBarDismissSwipe = YES;" in bridge_m and
-          "if (self.navigationBarDismissSwipe || self.disablesNavigationBarDismissSwipe) return;" in nav_m,
-          "智能识别中心须独立禁用自定义标题栏下滑，不影响系统关闭手势")
+    check("FLEXingToolbarNavigationController *nav = [[FLEXingToolbarNavigationController alloc] initWithRootViewController:center];" in bridge_m and
+          "nav.disablesNavigationBarDismissSwipe = YES;\n    nav.modalPresentationStyle = UIModalPresentationFullScreen;" in bridge_m and
+          "if (self.navigationBarDismissSwipe || self.disablesNavigationBarDismissSwipe) return;" in nav_m and
+          "self.navigationItem.leftBarButtonItem" in center_m and
+          "[self.navigationController dismissViewControllerAnimated:YES completion:nil];" in center_m,
+          "智能识别中心须沿用 ADS 全屏导航、保留关闭按钮，不注册标题栏下滑")
     check('candidate.requiresManualReview ? @"待确认"' in center_m and
           '!c.requiresManualReview && c.inferenceConfidence >= 88.0' in bridge_m,
           "待确认方法须显示提示，且不得自动勾选")
@@ -3463,11 +3466,14 @@ def main() -> int:
     base_nav, _, toolbar_nav = toolbar_nav.partition("@implementation FLEXingToolbarNavigationController")
     bridge_source = (ROOT / "Patches/FLEXingRuleBridge.m").read_text(encoding="utf-8")
     probe_source = (ROOT / "Patches/FLEXingNetworkProbe.m").read_text(encoding="utf-8")
-    check(bridge_source.count("[[FLEXingToolbarNavigationController alloc] initWithRootViewController:") == 2 and
+    check(bridge_source.count("[[FLEXingToolbarNavigationController alloc] initWithRootViewController:") == 3 and
           "setNavigationBarHidden:" not in base_nav and "setNavigationBarHidden:" in toolbar_nav,
-          "Ads/Net 导航栏保护应仅由工具栏专用容器提供")
+          "智能识别中心和 Ads/Net 的导航栏保护应由专用容器提供")
     smart_center_entry = bridge_source.partition("- (void)presentSmartCenterForView:")[2].partition("- (void)_presentQuickAddSheetForView:")[0]
-    check("[[FLEXingNavigationController alloc] initWithRootViewController:center]" in smart_center_entry and
+    check("nav.hidesBarsOnTap = NO;" in smart_center_entry and
+          "nav.hidesBarsOnSwipe = NO;" in smart_center_entry,
+          "智能识别中心须在展示前关闭系统点按和滑动隐藏栏")
+    check("[[FLEXingToolbarNavigationController alloc] initWithRootViewController:center]" in smart_center_entry and
           "[self prioritizeTablePanForPage:self.topViewController]" in base_nav and
           "didShowViewController:" in base_nav and "[self prioritizeTablePanForPage:viewController]" in base_nav and
           "UITableViewController.class" in base_nav and
