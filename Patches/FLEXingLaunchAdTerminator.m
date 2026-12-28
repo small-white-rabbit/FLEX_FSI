@@ -452,20 +452,30 @@ BOOL FLEXingLaunchAdTerminatorHasInstalledMethod(Method method) {
     return NO;
 }
 
-static BOOL FLEXingLATInstallEntry(NSDictionary *entry, NSString *tier) {
+typedef NS_ENUM(NSUInteger, FLEXingLATEntryResult) {
+    FLEXingLATEntryInvalid,
+    FLEXingLATEntryClassMissing,
+    FLEXingLATEntryMethodMissing,
+    FLEXingLATEntryUnsupportedSignature,
+    FLEXingLATEntryInstallFailed,
+    FLEXingLATEntryAlreadyInstalled,
+    FLEXingLATEntryAccepted,
+};
+
+static FLEXingLATEntryResult FLEXingLATInstallEntry(NSDictionary *entry, NSString *tier) {
     NSString *className = entry[@"class"];
     NSString *selName = entry[@"selector"];
     NSInteger kind = [entry[@"kind"] integerValue];
-    if (className.length == 0 || selName.length == 0 || kind <= 0) return NO;
+    if (className.length == 0 || selName.length == 0 || kind <= 0) return FLEXingLATEntryInvalid;
     BOOL meta = [className hasPrefix:@"+"];
     NSString *bare = meta ? [className substringFromIndex:1] : className;
     Class host = objc_getClass(bare.UTF8String);
-    if (!host) return NO;
+    if (!host) return FLEXingLATEntryClassMissing;
     Class lookup = meta ? object_getClass(host) : host;
     SEL sel = NSSelectorFromString(selName);
     Class declCls = nil;
     Method m = FLEXingLATFindMethod(lookup, sel, &declCls);
-    if (!m) return NO;
+    if (!m) return FLEXingLATEntryMethodMissing;
     // HookRegistry 的 key 由 (class, sel, isClassMethod) 组成，而 method_setImplementation 改的是
     // Method 所属声明类。继承方法若用子类 host 注册会产生两条不同 key 的链操作同一个 IMP，
     // 卸载时互相覆盖。统一用 FLEXingLATFindMethod 输出的声明类（class_copyMethodList 沿继承链取得，
@@ -474,7 +484,7 @@ static BOOL FLEXingLATInstallEntry(NSDictionary *entry, NSString *tier) {
     const char *declCN = class_getName(declCls);
     NSString *declName = declCN ? @(declCN) : bare;
     NSString *key = [NSString stringWithFormat:@"%@%@ %@", meta ? @"+" : @"-", declName, selName];
-    if ([FLEXingLATInstalledKeys() containsObject:key]) return NO;
+    if ([FLEXingLATInstalledKeys() containsObject:key]) return FLEXingLATEntryAlreadyInstalled;
 
     // S0 加载/展示拦截与 LaunchFlowSkipper 的阶段跳过职责重叠。LFS 已接管该入口时由 LFS
     // 负责「跳过 + 调 completion block / delegate 失败回调 + 推进首页」完整状态机；
@@ -487,17 +497,17 @@ static BOOL FLEXingLATInstallEntry(NSDictionary *entry, NSString *tier) {
             gLATS0DeferredToFlow++;
             FLEXingLATNote(@"launchterm.s0.deferFlow", [NSString stringWithFormat:@"%@ %@ (%@)", tier, key, declName]);
         }
-        return YES;
+        return FLEXingLATEntryAccepted;
     }
 
     IMP imp = FLEXingLATMakeIMP(m, kind, key);
-    if (!imp) return NO;
+    if (!imp) return FLEXingLATEntryUnsupportedSignature;
     IMP orig = FLEXingHookRegistryInstall(m, declCls, sel, meta, key, imp);
-    if (!orig) return NO;
+    if (!orig) return FLEXingLATEntryInstallFailed;
     FLEXingLATRegister(m, orig, key, NO, declCls, sel, meta);
     [FLEXingLATInstalledKeys() addObject:key];
     FLEXingLATNote(@"launchterm.install", [NSString stringWithFormat:@"%@ %@ kind=%ld", tier, key, (long)kind]);
-    return YES;
+    return FLEXingLATEntryAccepted;
 }
 
 #pragma mark - 第三方 SDK 开屏入口运行时发现
@@ -562,7 +572,7 @@ static NSInteger FLEXingLATInstallDiscoveredEntries(NSString *tier) {
             }
             if (bad) continue;
             perClass++;
-            if (FLEXingLATInstallEntry(@{@"class": name, @"selector": sel, @"kind": @(3)}, tier)) {
+            if (FLEXingLATInstallEntry(@{@"class": name, @"selector": sel, @"kind": @(3)}, tier) == FLEXingLATEntryAccepted) {
                 installed++;
                 FLEXingLATNote(@"launchterm.discover",
                     [NSString stringWithFormat:@"%@ -%@ argc=%u", name, sel, argc]);
@@ -650,6 +660,31 @@ static void FLEXingLATMarkPending(NSArray<NSString *> *tiers) {
 
 #pragma mark - 安装 / 卸载
 
+static void FLEXingLATRecordPending(NSDictionary *entry, FLEXingLATEntryResult result,
+                                     NSUInteger *counts,
+                                     NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *samples) {
+    counts[result]++;
+    NSMutableArray<NSString *> *examples = samples[@(result)];
+    if (!examples) samples[@(result)] = examples = [NSMutableArray array];
+    if (examples.count < 2) {
+        NSString *label = [NSString stringWithFormat:@"%@ %@", entry[@"class"] ?: @"?", entry[@"selector"] ?: @"?"];
+        if (label.length > 96) label = [[label substringToIndex:96] stringByAppendingString:@"…"];
+        if (![examples containsObject:label]) [examples addObject:label];
+    }
+}
+
+static NSString *FLEXingLATPendingSummary(const NSUInteger *counts,
+                                          NSDictionary<NSNumber *, NSArray<NSString *> *> *samples) {
+    NSArray<NSString *> *labels = @[@"条目无效", @"类未找到", @"方法未找到", @"签名不支持", @"安装失败", @"已安装（重复）"];
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSUInteger i = 0; i < labels.count; i++) {
+        if (!counts[i]) continue;
+        [parts addObject:[NSString stringWithFormat:@"%@=%lu [%@]", labels[i], (unsigned long)counts[i],
+                          [samples[@(i)] componentsJoinedByString:@"、"]]];
+    }
+    return [parts componentsJoinedByString:@"；"];
+}
+
 // 第三方广告 SDK 可能是按需加载的动态 framework：S0 首次安装时类还没注册，
 // 需要在启动早期几个时间点重试未装上的条目。只走 objc_getClass +
 // class_copyMethodList（不触发消息转发 / +initialize 抢跑），且已装条目由
@@ -662,15 +697,20 @@ static void FLEXingLATScheduleEntryRetry(NSArray<NSDictionary *> *pending, NSInt
                    dispatch_get_main_queue(), ^{
         if (gLATRetryCancelled || gLATS0Disabled) return;
         NSMutableArray<NSDictionary *> *left = [NSMutableArray array];
+        NSUInteger counts[FLEXingLATEntryAccepted] = {0};
+        NSMutableDictionary *samples = [NSMutableDictionary dictionary];
         for (NSDictionary *e in pending) {
-            if (!FLEXingLATInstallEntry(e, @"S0.retry")) [left addObject:e];
+            FLEXingLATEntryResult result = FLEXingLATInstallEntry(e, @"S0.retry");
+            if (result != FLEXingLATEntryAccepted) {
+                [left addObject:e];
+                FLEXingLATRecordPending(e, result, counts, samples);
+            }
         }
-        if (left.count) {
-            FLEXingLATNote(@"launchterm.s0.retry",
-                [NSString stringWithFormat:@"第 %ld 次重试，仍缺 %lu 条", (long)(attempt + 1),
-                 (unsigned long)left.count]);
-            FLEXingLATScheduleEntryRetry(left, attempt + 1);
-        }
+        FLEXingLATNote(@"launchterm.s0.retry",
+            [NSString stringWithFormat:@"第 %ld 次重试：%lu/%lu 条未新增接管%@", (long)(attempt + 1),
+             (unsigned long)left.count, (unsigned long)pending.count,
+             left.count ? [@"；" stringByAppendingString:FLEXingLATPendingSummary(counts, samples)] : @""]);
+        if (left.count) FLEXingLATScheduleEntryRetry(left, attempt + 1);
     });
 }
 
@@ -690,13 +730,24 @@ void FLEXingLaunchAdTerminatorInstallForBundle(NSString *bundleID) {
         [entries addObjectsFromArray:FLEXingExternalLexiconSplashEntriesForBundle(bundleID)];
         NSInteger n = 0;
         NSMutableArray<NSDictionary *> *pending = [NSMutableArray array];
+        NSUInteger counts[FLEXingLATEntryAccepted] = {0};
+        NSMutableDictionary *samples = [NSMutableDictionary dictionary];
         for (NSDictionary *e in entries) {
-            if (FLEXingLATInstallEntry(e, @"S0")) n++;
-            else [pending addObject:e];
+            FLEXingLATEntryResult result = FLEXingLATInstallEntry(e, @"S0");
+            if (result == FLEXingLATEntryAccepted) n++;
+            else {
+                [pending addObject:e];
+                FLEXingLATRecordPending(e, result, counts, samples);
+            }
         }
         gLATS0Installed += n;
         if (gLATS0Installed > 0) [armed addObject:@"s0"];
-        if (pending.count) FLEXingLATScheduleEntryRetry(pending, 0);
+        if (pending.count) {
+            FLEXingLATNote(@"launchterm.s0.pending",
+                [NSString stringWithFormat:@"首次检查：%lu/%lu 条未新增接管；%@", (unsigned long)pending.count,
+                 (unsigned long)entries.count, FLEXingLATPendingSummary(counts, samples)]);
+            FLEXingLATScheduleEntryRetry(pending, 0);
+        }
         // 2.3.78：固定表对优量汇新版 SDK 的展示 / 加载入口连续两轮全落空，
         // 改为运行时按类名前缀发现，并在每个重试时点重新枚举（动态 framework）。
         NSInteger dn = FLEXingLATInstallDiscoveredEntries(@"S0.discover");
@@ -707,7 +758,7 @@ void FLEXingLaunchAdTerminatorInstallForBundle(NSString *bundleID) {
     if (!gLATStrongDisabled) {
         NSInteger n = 0;
         for (NSDictionary *e in FLEXingExternalLexiconStrongEntriesForBundle(bundleID)) {
-            if (FLEXingLATInstallEntry(e, @"strong")) n++;
+            if (FLEXingLATInstallEntry(e, @"strong") == FLEXingLATEntryAccepted) n++;
         }
         gLATStrongInstalled += n;
         if (gLATStrongInstalled > 0) [armed addObject:@"strong"];

@@ -1,7 +1,7 @@
 Package: com.roothide.flexpatch
 Name: FlexPatch Beta
 Pre-Depends: firmware (>= 15.0)
-Version: 3.10.29
+Version: 3.10.30
 Architecture: iphoneos-arm64
 Depends: ellekit
 Conflicts: libflex

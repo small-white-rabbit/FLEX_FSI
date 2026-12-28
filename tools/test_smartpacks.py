@@ -2514,6 +2514,17 @@ def main() -> int:
     check("candidate.priorityScore" in report_tail and "priorityScore" in enhance_block and
           "inferenceConfidence" in enhance_block,
           "扩展包融合后仍需按当前关联、可控与推理证据计算排序分数")
+    launch_term = (ROOT / "Patches/FLEXingLaunchAdTerminator.m").read_text(encoding="utf-8")
+    install_entry = launch_term.partition("static FLEXingLATEntryResult FLEXingLATInstallEntry")[2].partition("#pragma mark")[0]
+    for branch in ("!host) return FLEXingLATEntryClassMissing", "!m) return FLEXingLATEntryMethodMissing",
+                   "!imp) return FLEXingLATEntryUnsupportedSignature", "!orig) return FLEXingLATEntryInstallFailed",
+                   "containsObject:key]) return FLEXingLATEntryAlreadyInstalled"):
+        check(branch in install_entry, f"开屏入口诊断缺少安装分支分类：{branch}")
+    check('FLEXingLATNote(@"launchterm.s0.pending"' in launch_term and
+          'FLEXingLATNote(@"launchterm.s0.retry"' in launch_term and
+          launch_term.count("FLEXingLATPendingSummary(counts, samples)") == 2 and
+          "examples.count < 2" in launch_term and "仍缺" not in launch_term,
+          "首轮和重试必须输出分类统计，并限制每类代表项数量")
     network_probe = (ROOT / "Patches/FLEXingNetworkProbe.m").read_text(encoding="utf-8")
     network_runtime = (ROOT / "Patches/FLEXingNetworkFilterRuntime.m").read_text(encoding="utf-8")
     check("beginStartupCapture" in network_probe and
