@@ -116,6 +116,13 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
     }
 }
 
+static BOOL FLEXingSmartIsSplashReviewSelector(NSString *selector) {
+    if (![FLEXingAdControlHeuristics isNonNoiseControlSelector:selector]) return NO;
+    NSString *head = [[[selector componentsSeparatedByString:@":"] firstObject] lowercaseString];
+    return [head isEqualToString:@"showsplash"] || [head isEqualToString:@"displaysplash"] ||
+           [head isEqualToString:@"setupsplash"];
+}
+
 static BOOL FLEXingSmartHasLocalEvidence(FLEXingElementMapNode *node) {
     NSDictionary *scores = node.multiDimensionScores;
     if (!node.view || node.protectedElement) return NO;
@@ -343,11 +350,13 @@ static BOOL FLEXingSmartFieldsTruthyAd(NSArray *fields);
     NSArray<FLEXingMethodCandidate *> *methods =
         [FLEXingMethodAnalyzer rankCandidatesForView:view maxSuperclassDepth:5 maxCount:NSIntegerMax
                                    eligibleSelector:^BOOL(__unused NSString *className, NSString *selector) {
-            return [FLEXingAdControlHeuristics isExplicitSmartControlSelector:selector];
+            return [FLEXingAdControlHeuristics isExplicitSmartControlSelector:selector] ||
+                   FLEXingSmartIsSplashReviewSelector(selector);
         }];
     for (FLEXingMethodCandidate *candidate in methods) {
         candidate.requiresManualReview = ![controlEvidenceClasses containsObject:candidate.className] ||
-            candidate.suggestedAction == FLEXingRuleActionFilterAdItems;
+            candidate.suggestedAction == FLEXingRuleActionFilterAdItems ||
+            FLEXingSmartIsSplashReviewSelector(candidate.selector);
     }
     NSMutableArray<FLEXingMethodCandidate *> *merged = [methods mutableCopy];
 
@@ -431,7 +440,7 @@ static BOOL FLEXingSmartFieldsTruthyAd(NSArray *fields);
         if (a.requiresManualReview != b.requiresManualReview) return a.requiresManualReview ? NSOrderedDescending : NSOrderedAscending;
         BOOL strongA = a.inferenceConfidence > 0 || a.suggestedAction == FLEXingRuleActionFilterAdItems;
         BOOL strongB = b.inferenceConfidence > 0 || b.suggestedAction == FLEXingRuleActionFilterAdItems;
-        if (strongA != strongB) return strongA ? NSOrderedAscending : NSOrderedDescending;
+        if (!a.requiresManualReview && strongA != strongB) return strongA ? NSOrderedAscending : NSOrderedDescending;
         if (a.priorityScore != b.priorityScore) {
             return a.priorityScore > b.priorityScore ? NSOrderedAscending : NSOrderedDescending;
         }
@@ -445,12 +454,21 @@ static BOOL FLEXingSmartFieldsTruthyAd(NSArray *fields);
     NSMutableArray<FLEXingMethodCandidate *> *deduped =
         [NSMutableArray arrayWithCapacity:merged.count];
     NSMutableDictionary<NSString *, NSNumber *> *familyEffectCounts = [NSMutableDictionary dictionary];
+    NSUInteger strongCandidateCount = 0;
     for (FLEXingMethodCandidate *candidate in merged) {
         NSString *family = [FLEXingAdControlHeuristics classNameFamilyKey:candidate.className];
         if (family.length == 0) family = (candidate.className ?: @"").lowercaseString;
         NSString *dedupeKey = [NSString stringWithFormat:@"%@|%@", family, candidate.effectText ?: @""];
         NSInteger kept = [familyEffectCounts[dedupeKey] integerValue];
         if (kept >= 2 || deduped.count >= 150) continue;
+        if (candidate.requiresManualReview) {
+            NSUInteger remainingReviewSlots = strongCandidateCount < 5 ? 5 - strongCandidateCount : 0;
+            if (deduped.count - strongCandidateCount >= remainingReviewSlots) break;
+            if (candidate.priorityScore < 60 ||
+                ![FLEXingAdControlHeuristics selectorLooksLikeAdControl:candidate.selector]) continue;
+        } else {
+            strongCandidateCount++;
+        }
         familyEffectCounts[dedupeKey] = @(kept + 1);
         [deduped addObject:candidate];
     }
@@ -1278,10 +1296,8 @@ static NSString *FLEXingEnvironmentReturnTypeName(NSString *encoding) {
                     }]];
         }
         BOOL hasControlEvidence = [controlEvidenceClasses containsObject:className];
-        if (hasControlEvidence || manualReview.count < 24) {
-            [suggestions addObjectsFromArray:
-                [FLEXingAdControlHeuristics suggestionsForClass:cls maxCount:3 forSmartCenter:YES]];
-        }
+        [suggestions addObjectsFromArray:
+            [FLEXingAdControlHeuristics suggestionsForClass:cls maxCount:3 forSmartCenter:YES]];
 
         for (FLEXingAdControlSuggestion *suggestion in suggestions) {
             NSString *key = [NSString stringWithFormat:@"%d|%@|%@",
@@ -1321,7 +1337,7 @@ static NSString *FLEXingEnvironmentReturnTypeName(NSString *encoding) {
                 candidate.requiresManualReview = ![observedSelectors containsObject:suggestion.selector];
             }
             if (candidate.requiresManualReview) {
-                if (manualReview.count < 24) [manualReview addObject:candidate];
+                [manualReview addObject:candidate];
             } else {
                 [result addObject:candidate];
                 if (result.count >= 80) break;

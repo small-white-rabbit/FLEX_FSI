@@ -2551,6 +2551,11 @@ def main() -> int:
           "a.requiresManualReview != b.requiresManualReview" in report_m and
           "a.requiresManualReview != b.requiresManualReview" in infer_m,
           "智能方法须保留明确广告语义的待确认候选，且在两次截断前优先保留有证据的方法")
+    check("NSUInteger remainingReviewSlots = strongCandidateCount < 5 ? 5 - strongCandidateCount : 0;" in report_m and
+          "candidate.priorityScore < 60" in report_m and "manualReview.count < 24" not in report_m and
+          "FLEXingSmartIsSplashReviewSelector(selector)" in report_m and
+          "FLEXingSmartIsSplashReviewSelector(candidate.selector)" in report_m,
+          "智能识别只在有证据的方法不足五条时按评分补位，不在评分前截断待确认方法")
     check('hasDirectProfile' in report_m and 'FLEXingSmartHasLocalEvidence' in report_m and
           '|| [assess[@"hasProfile"] boolValue]' not in report_m and
           'node.hasRule || node.sdkName.length' not in report_m,
@@ -2955,6 +2960,11 @@ def main() -> int:
           0 <= static_stage.find(gate) < static_stage.find("[staticLaunchFamilies addObject:family]") and
           "group.nameOnly = nameOnly;" in static_stage and "if (isStatic && group.nameOnly) return NO;" in scout_m,
           "ADS 明确广告类名须能进入潜在类，但无运行时佐证的类不可勾选清扫")
+    check("nameOnlyGroups.count < 40" not in static_stage and
+          "NSUInteger remainingReviewSlots = supportedCount < 5 ? 5 - supportedCount : 0;" in scout_m and
+          "if (group.nameOnly && remainingReviewSlots == 0) continue;" in scout_m and
+          "if (group.nameOnly) remainingReviewSlots--;" in scout_m,
+          "ADS 只在有证据的结果不足五条时补入排序靠前的只读潜在类")
 
     check("FLEXingMotionAdShield" in ms_h and
           "classNameLooksLikeMotionAd:" in ms_h and

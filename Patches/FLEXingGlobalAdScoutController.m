@@ -7053,7 +7053,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     self.scanStage = FLEXingScoutStageStaticClasses;
 }
 
-/// 阶段 4：潜在广告类须有运行时成员或扩展包画像佐证，仍只供人工确认。
+/// 阶段 4：收集有证据的潜在类，以及结果不足时可补入的只读线索。
 /// 已验证的开屏宿主沿用现有推荐策略。随后为阶段 5 准备视图打分候选。
 - (void)_scanStageStaticClasses {
     NSMutableArray<FLEXingGlobalAdGroup *> *staticGroups = [NSMutableArray array];
@@ -7099,12 +7099,23 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         }
         NSString *metadataEvidence = nil;
         BOOL nameOnly = NO;
+        NSInteger reviewScore = 45;
         if (!fromPackProfile && !launchMeta) {
-            metadataEvidence = FLEXingScoutStaticAdMetadataEvidence(NSClassFromString(className));
-            nameOnly = !metadataEvidence.length && nameOnlyGroups.count < 40 && adClassToken &&
-                       FLEXingScoutNameLooksLikeStaticAdMetadata(className) &&
-                       [FLEXingAdControlHeuristics isNonNoiseControlSelector:className] &&
-                       !FLEXingScoutClassNameIsBusinessPositive(className);
+            Class cls = NSClassFromString(className);
+            metadataEvidence = FLEXingScoutStaticAdMetadataEvidence(cls);
+            if (!metadataEvidence.length && adClassToken &&
+                [FLEXingAdControlHeuristics isNonNoiseControlSelector:className] &&
+                !FLEXingScoutClassNameIsBusinessPositive(className)) {
+                nameOnly = FLEXingScoutNameLooksLikeStaticAdMetadata(className);
+                if ([FLEXingAdControlHeuristics isExplicitSmartControlSelector:className]) {
+                    FLEXingAdControlSuggestion *control = [FLEXingAdControlHeuristics suggestionsForClass:cls
+                        maxCount:1 forSmartCenter:YES].firstObject;
+                    if (control.authority >= 60 && control.action != FLEXingRuleActionFilterAdItems) {
+                        nameOnly = YES;
+                        reviewScore = 45 + MIN(14, (control.authority - 45) / 4);
+                    }
+                }
+            }
             if (!metadataEvidence.length && !nameOnly) continue;
         }
         if (launchToken && !nameOnly) {
@@ -7132,7 +7143,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         group.score = launchMeta ? 88
                     : ((fromPackProfile && confirmedMethods >= 2) ? MIN(84, [elementAssess[@"score"] integerValue])
                     : (fromPackProfile ? 68
-                    : (nameOnly ? 45 : ((launchToken && adClassToken) ? 65 : (launchToken ? 62 : 60)))));
+                    : (nameOnly ? reviewScore : ((launchToken && adClassToken) ? 65 : (launchToken ? 62 : 60)))));
         group.tier = launchMeta ? FLEXingScoutTierRecommend
                    : (group.score >= 60 ? FLEXingScoutTierSuspect : FLEXingScoutTierObserve);
         group.action = launchMeta ? FLEXingScoutActionSkipControl
@@ -7753,6 +7764,38 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     // 主干-分支折叠：对信息流 / 横幅 / 插屏 / 浮层同样生效。先立主干，
     // 再把子树里其它广告视图作为分支降权折叠，避免一棵广告树冒出十几行。
     [self _collapseAdBranchGroups];
+
+    NSMutableSet<NSString *> *supportedClassNames = [NSMutableSet set];
+    NSMutableSet<NSString *> *methodClassNames = [NSMutableSet set];
+    for (FLEXingGlobalAdGroup *group in self.groups) {
+        if (group.tier == FLEXingScoutTierRecommend && !group.conflicted && !group.versionReview) {
+            [supportedClassNames addObject:group.className];
+        }
+    }
+    for (FLEXingGlobalAdMethodGroup *group in self.methodGroups) {
+        [methodClassNames addObject:group.className];
+        if (group.authority >= 80) [supportedClassNames addObject:group.className];
+    }
+    for (FLEXingGlobalAdGroup *group in self.staticGroups) {
+        if (!group.nameOnly) [supportedClassNames addObject:group.className];
+    }
+    NSUInteger supportedCount = supportedClassNames.count;
+    NSUInteger remainingReviewSlots = supportedCount < 5 ? 5 - supportedCount : 0;
+    NSMutableArray<FLEXingGlobalAdGroup *> *visibleStaticGroups = [NSMutableArray array];
+    NSMutableSet<NSString *> *reviewFamilies = [NSMutableSet set];
+    for (FLEXingGlobalAdGroup *group in self.staticGroups) {
+        if (group.nameOnly && remainingReviewSlots == 0) continue;
+        if (group.nameOnly) {
+            if ([supportedClassNames containsObject:group.className] ||
+                [methodClassNames containsObject:group.className]) continue;
+            NSString *family = [FLEXingAdControlHeuristics classNameFamilyKey:group.className];
+            if (family.length > 0 && [reviewFamilies containsObject:family]) continue;
+            if (family.length > 0) [reviewFamilies addObject:family];
+        }
+        [visibleStaticGroups addObject:group];
+        if (group.nameOnly) remainingReviewSlots--;
+    }
+    self.staticGroups = visibleStaticGroups;
 
     // 旧规则复核：此前版本可能已经为混合容器生成了整类隐藏规则。新版不再生成，
     // 但旧规则仍在生效，必须明确提示用户在管理 App 里删除，否则内容依旧被抹掉。

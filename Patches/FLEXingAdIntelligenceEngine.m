@@ -2182,7 +2182,7 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
         if (a.requiresManualReview != b.requiresManualReview) return a.requiresManualReview ? NSOrderedDescending : NSOrderedAscending;
         BOOL strongA = a.inferenceConfidence > 0 || a.suggestedAction == FLEXingRuleActionFilterAdItems;
         BOOL strongB = b.inferenceConfidence > 0 || b.suggestedAction == FLEXingRuleActionFilterAdItems;
-        if (strongA != strongB) return strongA ? NSOrderedAscending : NSOrderedDescending;
+        if (!a.requiresManualReview && strongA != strongB) return strongA ? NSOrderedAscending : NSOrderedDescending;
         if (a.priorityScore != b.priorityScore) return a.priorityScore > b.priorityScore ? NSOrderedAscending : NSOrderedDescending;
         if (a.bindingDistance != b.bindingDistance) return a.bindingDistance < b.bindingDistance ? NSOrderedAscending : NSOrderedDescending;
         return [a.className compare:b.className];
