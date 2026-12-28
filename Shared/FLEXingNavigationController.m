@@ -62,6 +62,18 @@
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self installNavigationBarDismissSwipeIfNeeded];
+
+    UIViewController *root = self.viewControllers.firstObject;
+    NSString *rootClass = NSStringFromClass(root.class);
+    if (![rootClass isEqualToString:@"FLEXingGlobalAdScoutController"] &&
+        ![rootClass isEqualToString:@"FLEXingNetworkMonitorController"]) return;
+    UITableView *table = ((UITableViewController *)root).tableView;
+    for (UIGestureRecognizer *recognizer in self.view.gestureRecognizers) {
+        if ([recognizer isMemberOfClass:UIPanGestureRecognizer.class] &&
+            recognizer != self.interactivePopGestureRecognizer) {
+            [recognizer requireGestureRecognizerToFail:table.panGestureRecognizer];
+        }
+    }
 }
 
 #pragma mark - 导航栏下滑关闭弹窗
