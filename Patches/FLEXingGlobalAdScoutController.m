@@ -73,6 +73,7 @@
 #import "FLEXingRuleBridge.h"
 #import "FLEXingViewEngine.h"
 #import "FLEXingLaunchAdTerminator.h"
+#import "FLEXingLaunchFlowSkipper.h"
 #import "Shared/FLEXingExternalAdLexicon.h"
 #import "Shared/FLEXingPackManager.h"
 #import "FLEXingAppConfig.h"
@@ -2548,7 +2549,8 @@ static NSString *FLEXingScoutLearnedStrategyHint(void) {
 /// 误触防护：启动 3 秒窗口 + 进程内 2 次上限 + 屏幕尺寸/方向校验 + 开屏广告上下文
 /// + 命中视图必须是右上角小按钮或含跳过文案；只用合成触摸，不投系统级 HID。
 BOOL FLEXingScoutTryLearnedSkipTap(void) {
-    if (gFLEXingLaunchSkipFired || !gFLEXingLaunchSkipArmed) return NO;
+    if (gFLEXingLaunchSkipFired || !gFLEXingLaunchSkipArmed ||
+        FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier)) return NO;
     // 规则已处置开屏：优先收尾期不按记忆坐标抢跑；若专项收尾耗尽遮挡仍在，允许恢复兜底。
     if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd() &&
         (gFLEXingRuleHandledYielding || !FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction())) return NO;
@@ -3400,6 +3402,11 @@ static void FLEXingScoutInstallLaunchSkipHooks(void) {
 }
 
 void FLEXingScoutArmLaunchSkipHooks(void) {
+    if (FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier)) {
+        gFLEXingLaunchSkipArmed = YES;
+        FLEXingTraceLaunch(@"adskip.native.ready", @"仅观察原生跳过控件，不提前推进启动流程");
+        return;
+    }
     FLEXingScoutInstallLaunchSkipHooks();
     // S2：同一窗口内记录开屏相关的重复定时器（窗口结束随 Disarm 还原）。
     FLEXingLaunchAdTerminatorArmTimerCapture();
@@ -3416,6 +3423,7 @@ void FLEXingScoutArmLaunchSkipHooks(void) {
 void FLEXingScoutDisarmLaunchSkipHooks(void) {
     if (!gFLEXingLaunchSkipArmed) return;   // 幂等：watcher 多个退出点都会调用，只收尾一次
     gFLEXingLaunchSkipArmed = NO;
+    if (FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier)) return;
     // 10 秒窗口结束就还原 IMP：不能让 5 个 UIKit 高频方法在 App 整个生命周期里
     // 每次调用都多绕一层 hook。只在「当前 IMP 仍是我们装的那个」时还原，
     // 避免覆盖其它 tweak / App 后续对同名方法的二次 swizzle。
@@ -4059,6 +4067,67 @@ static BOOL FLEXingScoutRunDirectSplashFunnel(UIWindow *window) {
     return NO;
 }
 
+static void FLEXingScoutTryNativeSkipOnly(UIApplication *app) {
+    static NSHashTable<UIView *> *firedViews;
+    static __weak UIView *previous;
+    static NSTimeInterval lastFire = -1.0;
+    NSTimeInterval now = FLEXingProcessElapsedSinceLaunch();
+    if (now - lastFire < 0.5 || app.applicationState != UIApplicationStateActive) {
+        previous = nil;
+        return;
+    }
+
+    for (UIWindow *window in app.windows) {
+        NSString *windowClass = NSStringFromClass(window.class);
+        if ((![windowClass isEqualToString:@"QMAppAd.QMSplashWindow"] &&
+             ![windowClass isEqualToString:@"QMAd.YYSplashWindow"]) ||
+            window.hidden || window.alpha <= 0.01 || !window.userInteractionEnabled ||
+            !FLEXingScoutWindowCoversScreen(window)) continue;
+        if (@available(iOS 13.0, *)) {
+            if (window.windowScene && window.windowScene.activationState != UISceneActivationStateForegroundActive) continue;
+        }
+
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
+        NSInteger budget = 1600;
+        while (stack.count && budget-- > 0) {
+            UIView *candidate = stack.lastObject;
+            [stack removeLastObject];
+            if (candidate.hidden || candidate.alpha <= 0.01 || !candidate.userInteractionEnabled) continue;
+            [stack addObjectsFromArray:candidate.subviews];
+            NSString *name = NSStringFromClass(candidate.class);
+            BOOL timer = [name isEqualToString:@"QMAd.YYSkipTimerView"];
+            if (!timer && ![name isEqualToString:@"UBiXSkipTextView"]) continue;
+            if (CGRectIsEmpty(candidate.bounds)) continue;
+            CGRect rect = [candidate convertRect:candidate.bounds toView:window];
+            CGPoint point = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+            UIView *hit = [window hitTest:point withEvent:nil];
+            if (hit != candidate && ![hit isDescendantOfView:candidate]) continue;
+            if ([firedViews containsObject:candidate]) {
+                previous = nil;
+                return;
+            }
+            // 两轮都可点击才触发，避开刚入窗的临时控件；已触发实例在退场前不重试。
+            if (candidate != previous) {
+                previous = candidate;
+                return;
+            }
+            Method method = timer ? FLEXingScoutFindZeroArgMethod(object_getClass(candidate), @[@"tapSkip"]) : NULL;
+            char returnType[8] = {0};
+            if (method) method_getReturnType(method, returnType, sizeof(returnType));
+            BOOL fired = timer ? (returnType[0] == 'v' && FLEXingScoutInvokeSdkSkipEntry(candidate, method)) :
+                (FLEXingScoutViewHandlesCustomTouches(candidate) && FLEXingScoutDirectTouchesOnView(candidate, point));
+            if (!fired) return;
+            if (!firedViews) firedViews = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+            [firedViews addObject:candidate];
+            lastFire = now;
+            previous = nil;
+            FLEXingTraceLaunch(@"adskip.native.fire", [NSString stringWithFormat:@"%@ > %@", windowClass, name]);
+            return;
+        }
+    }
+    previous = nil;
+}
+
 /// 给 tweak 启动期调用的一次性跳过入口。主判据：严格跳过文案
 /// + 可触发控件；广告类名指纹与「提升层级窗口」只作旁证，不再作为文本/兜底
 /// 通道的前置门禁（混淆类名、盖在 Normal 主 window 上的开屏此前因此全部漏过）。
@@ -4074,6 +4143,10 @@ BOOL FLEXingScoutTrySkipVisibleLaunchAd(void) {
     if (!gFLEXingLaunchSkipArmed) return NO;
     UIApplication *app = UIApplication.sharedApplication;
     if (!app) return NO;
+    if (FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier)) {
+        FLEXingScoutTryNativeSkipOnly(app);
+        return NO;
+    }
 
     // 每轮开头复核上一次触发是否真的让广告消失：确认成功（或换满通道放弃）
     // 才返回 YES 让观察器收尾。旧版「发起一次 sendActions 就永久停」会在打偏后

@@ -1957,6 +1957,25 @@ def main() -> int:
     check("FLEXingHookRegistryInstall(" in lfs_m and "FLEXingHookRegistryRestore(" in lfs_m and
           "class_copyMethodList" in lfs_m and "imp_implementationWithBlock" in lfs_m,
           "LaunchFlowSkipper 必须经 HookRegistry 装钩/拆钩并使用安全方法枚举")
+    native_policy = lfs_m.partition("BOOL FLEXingLaunchUsesNativeSkipOnly(")[2].split("\n}", 1)[0]
+    check('isEqualToString:@"com.yueyou.cyreader"' in native_policy,
+          "原生跳过优先策略必须只作用于七猫")
+    lfs_enable = lfs_m.partition("BOOL FLEXingLaunchFlowSkipperShouldEnableForBundle(")[2].split("\n}", 1)[0]
+    check(0 <= lfs_enable.find("FLEXingLaunchUsesNativeSkipOnly(b)") < lfs_enable.find("FLEXingPackLaunchFlowForBundle(b)"),
+          "七猫不能在可点击广告出现前被通用 LaunchFlow 改写")
+    native_scout = (ROOT / "Patches/FLEXingGlobalAdScoutController.m").read_text(encoding="utf-8")
+    scan = native_scout.partition("BOOL FLEXingScoutTrySkipVisibleLaunchAd(void) {")[2]
+    check(0 <= scan.find("FLEXingScoutTryNativeSkipOnly(app)") < scan.find("FLEXingScoutValidatePendingSkip()"),
+          "七猫原生路径必须与通用 pending / S1 验证隔离")
+    native = native_scout.partition("static void FLEXingScoutTryNativeSkipOnly(")[2].split("\n}", 1)[0]
+    check(all(s in native for s in ('@"QMAppAd.QMSplashWindow"', '@"QMAd.YYSkipTimerView"', '@"UBiXSkipTextView"',
+                                   'hitTest:', 'isDescendantOfView:', 'containsObject:', 'addObject:',
+                                   'candidate != previous', '@"adskip.native.fire"')),
+          "原生路径只允许已确认可点击的广告控件、连续观察并按实例去重")
+    native_lat = (ROOT / "Patches/FLEXingLaunchAdTerminator.m").read_text(encoding="utf-8")
+    for fn in ("FLEXingLaunchAdTerminatorInstallForBundle", "FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched"):
+        body = native_lat.partition(f"void {fn}(")[2].split("\n}", 1)[0]
+        check("FLEXingLaunchUsesNativeSkipOnly(" in body, f"七猫的 {fn} 必须让位于原生退场")
     lfs_code = strip_comments_and_strings(lfs_m)
     for forbidden_api in ("class_getInstanceMethod(", "class_getClassMethod(", "isSubclassOfClass:", "object_getIvar"):
         check(forbidden_api not in lfs_code, f"LaunchFlowSkipper 禁止危险反射 API：{forbidden_api}")

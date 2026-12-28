@@ -21,6 +21,9 @@ extern "C" {
 /// 否则跟随 AdSkipFallbackEnabled。可在 %ctor 早期调用，不安装任何钩子。
 BOOL FLEXingLaunchFlowSkipperShouldEnableForBundle(NSString * _Nullable bundleID);
 
+/// 已确认应优先沿用宿主原生跳过控件的 App，不启用通用启动阶段推进。
+BOOL FLEXingLaunchUsesNativeSkipOnly(NSString * _Nullable bundleID);
+
 /// 安装或按最新包/开关配置调和（幂等；同一配置重复调用不重复装钩；不满足条件时自动卸载）。
 /// 内部切到主线程执行。
 void FLEXingLaunchFlowSkipperInstallForBundle(NSString * _Nullable bundleID);

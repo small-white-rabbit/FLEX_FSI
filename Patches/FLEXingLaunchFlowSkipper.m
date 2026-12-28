@@ -1385,10 +1385,14 @@ static void FLEXingLFSEnsureDarwinObserver(void) {
                                     NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 
+BOOL FLEXingLaunchUsesNativeSkipOnly(NSString *bundleID) {
+    return [bundleID isEqualToString:@"com.yueyou.cyreader"];
+}
+
 BOOL FLEXingLaunchFlowSkipperShouldEnableForBundle(NSString *bundleID) {
     @try {
         NSString *b = bundleID.length > 0 ? bundleID : NSBundle.mainBundle.bundleIdentifier;
-        if (b.length == 0) return NO;
+        if (b.length == 0 || FLEXingLaunchUsesNativeSkipOnly(b)) return NO;
         // 用户显式关闭优先于一切默认与精确画像
         NSNumber *ov = FLEXingGetAdSkipFallbackOverride(b);
         if (ov && !ov.boolValue) return NO;

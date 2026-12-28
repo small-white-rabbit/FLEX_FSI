@@ -7,6 +7,7 @@
 #import "FLEXingLaunchFlowSkipper.h"
 #import "FLEXingHookRegistry.h"
 #import "Shared/FLEXingConfig.h"
+#import "Shared/FLEXingAppConfig.h"
 #import "Shared/FLEXingExternalAdLexicon.h"
 #import "Shared/FLEXingPackManager.h"
 #import <objc/runtime.h>
@@ -715,7 +716,7 @@ static void FLEXingLATScheduleEntryRetry(NSArray<NSDictionary *> *pending, NSInt
 }
 
 void FLEXingLaunchAdTerminatorInstallForBundle(NSString *bundleID) {
-    if (bundleID.length == 0) return;
+    if (bundleID.length == 0 || FLEXingLaunchUsesNativeSkipOnly(bundleID)) return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ FLEXingLaunchAdTerminatorInstallForBundle(bundleID); });
         return;
@@ -1927,6 +1928,8 @@ static void FLEXingLATRuleExitTimerTick(NSTimer *timer) {
 }
 
 void FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched(NSString *className) {
+    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
+    if (FLEXingLaunchUsesNativeSkipOnly(bundleID) && FLEXingIsAdSkipFallbackEnabledForBundle(bundleID)) return;
     if (className.length > 0) {
         NSString *low = className.lowercaseString;
         BOOL launchClass = FLEXingLaunchAdTerminatorClassLooksLaunch(className) ||
