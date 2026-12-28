@@ -7,14 +7,14 @@ Architectures: iphoneos-arm iphoneos-arm64 iphoneos-arm64e
 Components: main
 Description: FlexPatch (FLEX 4 Beta): FLEX4 UI explorer + Flex3-style method hooks + ad blocking (roothide / rootless / rootful)
 MD5Sum:
- d4d7bb8fba0b2b8e038b31247132e595 4546 Packages
- 85e3df503e92d6550375c9356a6c2cff 1484 Packages.gz
- 11fd20e86a96b7fa8cb8d9c5a095ea2f 1653 Packages.bz2
+ 38396cf72e42853a4806987f80f6887c 4546 Packages
+ 99b456c928c1b3b4a068ed26119fab09 1489 Packages.gz
+ 074ebd5af9dd2feb4f89cc449fd75117 1632 Packages.bz2
 SHA1:
- 2c7b4aec34fb09e4dd4ef3491d097c7a99d7e28b 4546 Packages
- 24e2d3c91d6aeb7e3cf22d5f98f8c3e8caba13fa 1484 Packages.gz
- c60ab16a9561c1a55dae08a944727ea2e1fd6bc1 1653 Packages.bz2
+ 7f568ced7c00e74b2386591246bd33993bbe51aa 4546 Packages
+ 257e70ea107a3768aef05d81064d6429bdc261cf 1489 Packages.gz
+ 9dd8e58bd0ffaa5cf768290c2c4c577b9f63f859 1632 Packages.bz2
 SHA256:
- 4dc224a03184129d42c262f28a7104c3c68c73a2358173defaaea74b9de0c208 4546 Packages
- fbb43e493d8e9e2a00fe46036d133d83d0b148c77e56dd99b58ff1a09fe87c52 1484 Packages.gz
- a3967d567569b9f14e8bbb4284a2207d7b32492d759a26b937d67ff7efe5de54 1653 Packages.bz2
+ 67bfc3c6f8667cfb9f3cfdc436f93b6dd04f9844750dc3a63a4cdd19698060c9 4546 Packages
+ 672929e309f82699abbd6395c4fe433e6f1396d17a3a34693db30bc47bcdefde 1489 Packages.gz
+ 80e2b365be0bba7bae079854608f1e1c279f3cfa61b4689818157301aa5120b7 1632 Packages.bz2
