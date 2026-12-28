@@ -2011,6 +2011,34 @@ def main() -> int:
           "七猫的抢跑窗口必须使用实际武装时间")
     check('FLEXingLaunchTuneDefersVisibleSkip()' in native_scout and 'FLEXingScoutLaunchSkipHasPending()' in lfs_m,
           "事件点击与 LaunchFlow 必须互相让位，不能同时叠加")
+    sweep = native_scout.partition('static void FLEXingScoutNotifyLaunchAdUIChanged(UIView *view) {')[2].split('\n}', 1)[0]
+    check('if (sweepScheduled) return;' in sweep and 'dispatch_after(' in sweep and
+          sweep.find('lastSweepAt = NSProcessInfo.processInfo.systemUptime;') > sweep.find('if (gFLEXingPendingChannel.length > 0) return;'),
+          "开屏入窗限流内只排一次补扫，并在实际扫描前检查待确认动作")
+    healer = (ROOT / "Patches/FLEXingPlaceholderHealer.m").read_text(encoding="utf-8")
+    reflow = healer.partition('- (void)_requestInvalidate:(UIScrollView *)collectionView minInterval:(NSTimeInterval)interval {')[2].split('\n}', 1)[0]
+    perform = healer.partition('- (void)_performPendingInvalidate:(UIScrollView *)container {')[2].split('\n}', 1)[0]
+    check('if (state.invalidatePending)' in reflow and 'dispatch_after(' in reflow and
+          'state.invalidatePending = YES;' in reflow and 'state.invalidatePending = NO;' in perform,
+          "F6 去抖期间应为每个列表合并保留一次重排，而不是丢掉最后一次")
+    check(0 <= perform.find('tableView.isTracking') < perform.find('state.invalidatePending = NO;') <
+          perform.find('[tableView beginUpdates]') and 'container.window == nil' in perform,
+          "F6 表格滚动期间保留合并请求，执行空更新前重新检查列表仍在窗口上")
+    picker_source = (ROOT / "Patches/FLEXingMethodPickerController.m").read_text(encoding="utf-8")
+    picker_batch = picker_source.partition('- (void)_commitBatchSelection {')[2].split('\n}', 1)[0]
+    check(0 <= picker_batch.find('dispatch_get_global_queue(') < picker_batch.find('saveLocalRulesMerged:') <
+          picker_batch.find('dispatch_get_main_queue()') and 'self.batchSaveInProgress' in picker_batch,
+          "方法选择器批量保存必须离开主线程并防止重复提交")
+    scout_batch = native_scout.partition('NSInteger appliedViewCount =')[2].split('\n}', 1)[0]
+    check(0 <= scout_batch.find('dispatch_get_global_queue(') < scout_batch.find('recordOutcomesForDeduplicationKeys:') <
+          scout_batch.find('saveLocalRulesMerged:') < scout_batch.find('dispatch_get_main_queue()'),
+          "ADS 清扫的采纳记录和规则保存必须在后台一起处理")
+    for controller in ('FLEXingPatchListViewController', 'FLEXingAppSettingsViewController'):
+        source = (ROOT / f'FLEXingManager/{controller}.m').read_text(encoding='utf-8')
+        batch = source.partition('- (void)deleteSelectedRules {')[2].split('\n}', 1)[0]
+        check(0 <= batch.find('dispatch_get_global_queue(') < batch.find('deleteLocalRulesWithUUIDs:') <
+              batch.find('dispatch_get_main_queue()') < batch.find('if (!deleted)') < batch.find('exitSelectMode'),
+              f"{controller} 批量删除必须后台落盘且只在成功后退出多选")
     native_lat = (ROOT / "Patches/FLEXingLaunchAdTerminator.m").read_text(encoding="utf-8")
     finish_splash = native_lat.partition('BOOL FLEXingLaunchAdTerminatorFinishSplash(')[2].split('\n}', 1)[0]
     check('sameSessionVisible ? FLEXingLATInvokeEndMethods' in finish_splash,
@@ -2517,6 +2545,13 @@ def main() -> int:
     check('import "FLEXingAdIntelligenceEngine.h"' in report_m and
           "enhanceMethodCandidates:merged" in report_m and "forView:view" in report_m and
           "assessKeyElementForClassName" in report_m, "SmartReport 未接入推理候选与关键元素标注")
+    check("eligibleSelector:" in report_m and "controlEvidenceClasses" in report_m and
+          "forSmartCenter:YES" in report_m,
+          "智能方法候选须在截断前用元素证据筛选，环境数据候选须单独准入")
+    check('hasDirectProfile' in report_m and 'FLEXingSmartHasLocalEvidence' in report_m and
+          '|| [assess[@"hasProfile"] boolValue]' not in report_m and
+          'node.hasRule || node.sdkName.length' not in report_m,
+          "元素地图不能凭 SDK 前缀、已有规则或继承画像单独标为关键点")
     bridge_m = (ROOT / "Patches/FLEXingRuleBridge.m").read_text(encoding="utf-8")
     check("FLEXingRuleActionSkipAdInsertion" in bridge_m and 'rule.value = @"nil"' in bridge_m,
           "RuleBridge 未支持 SkipAdInsertion 或 Object nil 兜底")
@@ -2842,6 +2877,70 @@ def main() -> int:
     scout_m = (ROOT / "Patches/FLEXingGlobalAdScoutController.m").read_text(encoding="utf-8")
     settings_m = (ROOT / "FLEXingManager/FLEXingAppSettingsViewController.m").read_text(encoding="utf-8")
     mk_m = (ROOT / "Makefile").read_text(encoding="utf-8")
+
+    # ADS 的普通全局扫描：使用实际源码词表跑正反样本，并核对过滤发生在截断之前。
+    precision = re.search(r"static BOOL FLEXingADSGlobalSelectorEligible\(.*?\n\}", heur_m, re.S)
+    precision_src = precision[0] if precision else ""
+
+    def ads_terms(name):
+        match = re.search(rf"\b{name} = @\[(.*?)\];", precision_src, re.S)
+        return set(re.findall(r'@"([a-z]+)"', match[1])) if match else set()
+
+    def ads_global_selector(selector, conditional_insertion=False):
+        head = im.infer_token_list(selector.split(":", 1)[0])
+        return bool(head and head[0] not in ads_terms("callbackPrefixes") and
+                    not (set(head) & ads_terms("noise")) and
+                    (conditional_insertion or set(head) & ads_terms("adTerms")))
+
+    for selector in ("trackAdView:", "logAdRequest:", "reportAdImpression:", "monitorAdView:",
+                     "adViewDidLoad:", "onAdLoaded:", "onAdReady:", "setupViews", "numberOfRowsInSection:",
+                     "showLoadingView", "refreshRecommend", "updateAddress:"):
+        check(not ads_global_selector(selector), f"ADS 全局方法误报：{selector}")
+    control_match = re.search(r"\+ \(BOOL\)selectorLooksLikeAdControl:.*?\n\}", heur_m, re.S)
+    existing_control_hints = re.findall(r'@"([a-z:]+)"', control_match[0]) if control_match else []
+    for selector in ("requestAdWithCompletion:", "shouldShowAd", "loadAdWithNativeRequest:", "showAdView:",
+                     "loadAdOnDemand", "setAdSlot:", "adList"):
+        check(ads_global_selector(selector) and any(h in selector.lower() for h in existing_control_hints),
+              f"ADS 全局方法漏报：{selector}")
+    check(ads_global_selector("appendItems:", conditional_insertion=True) and
+          ads_global_selector("insertAdItem:", conditional_insertion=True) and
+          not ads_global_selector("appendAdImpression:", conditional_insertion=True),
+          "ADS 条件式插入应保留数据入口，排除插入埋点记录的方法")
+
+    for entry, mode in (("_suggestionsForClass:", "NO"), ("_insertionSuggestionsForClass:", "YES")):
+        gate = f"if (adsGlobal && !FLEXingADSGlobalSelectorEligible(selector, {mode})) continue;"
+        start = heur_m.find(f"*){entry}")
+        body = heur_m[start:heur_m.find("\n}", start)] if start >= 0 else ""
+        check(gate in body and body.find(gate) < body.find("[result addObject:s]"),
+              f"ADS {entry} 未在类内配额前过滤弱候选")
+    global_scan = heur_m.split("scanGlobalControlSuggestionsWithLimit:", 1)[1].split("free(classes);", 1)[0]
+    check("maxCount:3 adsGlobal:adsGlobal" in global_scan and
+          "maxCount:2 adsGlobal:adsGlobal" in global_scan and
+          "!FLEXingClassNameLooksLikeLaunch(className)" in global_scan,
+          "ADS 未分别接入普通方法/条件式插入过滤，或误改开屏链路")
+
+    metadata = re.search(r"static NSString \*FLEXingScoutStaticAdMetadataEvidence\(.*?\n\}", scout_m, re.S)
+    metadata_src = metadata[0] if metadata else ""
+    check(all(field in metadata_src for field in ("class_copyProtocolList", "class_copyIvarList", "class_copyPropertyList")) and
+          "FLEXingScoutNameLooksLikeStaticAdMetadata(name)" in metadata_src,
+          "ADS 潜在类必须使用独立的运行时协议、属性或成员证据")
+    metadata_match = re.search(r"static BOOL FLEXingScoutNameLooksLikeStaticAdMetadata\(.*?\n\}", scout_m, re.S)
+    compound_terms = set(re.findall(r'@"([a-z]+)"', metadata_match[0])) if metadata_match else set()
+
+    def ads_metadata_name(name):
+        tokens = im.infer_token_list(name)
+        return bool(compound_terms & (set(tokens) | {a + b for a, b in zip(tokens, tokens[1:])}))
+
+    for name in ("_adView", "nativeAdList", "GDTAdDelegate", "_adRequest", "_sponsoredItem"):
+        check(ads_metadata_name(name), f"ADS 潜在类未识别成员/协议证据：{name}")
+    for name in ("_bannerImage", "_splashImage", "_address", "_adImpression", "_adTracker", "UITableViewDelegate"):
+        check(not ads_metadata_name(name), f"ADS 潜在类误认成员/协议证据：{name}")
+
+    static_stage = scout_m.split("- (void)_scanStageStaticClasses {", 1)[1]
+    gate = "if (!metadataEvidence.length) continue;"
+    check("if (!fromPackProfile && !launchMeta)" in static_stage and
+          0 <= static_stage.find(gate) < static_stage.find("[staticLaunchFamilies addObject:family]"),
+          "ADS 潜在类仍允许纯类名入列，或在验证前占用家族名额")
 
     check("FLEXingMotionAdShield" in ms_h and
           "classNameLooksLikeMotionAd:" in ms_h and
@@ -3356,11 +3455,16 @@ def main() -> int:
     check(bridge_source.count("[[FLEXingToolbarNavigationController alloc] initWithRootViewController:") == 2 and
           "setNavigationBarHidden:" not in base_nav and "setNavigationBarHidden:" in toolbar_nav,
           "Ads/Net 导航栏保护应仅由工具栏专用容器提供")
-    check("didShowViewController:" in toolbar_nav and "UITableViewController.class" in toolbar_nav and
-          "requireGestureRecognizerToFail:table.panGestureRecognizer" in toolbar_nav and
-          "recognizer != self.interactivePopGestureRecognizer" in toolbar_nav and
+    smart_center_entry = bridge_source.partition("- (void)presentSmartCenterForView:")[2].partition("- (void)_presentQuickAddSheetForView:")[0]
+    check("[[FLEXingNavigationController alloc] initWithRootViewController:center]" in smart_center_entry and
+          "[self prioritizeTablePanForPage:self.topViewController]" in base_nav and
+          "didShowViewController:" in base_nav and "[self prioritizeTablePanForPage:viewController]" in base_nav and
+          "UITableViewController.class" in base_nav and
+          "requireGestureRecognizerToFail:table.panGestureRecognizer" in base_nav and
+          "recognizer != self.interactivePopGestureRecognizer" in base_nav and
+          "requireGestureRecognizerToFail:table.panGestureRecognizer" not in toolbar_nav and
           "prioritizeToolbarTablePan:" not in probe_source,
-          "工具栏容器应随导航切换保护当前列表，且不需要规则页主动接入")
+          "公共导航容器应保护智能识别中心、Ads/Net 和切换后的列表，同时保留边缘返回手势")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

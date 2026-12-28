@@ -744,8 +744,44 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
     return s;
 }
 
-+ (NSArray<FLEXingAdControlSuggestion *> *)suggestionsForClass:(Class)cls
-                                                      maxCount:(NSUInteger)maxCount {
+static BOOL FLEXingADSGlobalSelectorEligible(NSString *selector, BOOL conditionalInsertion) {
+    static NSArray<NSString *> *noise;
+    static NSArray<NSString *> *callbackPrefixes;
+    static NSArray<NSString *> *adTerms;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        noise = @[@"track", @"tracking", @"log", @"logger", @"logging", @"report", @"reporting",
+                  @"analytics", @"analytic", @"stats", @"statistics", @"metric", @"metrics",
+                  @"telemetry", @"exposure", @"impression", @"beacon", @"monitor", @"monitoring",
+                  @"did", @"will", @"callback", @"delegate", @"loaded", @"failed"];
+        callbackPrefixes = @[@"on"];
+        adTerms = @[@"ad", @"ads", @"advert", @"advertise", @"advertisement", @"nativead", @"feedad",
+                    @"adview", @"adlist", @"aditem", @"adslot", @"adtype", @"sponsored", @"interstitial"];
+    });
+    // 仅看首段名称；参数标签里的广告词不能把普通业务回调变成广告入口。
+    NSRange colon = [selector rangeOfString:@":"];
+    NSString *head = colon.location == NSNotFound ? selector : [selector substringToIndex:colon.location];
+    NSArray<NSString *> *tokens = [FLEXingElementPriors classTokensForName:head];
+    if (tokens.count == 0 || [callbackPrefixes containsObject:tokens.firstObject]) return NO;
+    BOOL hasAdTerm = NO;
+    for (NSString *token in tokens) {
+        if ([noise containsObject:token]) return NO;
+        if ([adTerms containsObject:token]) hasAdTerm = YES;
+    }
+    return tokens.count > 0 && (conditionalInsertion || hasAdTerm);
+}
+
++ (BOOL)isNonNoiseControlSelector:(NSString *)selector {
+    return FLEXingADSGlobalSelectorEligible(selector, YES);
+}
+
++ (BOOL)isExplicitSmartControlSelector:(NSString *)selector {
+    return FLEXingADSGlobalSelectorEligible(selector, NO);
+}
+
++ (NSArray<FLEXingAdControlSuggestion *> *)_suggestionsForClass:(Class)cls
+                                                       maxCount:(NSUInteger)maxCount
+                                                      adsGlobal:(BOOL)adsGlobal {
     if (!cls || maxCount == 0) return @[];
     // 只分析目标 App 自身镜像：系统框架里的 Splash / Welcome 控制器不是它的广告。
     if (!FLEXingAdClassInMainBundle(cls)) return @[];
@@ -772,6 +808,7 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
             NSString *selector = NSStringFromSelector(method_getName(methods[i]));
             if (selector.length == 0) continue;
             if (![self selectorLooksLikeAdControl:selector]) continue;
+            if (adsGlobal && !FLEXingADSGlobalSelectorEligible(selector, NO)) continue;
             if (FLEXingSuggestionSelectorUnsafe(selector)) continue;
             if ([seen containsObject:selector]) continue;
 
@@ -803,6 +840,17 @@ static NSInteger FLEXingSelectorPriority(NSString *selector) {
     return result;
 }
 
++ (NSArray<FLEXingAdControlSuggestion *> *)suggestionsForClass:(Class)cls
+                                                      maxCount:(NSUInteger)maxCount {
+    return [self _suggestionsForClass:cls maxCount:maxCount adsGlobal:NO];
+}
+
++ (NSArray<FLEXingAdControlSuggestion *> *)suggestionsForClass:(Class)cls
+                                                      maxCount:(NSUInteger)maxCount
+                                                forSmartCenter:(BOOL)forSmartCenter {
+    return [self _suggestionsForClass:cls maxCount:maxCount adsGlobal:forSmartCenter];
+}
+
 /// 信息流数据源常见 getter：返回数组，供列表按条取数据。
 static BOOL FLEXingSelectorLooksLikeDataArrayGetter(NSString *selector) {
     if (selector.length == 0 || [selector containsString:@":"]) return NO;
@@ -826,6 +874,12 @@ static BOOL FLEXingSelectorLooksLikeDataArrayGetter(NSString *selector) {
 
 + (NSArray<FLEXingAdControlSuggestion *> *)dataFilterSuggestionsForClass:(Class)cls
                                                                 maxCount:(NSUInteger)maxCount {
+    return [self dataFilterSuggestionsForClass:cls maxCount:maxCount eligibleSelector:nil];
+}
+
++ (NSArray<FLEXingAdControlSuggestion *> *)dataFilterSuggestionsForClass:(Class)cls
+                                                                maxCount:(NSUInteger)maxCount
+                                                        eligibleSelector:(BOOL (^)(NSString *))eligibleSelector {
     if (!cls || maxCount == 0) return @[];
     // 系统框架不是目标 App 的广告；与 suggestionsForClass 保持同一收缩口径。
     if (!FLEXingAdClassInMainBundle(cls)) return @[];
@@ -860,6 +914,7 @@ static BOOL FLEXingSelectorLooksLikeDataArrayGetter(NSString *selector) {
             NSString *selector = NSStringFromSelector(method_getName(methods[i]));
             if ([seen containsObject:selector]) continue;
             if (!FLEXingSelectorLooksLikeDataArrayGetter(selector)) continue;
+            if (eligibleSelector && !eligibleSelector(selector)) continue;
             if (FLEXingSuggestionSelectorUnsafe(selector)) continue;
 
             const char *enc = method_getTypeEncoding(methods[i]);
@@ -940,8 +995,9 @@ static BOOL FLEXingInsertionSelectorIsSystemStructural(NSString *selector) {
     return NO;
 }
 
-+ (NSArray<FLEXingAdControlSuggestion *> *)insertionSuggestionsForClass:(Class)cls
-                                                                maxCount:(NSUInteger)maxCount {
++ (NSArray<FLEXingAdControlSuggestion *> *)_insertionSuggestionsForClass:(Class)cls
+                                                                 maxCount:(NSUInteger)maxCount
+                                                                adsGlobal:(BOOL)adsGlobal {
     if (!cls || maxCount == 0) return @[];
     // 系统框架不是目标 App 的广告；与 suggestionsForClass 保持同一收缩口径。
     if (!FLEXingAdClassInMainBundle(cls)) return @[];
@@ -976,6 +1032,7 @@ static BOOL FLEXingInsertionSelectorIsSystemStructural(NSString *selector) {
             NSString *selector = NSStringFromSelector(method_getName(methods[i]));
             if ([seen containsObject:selector]) continue;
             if (!FLEXingSelectorLooksLikeInsertionMutator(selector)) continue;
+            if (adsGlobal && !FLEXingADSGlobalSelectorEligible(selector, YES)) continue;
             if (FLEXingInsertionSelectorIsSystemStructural(selector)) continue;
 
             const char *enc = method_getTypeEncoding(methods[i]);
@@ -1037,6 +1094,11 @@ static BOOL FLEXingInsertionSelectorIsSystemStructural(NSString *selector) {
     return result;
 }
 
++ (NSArray<FLEXingAdControlSuggestion *> *)insertionSuggestionsForClass:(Class)cls
+                                                                maxCount:(NSUInteger)maxCount {
+    return [self _insertionSuggestionsForClass:cls maxCount:maxCount adsGlobal:NO];
+}
+
 + (NSArray<FLEXingAdControlSuggestion *> *)scanGlobalControlSuggestionsWithLimit:(NSUInteger)limit {
     unsigned int classCount = 0;
     Class *classes = objc_copyClassList(&classCount);
@@ -1073,8 +1135,9 @@ static BOOL FLEXingInsertionSelectorIsSystemStructural(NSString *selector) {
                 !motionAd) {
                 continue;
             }
+            BOOL adsGlobal = !motionAd && !FLEXingClassNameLooksLikeLaunch(className);
             NSMutableArray<FLEXingAdControlSuggestion *> *items =
-                [NSMutableArray arrayWithArray:[self suggestionsForClass:cls maxCount:3]];
+                [NSMutableArray arrayWithArray:[self _suggestionsForClass:cls maxCount:3 adsGlobal:adsGlobal]];
             // 插入式广告（剧集中间插广告 / 直播间 / 商品卡）的关键控制点通常是
             // 广告管理器 / 插入器的方法，而不是展示方法。全局扫描原来只看展示类
             // 模板，导致这类类名命中却找不到 insert/ad 方法；这里补一次插入点扫描。
@@ -1083,7 +1146,7 @@ static BOOL FLEXingInsertionSelectorIsSystemStructural(NSString *selector) {
                 [seenSelectors addObject:existing.selector ?: @""];
             }
             for (FLEXingAdControlSuggestion *insertion in
-                 [self insertionSuggestionsForClass:cls maxCount:2]) {
+                 [self _insertionSuggestionsForClass:cls maxCount:2 adsGlobal:adsGlobal]) {
                 if ([seenSelectors containsObject:insertion.selector ?: @""]) continue;
                 [seenSelectors addObject:insertion.selector ?: @""];
                 [items addObject:insertion];

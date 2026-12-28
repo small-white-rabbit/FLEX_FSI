@@ -6,11 +6,11 @@
 #import "FLEXingNavigationController.h"
 #import "FLEXingConfig.h"
 
-@interface FLEXingNavigationController () <UIGestureRecognizerDelegate>
+@interface FLEXingNavigationController () <UIGestureRecognizerDelegate, UINavigationControllerDelegate>
 @property (nonatomic, strong) UISwipeGestureRecognizer *navigationBarDismissSwipe;
 @end
 
-@interface FLEXingToolbarNavigationController () <UINavigationControllerDelegate>
+@interface FLEXingToolbarNavigationController ()
 @property (nonatomic) BOOL tracedNavigationBarHide;
 @end
 
@@ -24,11 +24,30 @@
     // 只按栈深放行，根页右滑不会触发（否则会出现页面假死）。
     self.interactivePopGestureRecognizer.delegate = self;
     self.interactivePopGestureRecognizer.enabled = YES;
+    self.delegate = self;
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self installNavigationBarDismissSwipeIfNeeded];
+    [self prioritizeTablePanForPage:self.topViewController];
+}
+
+- (void)navigationController:(UINavigationController *)navigationController
+       didShowViewController:(UIViewController *)viewController
+                    animated:(BOOL)animated {
+    [self prioritizeTablePanForPage:viewController];
+}
+
+- (void)prioritizeTablePanForPage:(UIViewController *)page {
+    if (![page isKindOfClass:UITableViewController.class]) return;
+    UITableView *table = ((UITableViewController *)page).tableView;
+    for (UIGestureRecognizer *recognizer in self.view.gestureRecognizers) {
+        if ([recognizer isMemberOfClass:UIPanGestureRecognizer.class] &&
+            recognizer != self.interactivePopGestureRecognizer) {
+            [recognizer requireGestureRecognizerToFail:table.panGestureRecognizer];
+        }
+    }
 }
 
 #pragma mark - 导航栏下滑关闭弹窗
@@ -81,33 +100,6 @@
 @end
 
 @implementation FLEXingToolbarNavigationController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.delegate = self;
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    [self prioritizeToolbarTablePanForPage:self.topViewController];
-}
-
-- (void)navigationController:(UINavigationController *)navigationController
-       didShowViewController:(UIViewController *)viewController
-                    animated:(BOOL)animated {
-    [self prioritizeToolbarTablePanForPage:viewController];
-}
-
-- (void)prioritizeToolbarTablePanForPage:(UIViewController *)page {
-    if (![page isKindOfClass:UITableViewController.class]) return;
-    UITableView *table = ((UITableViewController *)page).tableView;
-    for (UIGestureRecognizer *recognizer in self.view.gestureRecognizers) {
-        if ([recognizer isMemberOfClass:UIPanGestureRecognizer.class] &&
-            recognizer != self.interactivePopGestureRecognizer) {
-            [recognizer requireGestureRecognizerToFail:table.panGestureRecognizer];
-        }
-    }
-}
 
 - (void)traceNavigationBarHideAnimated:(BOOL)animated {
     if (self.tracedNavigationBarHide || !self.viewIfLoaded.window) return;

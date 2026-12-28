@@ -564,6 +564,13 @@ static NSSet<NSString *> *FLEXingLifecycleTokens(void) {
 + (NSArray<FLEXingMethodCandidate *> *)rankCandidatesForView:(UIView *)view
                                            maxSuperclassDepth:(NSInteger)depth
                                                    maxCount:(NSInteger)maxCount {
+    return [self rankCandidatesForView:view maxSuperclassDepth:depth maxCount:maxCount eligibleSelector:nil];
+}
+
++ (NSArray<FLEXingMethodCandidate *> *)rankCandidatesForView:(UIView *)view
+                                           maxSuperclassDepth:(NSInteger)depth
+                                                      maxCount:(NSInteger)maxCount
+                                              eligibleSelector:(BOOL (^)(NSString *, NSString *))eligibleSelector {
     if (!view) return @[];
     if (depth <= 0) depth = 3;
     if (maxCount <= 0) maxCount = 80;
@@ -626,7 +633,7 @@ static NSSet<NSString *> *FLEXingLifecycleTokens(void) {
         for (unsigned int i = 0; i < methodCount; i++) {
             Method method = methods[i];
             NSString *selector = NSStringFromSelector(method_getName(method));
-            if (selector.length == 0) continue;
+            if (selector.length == 0 || (eligibleSelector && !eligibleSelector(ownerName, selector))) continue;
             // 关闭/退出类动作（adClose/closeAd/dismissAd/splashAdClosed: 等）：Skip 会让广告关不掉，不进候选。
             if (FLEXingSelectorIsCloseOrExitAction(selector)) continue;
 

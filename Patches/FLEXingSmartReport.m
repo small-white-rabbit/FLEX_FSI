@@ -116,12 +116,26 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
     }
 }
 
+static BOOL FLEXingSmartHasLocalEvidence(FLEXingElementMapNode *node) {
+    NSDictionary *scores = node.multiDimensionScores;
+    if (!node.view || node.protectedElement) return NO;
+    CGFloat composition = [scores[FLEXingElementScoreDimensionComposition] doubleValue];
+    CGFloat text = [scores[FLEXingElementScoreDimensionText] doubleValue];
+    CGFloat interaction = [scores[FLEXingElementScoreDimensionInteraction] doubleValue];
+    return (composition >= 0.9 && (text >= 0.7 || interaction >= 0.9)) ||
+           (text >= 0.8 && interaction >= 0.9);
+}
+
+static BOOL FLEXingSmartFieldsTruthyAd(NSArray *fields);
+
 // ─── 报告构建 ────────────────────────────────────────────────────────────────
 
 @interface FLEXingSmartReportBuilder ()
 /// 信息流根治：从视图出发，旁路收集 cell / 列表 dataSource / delegate / 模型 / VC / ivar 里的关键类。
 + (NSArray<FLEXingMethodCandidate *> *)_environmentCandidatesForView:(UIView *)view
-                                                           bundleID:(NSString *)bundleID;
+                                              controlEvidenceClasses:(NSSet<NSString *> *)controlEvidenceClasses
+                                                   observedDataOutlets:(NSDictionary<NSString *, NSSet<NSString *> *> *)observedDataOutlets;
++ (void)_buildListEvidenceForView:(UIView *)view report:(FLEXingSmartReport *)report;
 + (void)_collectEnvironmentClasses:(NSMutableOrderedSet<NSString *> *)out
                         fromObject:(id)object
                           maxDepth:(NSInteger)maxDepth
@@ -191,13 +205,18 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
             node.interactionSummary = report.selfScore.interactionSummary;
             node.reasons = report.selfScore.reasons;
             node.protectedElement = report.selfScore.isProtected;
-            node.isKeyPoint = (node.score >= FLEXingAdScoreThresholdKeyPoint ||
-                               node.hasRule || node.sdkName.length > 0);
+            node.isKeyPoint = FLEXingSmartHasLocalEvidence(node);
             report.targetNode = node;
         } else {
             node.relation = FLEXingElementMapRelationAncestor;
-            node.isKeyPoint = node.hasRule ||
-                occNode.recommendation != FLEXingOcclusionRecommendationNone;
+            FLEXingElementScore *ancestorScore = [scorer scoreView:occNode.view behaviorSession:session];
+            node.score = ancestorScore.totalScore;
+            node.multiDimensionScores = ancestorScore.multiDimensionScores;
+            node.protectedElement = ancestorScore.isProtected;
+            node.isKeyPoint = FLEXingSmartHasLocalEvidence(node);
+        }
+        if (!node.isKeyPoint && node.recommendationText.length > 0) {
+            node.recommendationText = node.protectedElement ? @"" : @"需人工确认";
         }
         [ancestors addObject:node];
     }
@@ -215,8 +234,8 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
         node.reasons = report.selfScore.reasons;
         node.protectedElement = report.selfScore.isProtected;
         node.sdkName = [FLEXingAdSDKPresets sdkNameForClassName:NSStringFromClass(view.class)];
-        node.isKeyPoint = (node.score >= FLEXingAdScoreThresholdKeyPoint ||
-                           node.hasRule || node.sdkName.length > 0);
+        [self _applyRuleLinkageToNode:node bundleID:report.bundleID rulesByKey:report.rulesByKey];
+        node.isKeyPoint = FLEXingSmartHasLocalEvidence(node);
         [ancestors addObject:node];
         report.targetNode = node;
     }
@@ -292,30 +311,65 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
         return a.score > b.score ? NSOrderedAscending : NSOrderedDescending;
     }];
 
-    // ── 方法候选：类链（深度 5）+ 环境关键类（信息流根治）────────────────────
+    @try {
+        [self _buildListEvidenceForView:view report:report];
+    } @catch (__unused NSException *exception) {
+    }
+
+    NSMutableSet<NSString *> *controlEvidenceClasses = [NSMutableSet set];
+    for (FLEXingElementMapNode *node in report.ancestorNodes) {
+        UIView *element = node.view;
+        if (!element || !FLEXingSmartHasLocalEvidence(node)) continue;
+        [controlEvidenceClasses addObject:NSStringFromClass(element.class)];
+    }
+    NSMutableSet<NSString *> *markedObjects = [NSMutableSet set];
+    for (NSDictionary *binding in report.modelBindings) {
+        NSDictionary *registered = binding[@"dataFlowMatch"];
+        NSString *objectID = registered[@"objectId"];
+        if (objectID.length > 0 && FLEXingSmartFieldsTruthyAd(binding[@"fields"])) {
+            [markedObjects addObject:objectID];
+        }
+    }
+    NSMutableDictionary<NSString *, NSSet<NSString *> *> *outlets = [NSMutableDictionary dictionary];
+    for (NSDictionary *match in report.dataOutletMatches) {
+        NSString *objectID = match[@"objectId"];
+        NSString *host = match[@"hostClass"];
+        NSString *selector = match[@"selector"];
+        if (host.length == 0 || selector.length == 0 || objectID.length == 0 ||
+            ![markedObjects containsObject:objectID]) continue;
+        outlets[host] = [outlets[host] setByAddingObject:selector] ?: [NSSet setWithObject:selector];
+    }
+
     NSArray<FLEXingMethodCandidate *> *methods =
-        [FLEXingMethodAnalyzer rankCandidatesForView:view maxSuperclassDepth:5 maxCount:120];
+        [FLEXingMethodAnalyzer rankCandidatesForView:view maxSuperclassDepth:5 maxCount:120
+                                   eligibleSelector:^BOOL(NSString *className, NSString *selector) {
+            return [controlEvidenceClasses containsObject:className] &&
+                   [FLEXingAdControlHeuristics isExplicitSmartControlSelector:selector];
+        }];
     NSMutableArray<FLEXingMethodCandidate *> *merged = [methods mutableCopy];
 
     // 信息流广告的关键控制点往往不在选中视图的类链上，而在：
     // 宿主 cell、列表 dataSource/delegate、cell 的 model、页面 VC、以及它们的 ivar 里。
     NSArray<FLEXingMethodCandidate *> *environment =
-        [self _environmentCandidatesForView:view bundleID:report.bundleID];
-    NSMutableSet<NSString *> *seenCandidateKeys = [NSMutableSet set];
-    for (FLEXingMethodCandidate *candidate in merged) {
-        [seenCandidateKeys addObject:[NSString stringWithFormat:@"%d|%@|%@",
-                                      candidate.isClassMethod ? 1 : 0,
-                                      candidate.className ?: @"",
-                                      candidate.selector ?: @""]];
+        [self _environmentCandidatesForView:view controlEvidenceClasses:controlEvidenceClasses
+                        observedDataOutlets:outlets];
+    NSMutableDictionary<NSString *, NSNumber *> *candidateIndices = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < merged.count; i++) {
+        FLEXingMethodCandidate *candidate = merged[i];
+        NSString *key = [NSString stringWithFormat:@"%d|%@|%@",
+                         candidate.isClassMethod ? 1 : 0, candidate.className, candidate.selector];
+        candidateIndices[key] = @(i);
     }
     for (FLEXingMethodCandidate *candidate in environment) {
         NSString *key = [NSString stringWithFormat:@"%d|%@|%@",
-                         candidate.isClassMethod ? 1 : 0,
-                         candidate.className ?: @"",
-                         candidate.selector ?: @""];
-        if ([seenCandidateKeys containsObject:key]) continue;
-        [seenCandidateKeys addObject:key];
-        [merged addObject:candidate];
+                         candidate.isClassMethod ? 1 : 0, candidate.className, candidate.selector];
+        NSNumber *index = candidateIndices[key];
+        if (!index) {
+            candidateIndices[key] = @(merged.count);
+            [merged addObject:candidate];
+        } else if (candidate.suggestedAction == FLEXingRuleActionFilterAdItems) {
+            merged[index.unsignedIntegerValue] = candidate;
+        }
     }
 
     // ── 元素绑定 + 用途 + 控制力：统一打分，再按「同家族同一用途」去重 ──
@@ -370,6 +424,9 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
 
     [merged sortUsingComparator:^NSComparisonResult(FLEXingMethodCandidate *a,
                                                     FLEXingMethodCandidate *b) {
+        BOOL strongA = a.inferenceConfidence > 0 || a.suggestedAction == FLEXingRuleActionFilterAdItems;
+        BOOL strongB = b.inferenceConfidence > 0 || b.suggestedAction == FLEXingRuleActionFilterAdItems;
+        if (strongA != strongB) return strongA ? NSOrderedAscending : NSOrderedDescending;
         if (a.priorityScore != b.priorityScore) {
             return a.priorityScore > b.priorityScore ? NSOrderedAscending : NSOrderedDescending;
         }
@@ -426,7 +483,9 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
             NSString *cn = NSStringFromClass(v.class);
             if (cn.length == 0) continue;
             NSDictionary *assess = [FLEXingAdIntelligenceEngine assessKeyElementForClassName:cn bundleID:report.bundleID];
-            if ([assess[@"score"] integerValue] >= 68 || [assess[@"hasProfile"] boolValue]) {
+            BOOL directProfile = [assess[@"hasDirectProfile"] boolValue];
+            BOOL corroborated = FLEXingSmartHasLocalEvidence(nd) || [assess[@"confirmedMethods"] integerValue] >= 2;
+            if (!nd.protectedElement && directProfile && corroborated) {
                 NSMutableArray *rs = [NSMutableArray arrayWithArray:nd.reasons ?: @[]];
                 for (NSString *ev in assess[@"evidence"] ?: @[]) {
                     NSString *tagged = [NSString stringWithFormat:@"🧠 扩展包关键元素识别：%@", ev];
@@ -456,12 +515,6 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
         report.launchControlObjectClassName = NSStringFromClass([launchControlObject class]);
         report.launchFinishCandidates =
             [FLEXingLaunchLifecycleAnalyzer finishCandidatesForControlObject:launchControlObject maxCount:15];
-    }
-
-    // ── 2026-12 审查：列表 / 数据证据 + 五问结论（只读，任何异常降级为空）────
-    @try {
-        [self _buildListEvidenceForView:view report:report];
-    } @catch (__unused NSException *exception) {
     }
 
     return report;
@@ -609,20 +662,26 @@ static BOOL FLEXingSmartRuleHidesView(FLEXingRule *rule) {
     // ── 数据出口匹配 ──
     NSDictionary *diagnostics = FLEXingDataFlowDiagnosticsForBundle(report.bundleID) ?: @{};
     NSMutableArray *matches = [NSMutableArray array];
+    NSArray *events = [diagnostics[@"events"] isKindOfClass:NSArray.class] ? diagnostics[@"events"] : @[];
+    NSMutableDictionary *eventsByID = [NSMutableDictionary dictionary];
+    for (NSDictionary *event in events) {
+        if ([event[@"eventId"] length] > 0) eventsByID[event[@"eventId"]] = event;
+    }
     NSMutableSet<NSString *> *modelClasses = [NSMutableSet set];
     for (NSDictionary *binding in bindings) {
         NSString *modelClass = binding[@"runtimeClass"];
         if (modelClass.length > 0) [modelClasses addObject:modelClass];
         NSDictionary *registered = [binding[@"dataFlowMatch"] isKindOfClass:NSDictionary.class] ? binding[@"dataFlowMatch"] : nil;
         if (registered) {
+            NSDictionary *event = eventsByID[registered[@"eventId"] ?: @""];
             [matches addObject:@{@"kind": @"pointer", @"modelClass": modelClass ?: @"",
+                                 @"hostClass": event[@"hostClass"] ?: @"",
                                  @"objectId": registered[@"objectId"] ?: @"",
                                  @"selector": registered[@"source"] ?: @"",
                                  @"index": registered[@"index"] ?: @0,
                                  @"eventId": registered[@"eventId"] ?: @""}];
         }
     }
-    NSArray *events = [diagnostics[@"events"] isKindOfClass:NSArray.class] ? diagnostics[@"events"] : @[];
     NSMutableSet<NSString *> *seenOutlets = [NSMutableSet set];
     for (NSDictionary *event in events.reverseObjectEnumerator) {
         if (matches.count >= 8) break;
@@ -838,23 +897,9 @@ static BOOL FLEXingSmartRuleHidesView(FLEXingRule *rule) {
             NSMutableArray<NSString *> *reasons = [node.reasons mutableCopy] ?: [NSMutableArray array];
             if (explanation.length > 0) [reasons insertObject:explanation atIndex:0];
             node.reasons = reasons;
-            node.isKeyPoint = YES;
-            if (node.recommendationText.length == 0) {
-                node.recommendationText = @"建议优先在这一层生成规则，可覆盖其下所有广告子元素";
-            }
         } else if ([layerView.nextResponder isKindOfClass:[UIViewController class]]) {
-            // 该层是页面控制器的根视图：整条链路里权限最高的可操作层级。
             UIViewController *hostController = (UIViewController *)layerView.nextResponder;
-            NSString *controllerName = NSStringFromClass(hostController.class);
-            node.roleText = [NSString stringWithFormat:@"页面控制点 · %@", controllerName];
-            NSMutableArray<NSString *> *reasons = [node.reasons mutableCopy] ?: [NSMutableArray array];
-            [reasons insertObject:@"该层挂载页面控制器，是这条链路里权限最高的可操作层级；在此处理可覆盖整页广告"
-                          atIndex:0];
-            node.reasons = reasons;
-            node.isKeyPoint = YES;
-            if (node.recommendationText.length == 0) {
-                node.recommendationText = @"页面级控制点：优先在此生成规则";
-            }
+            node.roleText = [NSString stringWithFormat:@"页面根视图 · %@", NSStringFromClass(hostController.class)];
         }
     }
     return node;
@@ -888,15 +933,11 @@ static BOOL FLEXingSmartRuleHidesView(FLEXingRule *rule) {
             node.roleText = [NSString stringWithFormat:@"%@ · %@",
                              [FLEXingAdControlHeuristics roleDisplayName:role],
                              [FLEXingAdControlHeuristics scopeTextForRole:role]];
-            node.reasons = @[[FLEXingAdControlHeuristics explanationForRole:role]];
+            node.reasons = [node.reasons arrayByAddingObject:[FLEXingAdControlHeuristics explanationForRole:role]];
         }
     }
 
-    // 总分改用 14 维组权重后，关键点门槛由旧的 60 对齐到 §4.2
-    // 「60~79 较高概率」起点（数值不变，语义改为显式分档常量）。
-    // 【优化点】保护对象不等于广告关键点；保留“已有规则/SDK/高分候选”分类。
-    node.isKeyPoint = (score.totalScore >= FLEXingAdScoreThresholdKeyPoint ||
-                       node.hasRule || node.sdkName.length > 0);
+    node.isKeyPoint = FLEXingSmartHasLocalEvidence(node);
     return node;
 }
 
@@ -1131,8 +1172,8 @@ static NSString *FLEXingEnvironmentReturnTypeName(NSString *encoding) {
 }
 
 + (NSArray<FLEXingMethodCandidate *> *)_environmentCandidatesForView:(UIView *)view
-                                                           bundleID:(NSString *)bundleID {
-    (void)bundleID;
+                                              controlEvidenceClasses:(NSSet<NSString *> *)controlEvidenceClasses
+                                                   observedDataOutlets:(NSDictionary<NSString *, NSSet<NSString *> *> *)observedDataOutlets {
     if (!view) return @[];
 
     NSMutableOrderedSet<NSString *> *classNames = [NSMutableOrderedSet orderedSet];
@@ -1209,6 +1250,11 @@ static NSString *FLEXingEnvironmentReturnTypeName(NSString *encoding) {
 
     NSMutableArray<FLEXingMethodCandidate *> *result = [NSMutableArray array];
     NSMutableSet<NSString *> *seenMethods = [NSMutableSet set];
+    for (NSString *host in [observedDataOutlets.allKeys sortedArrayUsingSelector:@selector(compare:)].reverseObjectEnumerator) {
+        if (![self _isUsableEnvironmentClass:host]) continue;
+        [classNames removeObject:host];
+        [classNames insertObject:host atIndex:0];
+    }
 
     for (NSString *className in classNames) {
         if (result.count >= 80) break;
@@ -1216,11 +1262,19 @@ static NSString *FLEXingEnvironmentReturnTypeName(NSString *encoding) {
         if (!cls) continue;
 
         NSMutableArray<FLEXingAdControlSuggestion *> *suggestions = [NSMutableArray array];
-        // 数据层过滤优先：同类同 selector 只能保留一条规则，FilterAdItems 比“返回 nil”更安全。
-        [suggestions addObjectsFromArray:
-            [FLEXingAdControlHeuristics dataFilterSuggestionsForClass:cls maxCount:3]];
-        [suggestions addObjectsFromArray:
-            [FLEXingAdControlHeuristics suggestionsForClass:cls maxCount:3]];
+        NSSet<NSString *> *observedSelectors = observedDataOutlets[className];
+        if (observedSelectors.count > 0) {
+            [suggestions addObjectsFromArray:
+                [FLEXingAdControlHeuristics dataFilterSuggestionsForClass:cls maxCount:3
+                    eligibleSelector:^BOOL(NSString *selector) {
+                        return [observedSelectors containsObject:selector] &&
+                               [FLEXingAdControlHeuristics isNonNoiseControlSelector:selector];
+                    }]];
+        }
+        if ([controlEvidenceClasses containsObject:className]) {
+            [suggestions addObjectsFromArray:
+                [FLEXingAdControlHeuristics suggestionsForClass:cls maxCount:3 forSmartCenter:YES]];
+        }
 
         for (FLEXingAdControlSuggestion *suggestion in suggestions) {
             NSString *key = [NSString stringWithFormat:@"%d|%@|%@",

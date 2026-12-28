@@ -82,6 +82,10 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSArray<FLEXingMethodCandidate *> *)rankCandidatesForView:(nullable UIView *)view
                                            maxSuperclassDepth:(NSInteger)depth
                                                    maxCount:(NSInteger)maxCount;
++ (NSArray<FLEXingMethodCandidate *> *)rankCandidatesForView:(nullable UIView *)view
+                                           maxSuperclassDepth:(NSInteger)depth
+                                                      maxCount:(NSInteger)maxCount
+                                              eligibleSelector:(BOOL (^ _Nullable)(NSString *className, NSString *selector))eligibleSelector;
 
 /// 全局扫描主 App 二进制内的非视图类（Manager / Config / Service 等），
 /// 找出与广告、隐藏、占位空间相关的方法。耗时较长，建议在后台线程调用。

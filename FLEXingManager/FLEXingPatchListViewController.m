@@ -360,6 +360,7 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 @property (nonatomic, strong) UIBarButtonItem *enableSelectedButton;
 @property (nonatomic, strong) UIBarButtonItem *disableSelectedButton;
 @property (nonatomic, strong) UIBarButtonItem *deleteSelectedButton;
+@property (nonatomic, assign) BOOL batchDeleteInProgress;
 @property (nonatomic, strong) UIBarButtonItem *setActionSelectedButton;
 // 最近一次批量启用 / 停用的规则 UUID：列表用浅绿 / 浅红底色区分，
 // 单条开关拨动后清除该条标记，回到常规底色。
@@ -673,7 +674,7 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
 
 - (void)updateDeleteButtonTitle {
     NSArray<NSIndexPath *> *selected = self.tableView.indexPathsForSelectedRows ?: @[];
-    BOOL hasSelection = selected.count > 0;
+    BOOL hasSelection = selected.count > 0 && !self.batchDeleteInProgress;
 
     // 标题固定，不追加选中数量，避免工具栏文字抖动。
     self.enableSelectedButton.title = @"启用";
@@ -714,6 +715,7 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
 - (void)disableSelectedRules { [self setSelectedRulesEnabled:NO]; }
 
 - (void)deleteSelectedRules {
+    if (self.batchDeleteInProgress) return;
     NSArray<NSIndexPath *> *selected = self.tableView.indexPathsForSelectedRows;
     if (selected.count == 0) return;
 
@@ -732,14 +734,29 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
     __weak typeof(self) weakSelf = self;
     FLEXingShowConfirm(@"批量删除", msg, @"删除", @"取消", YES, ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        // 批量删除：一次性内存过滤 + 一次落盘，避免逐条写盘造成卡顿
+        if (!strongSelf || strongSelf.batchDeleteInProgress) return;
         NSMutableArray<NSString *> *uuids = [NSMutableArray arrayWithCapacity:toDelete.count];
         for (FLEXingRule *rule in toDelete) {
-            if (rule.ruleUUID) [uuids addObject:rule.ruleUUID];
+            if (rule.ruleUUID.length > 0) [uuids addObject:rule.ruleUUID];
         }
-        [[FLEXingRuleStore sharedStore] deleteLocalRulesWithUUIDs:uuids error:nil];
-        [strongSelf exitSelectMode];
-        [strongSelf reloadRules];
+        if (uuids.count == 0) return;
+        strongSelf.batchDeleteInProgress = YES;
+        [strongSelf updateDeleteButtonTitle];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError *error = nil;
+            BOOL deleted = [[FLEXingRuleStore sharedStore] deleteLocalRulesWithUUIDs:uuids error:&error];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) controller = weakSelf;
+                controller.batchDeleteInProgress = NO;
+                if (!deleted) {
+                    [controller updateDeleteButtonTitle];
+                    if (controller.viewIfLoaded.window) FLEXingShowNotice(@"删除失败", error.localizedDescription ?: @"规则删除失败，请重试。");
+                    return;
+                }
+                [controller exitSelectMode];
+                [controller reloadRules];
+            });
+        });
     });
 }
 

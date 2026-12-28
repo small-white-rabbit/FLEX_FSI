@@ -249,6 +249,7 @@ static NSLock *gStateLock;                  // 保护 size/height 来源表与 g
 /// 上次让布局重排的时刻。IGListCollectionViewLayout 的 -invalidateLayout 会整表重算，
 /// 同一列表每帧被要求重排时必须去抖，否则滚动直接掉帧。
 @property (nonatomic, assign) CFAbsoluteTime lastInvalidate;
+@property (nonatomic, assign) BOOL invalidatePending;
 @end
 
 @implementation FLEXingHealerContainerState
@@ -2113,6 +2114,7 @@ static void FLEXingHealerCollectContainers(UIView *view, NSMutableArray<UIScroll
 - (void)_dropRowForKey:(NSNumber *)key inCollectionView:(UIScrollView *)collectionView;
 - (BOOL)_touchConfirmedRowForKey:(NSNumber *)key inContainer:(UIScrollView *)container;
 - (void)_requestInvalidate:(UIScrollView *)collectionView minInterval:(NSTimeInterval)interval;
+- (void)_performPendingInvalidate:(UIScrollView *)container;
 - (NSArray<UIScrollView *> *)_liveCachedContainers;
 - (void)_revertAllHooks;
 - (void)_stopOnMain;
@@ -4429,51 +4431,57 @@ static UIView *FLEXingHealerOutermostUnderTable(UIView *view, UITableView **outT
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     [gStateLock lock];
     FLEXingHealerContainerState *state = [gContainerStates objectForKey:collectionView];
-    BOOL allow = YES;
-    if (state && interval > 0 && now - state.lastInvalidate < interval) allow = NO;
-    if (state && allow) state.lastInvalidate = now;
+    if (!state) {
+        state = [FLEXingHealerContainerState new];
+        [gContainerStates setObject:state forKey:collectionView];
+    }
+    if (state.invalidatePending) {
+        [gStateLock unlock];
+        return;
+    }
+    NSTimeInterval delay = interval > 0 ? MAX(0.0, interval - (now - state.lastInvalidate)) : 0;
+    state.invalidatePending = YES;
     [gStateLock unlock];
-    if (!allow) return;
 
-    if ([collectionView isKindOfClass:[UICollectionView class]]) {
-        UICollectionViewLayout *layout = ((UICollectionView *)collectionView).collectionViewLayout;
-        if (!layout || ![layout respondsToSelector:@selector(invalidateLayout)]) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [layout invalidateLayout];
+    __weak UIScrollView *weakContainer = collectionView;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self _performPendingInvalidate:weakContainer];
+    });
+}
+
+- (void)_performPendingInvalidate:(UIScrollView *)container {
+    if (!container) return;
+    BOOL offscreen = container.window == nil;
+    UITableView *tableView = [container isKindOfClass:[UITableView class]] ? (UITableView *)container : nil;
+    // 保留同一个请求，避免滚动时多个请求分别排队做空更新。
+    if (!offscreen && (tableView.isTracking || tableView.isDragging || tableView.isDecelerating)) {
+        __weak UIScrollView *weakContainer = container;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self _performPendingInvalidate:weakContainer];
         });
-    } else if ([collectionView isKindOfClass:[UITableView class]]) {
-        // 表格的行高来自 delegate 的 heightForRowAtIndexPath:，没有 invalidateLayout。
-        // 一次「空更新」会让 tableView 重新逐行问高度，不重建 cell、不播动画。
-        UITableView *tableView = (UITableView *)collectionView;
-        __weak typeof(self) weakSelf = self;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            // 页面已经被 pop / 窗口已摘掉时不要再动它；数据源正在批量更新期间
-            // 空更新会抛 NSInternalInconsistencyException —— 自愈绝不能把宿主 App 弄崩。
-            if (tableView.window == nil) return;
-            // ─── 1.7.30：滚动中绝不做空更新 ────────────────────────────────
-            // 「收掉空白 → 继续下滑就崩」的最短路径在这里：手指还在拖/惯性滑动时，
-            // 宿主往往正在分页插入行（beginUpdates 还没 endUpdates），此刻我们插一次
-            // 空更新，UIKit 的批量更新事务被搅乱 —— 轻则抛异常留下「更新进行中」的
-            // 坏状态，重则后续任何插入都直接崩。停稳几帧之后再重排。
-            if (tableView.isTracking || tableView.isDragging || tableView.isDecelerating) {
-                __strong typeof(weakSelf) strongSelf = weakSelf;
-                if (!strongSelf) return;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    [strongSelf _requestInvalidate:tableView minInterval:0];
-                });
-                return;
-            }
-            @try {
-                // 标记重排窗口起点：这段时间内 heightForRow 里的行高身份指纹生效，
-                // 挡住 indexPath 漂到相邻正常行造成的误收 / 内容叠加。
-                gHealerLastTableInvalidateAt = CFAbsoluteTimeGetCurrent();
-                [tableView beginUpdates];
-                [tableView endUpdates];
-            } @catch (__unused NSException *exception) {
-                NSLog(@"[FlexPatch] 占位自愈：表格重排与宿主批量更新冲突，跳过本轮");
-            }
-        });
+        return;
+    }
+
+    [gStateLock lock];
+    FLEXingHealerContainerState *state = [gContainerStates objectForKey:container];
+    state.invalidatePending = NO;
+    if (!offscreen) state.lastInvalidate = CFAbsoluteTimeGetCurrent();
+    [gStateLock unlock];
+    if (offscreen) return;
+
+    if (tableView) {
+        @try {
+            // 标记重排窗口，防止 indexPath 漂移时压到相邻正常行。
+            gHealerLastTableInvalidateAt = CFAbsoluteTimeGetCurrent();
+            [tableView beginUpdates];
+            [tableView endUpdates];
+        } @catch (__unused NSException *exception) {
+            NSLog(@"[FlexPatch] 占位自愈：表格重排与宿主批量更新冲突，跳过本轮");
+        }
+    } else if ([container isKindOfClass:[UICollectionView class]]) {
+        [((UICollectionView *)container).collectionViewLayout invalidateLayout];
     }
 }
 

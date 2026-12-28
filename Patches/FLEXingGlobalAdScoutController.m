@@ -3370,14 +3370,16 @@ static void FLEXingScoutNotifyLaunchAdUIChanged(UIView *view) {
     static NSTimeInterval lastSweepAt = -10.0;
     if (sweepScheduled) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (now - lastSweepAt < 0.10) return;
+    NSTimeInterval delay = MAX(0.0, 0.10 - (now - lastSweepAt));
     sweepScheduled = YES;
-    lastSweepAt = now;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
         @try {
             sweepScheduled = NO;
             if (!gFLEXingLaunchSkipArmed || gFLEXingLaunchSkipFired) return;
+            if (FLEXingProcessElapsedSinceLaunch() - gFLEXingLaunchSkipArmedAt > 6.0) return;
             if (gFLEXingPendingChannel.length > 0) return;   // 已有待验证的一击，不重复点
+            lastSweepAt = NSProcessInfo.processInfo.systemUptime;
             // 记忆抢跑优先：固定跳过按钮的 App 在开屏窗口/跳过控件入窗的下一回合就点下去。
             if (FLEXingScoutTryLearnedSkipTap()) return;
             if (FLEXingScoutTrySkipVisibleLaunchAd()) {
@@ -4859,6 +4861,54 @@ static BOOL FLEXingScoutClassNameHasLaunchAdMetadata(NSString *className) {
     return FLEXingScoutLaunchAdMetadataEvidence(className).length > 0;
 }
 
+static BOOL FLEXingScoutNameLooksLikeStaticAdMetadata(NSString *name) {
+    static NSArray<NSString *> *terms;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        terms = @[@"adview", @"adcontainer", @"adloader", @"adrequest", @"adslot", @"addelegate",
+                  @"admodel", @"aditem", @"adlist", @"nativead", @"feedad", @"bannerad",
+                  @"splashad", @"launchad", @"interstitialad", @"rewardedad", @"sponsoreditem"];
+    });
+    NSString *previous = nil;
+    for (NSString *token in [FLEXingElementPriors classTokensForName:name]) {
+        if ([terms containsObject:token] ||
+            (previous && [terms containsObject:[previous stringByAppendingString:token]])) return YES;
+        previous = token;
+    }
+    return NO;
+}
+
+static NSString *FLEXingScoutStaticAdMetadataEvidence(Class cls) {
+    if (!cls) return nil;
+    NSString *evidence = nil;
+    unsigned int count = 0;
+    Protocol *__unsafe_unretained *protocols = class_copyProtocolList(cls, &count);
+    for (unsigned int i = 0; i < count && !evidence; i++) {
+        NSString *name = NSStringFromProtocol(protocols[i]);
+        if (FLEXingScoutNameLooksLikeStaticAdMetadata(name)) evidence = name;
+    }
+    free(protocols);
+    if (evidence) return evidence;
+
+    count = 0;
+    objc_property_t *properties = class_copyPropertyList(cls, &count);
+    for (unsigned int i = 0; i < count && !evidence; i++) {
+        NSString *name = [NSString stringWithUTF8String:property_getName(properties[i]) ?: ""];
+        if (FLEXingScoutNameLooksLikeStaticAdMetadata(name)) evidence = name;
+    }
+    free(properties);
+    if (evidence) return evidence;
+
+    count = 0;
+    Ivar *ivars = class_copyIvarList(cls, &count);
+    for (unsigned int i = 0; i < count && !evidence; i++) {
+        NSString *name = [NSString stringWithUTF8String:ivar_getName(ivars[i]) ?: ""];
+        if (FLEXingScoutNameLooksLikeStaticAdMetadata(name)) evidence = name;
+    }
+    free(ivars);
+    return evidence;
+}
+
 static NSArray<NSString *> *FLEXingScoutStaticClassNamesForBundle(NSString *bundleID) {
     int capacity = objc_getClassList(NULL, 0);
     @synchronized (FLEXingGlobalAdScoutController.class) {
@@ -5768,6 +5818,7 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 // 两指拖动或长按行拖动连续选择，编辑态下沿左侧勾选框单指滑选，轻点逐行单选。
 // 不挂任何自定义手势——自定义 LongPress / Pan 会抢占原生 MultipleSelectionInteraction。
 @property (nonatomic, strong) UIBarButtonItem *cleanItem;
+@property (nonatomic, assign) BOOL cleanSaveInProgress;
 @property (nonatomic, strong) UIBarButtonItem *selectAllItem;
 /// 「潜在广告类」分区专用全选：固定在底部工具栏「清扫选中」左侧，只勾本区，
 /// 不并入顶部「全选清单」，避免一次性把未出现在界面上的类名全塞进清扫。
@@ -7001,8 +7052,8 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     self.scanStage = FLEXingScoutStageStaticClasses;
 }
 
-/// 阶段 4：运行时类表里的潜在广告类只作为人工可选候选，最高 65 分，永不默认勾选；
-/// 不单凭类名进入「建议屏蔽」档，也不参与全选。随后为阶段 5 准备视图打分候选。
+/// 阶段 4：潜在广告类须有运行时成员或扩展包画像佐证，仍只供人工确认。
+/// 已验证的开屏宿主沿用现有推荐策略。随后为阶段 5 准备视图打分候选。
 - (void)_scanStageStaticClasses {
     NSMutableArray<FLEXingGlobalAdGroup *> *staticGroups = [NSMutableArray array];
     NSMutableSet<NSString *> *liveNames = [self.scanLiveClassNames mutableCopy] ?: [NSMutableSet set];
@@ -7034,7 +7085,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         BOOL adClassToken = FLEXingScoutClassNameHasExplicitAdMarker(className) || fromPackProfile;
         // 启动流程类（SNBLaunchModule / SNBStartupTool / LaunchRulesEngine…）不是广告，
         // 只凭 "Launch / Startup / Boot" 命名进清单会把「启动广告」撑成几十条。
-        // 只有 Splash / 开屏广告词，或类名本身带广告标记，才允许作为静态候选。
+        // 类名只用于预筛；通过后还要检查与类名独立的运行时证据。
         NSString *staticLower = className.lowercaseString;
         BOOL splashToken = [staticLower containsString:@"splash"] ||
                            [staticLower containsString:@"openscreen"] ||
@@ -7043,6 +7094,11 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         if (!fromPackProfile) {
             if (!launchToken && !adClassToken) continue;
             if (!adClassToken && !splashToken && !launchMeta) continue;
+        }
+        NSString *metadataEvidence = nil;
+        if (!fromPackProfile && !launchMeta) {
+            metadataEvidence = FLEXingScoutStaticAdMetadataEvidence(NSClassFromString(className));
+            if (!metadataEvidence.length) continue;
         }
         if (launchToken) {
             NSString *family = [FLEXingAdControlHeuristics classNameFamilyKey:className];
@@ -7061,8 +7117,9 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         // 宿主来自运行时协议 / 成员指纹，比纯类名候选强得多：给推荐档，
         // 让它成为「只改 1 个元素」的那个关键点，而不是埋在潜在类里。
         // 扩展包画像类仍放「潜在广告类」人工确认（不默认勾选、不进自动清扫），但理由写清来源。
-        NSDictionary *elementAssess = [FLEXingAdIntelligenceEngine assessKeyElementForClassName:className
-                                                                                      bundleID:self.bundleID ?: @""];
+        NSDictionary *elementAssess = fromPackProfile
+            ? [FLEXingAdIntelligenceEngine assessKeyElementForClassName:className bundleID:self.bundleID ?: @""]
+            : nil;
         NSInteger confirmedMethods = [elementAssess[@"confirmedMethods"] integerValue];
         group.score = launchMeta ? 88
                     : ((fromPackProfile && confirmedMethods >= 2) ? MIN(84, [elementAssess[@"score"] integerValue])
@@ -7090,6 +7147,9 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         }
         if (launchToken && !fromPackProfile) [reasons addObject:@"运行时类表命中开屏 / 启动类名线索"];
         if (adClassToken && !fromPackProfile) [reasons addObject:@"运行时类表命中广告容器 / 广告控件类名线索"];
+        if (metadataEvidence.length > 0) {
+            [reasons addObject:[NSString stringWithFormat:@"运行时协议 / 成员佐证：%@", metadataEvidence]];
+        }
         if (group.sdkName.length > 0) [reasons addObject:[NSString stringWithFormat:@"SDK 类指纹：%@（仅弱旁证，不单独触发 Hook）", group.sdkName]];
         if (!launchMeta) [reasons addObject:@"当前页面没有该类实例，尚未取得尺寸 / 层级 / 子树 / 交互证据"];
         group.reasons = reasons;
@@ -9207,7 +9267,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
 
 - (void)_updateCleanButton {
     NSUInteger count = self.tableView.indexPathsForSelectedRows.count;
-    self.cleanItem.enabled = (count > 0 && !self.scanning);
+    self.cleanItem.enabled = (count > 0 && !self.scanning && !self.cleanSaveInProgress);
     self.cleanItem.title = count > 0
         ? [NSString stringWithFormat:@"清扫选中（%lu）", (unsigned long)count]
         : @"清扫选中";
@@ -9308,6 +9368,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
 
 - (void)_applyViewGroups:(NSArray<FLEXingGlobalAdGroup *> *)groups
             methodGroups:(NSArray<FLEXingGlobalAdMethodGroup *> *)methodGroups {
+    if (self.cleanSaveInProgress) return;
     NSString *bundleID = self.bundleID ?: @"";
     // 每轮清扫重新允许对所有广告对象尝试一次关闭方法。
     FLEXingScoutResetCloseFired();
@@ -9510,42 +9571,6 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
         }
     }
 
-    // D13：本次清扫是用户逐条确认「这些确实是广告」，批量写入采纳样本。
-    // 落在独立 outcome 文件，不改 deleted 事件格式、不触发规则热重载。
-    if (rulesToSave.count > 0) {
-        NSMutableArray<NSString *> *adoptedKeys = [NSMutableArray array];
-        for (FLEXingRule *rule in rulesToSave) {
-            NSString *key = [rule deduplicationKey] ?: @"";
-            if (key.length > 0) [adoptedKeys addObject:key];
-        }
-        [[FLEXingRuleStore sharedStore]
-            recordOutcomesForDeduplicationKeys:adoptedKeys
-                                      bundleID:bundleID
-                                         event:FLEXingRuleOutcomeEventConfirmAd];
-    }
-
-    BOOL saved = YES;
-    if (rulesToSave.count > 0) {
-        NSError *error = nil;
-        saved = [[FLEXingRuleStore sharedStore] saveLocalRulesMerged:rulesToSave error:&error];
-    }
-    // 保存成功后立刻按 store 内存快照重算「已加入」状态（saveLocalRulesMerged 已在锁内
-    // 更新内存表，不依赖 0.15s 后的热重载通知），保证原列表马上出现「已加入 / 已停用」变化。
-    [self _refreshAppliedState];
-    // 已写入规则的行清掉勾选：既避免重复清扫，也让「已加入」的视觉变化一眼可见。
-    NSArray<NSIndexPath *> *selectedBeforeReload = [self.tableView indexPathsForSelectedRows];
-    if (selectedBeforeReload.count == 0) selectedBeforeReload = @[];
-    for (NSIndexPath *path in selectedBeforeReload) {
-        if ([self _isAppliedRowAtIndexPath:path]) {
-            [self.tableView deselectRowAtIndexPath:path animated:NO];
-        }
-    }
-    [self.tableView reloadData];
-    [self _updateCleanButton];
-    // 页头摘要与分区标题里的「已加入 N」同步刷新，不能只刷新行。
-    [self _setHeaderText:[self _scanSummaryText]];
-    [[FLEXingRuleInstaller sharedInstaller] reloadRules];
-
     NSString *skipResult = [self _adSkipFallbackEnabled]
         ? [NSString stringWithFormat:@"（备用跳过已开：关闭方法 %ld 次 / 跳过控件 %ld 次，失败均隐藏兜底）",
            (long)closeMethodTriggered, (long)skipTriggered]
@@ -9567,9 +9592,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
          (long)skippedUnsupported];
     }
     NSString *message = nil;
-    if (!saved) {
-        message = @"视图已临时隐藏，但规则保存失败，重启后可能恢复。请检查存储权限。";
-    } else if (rulesToSave.count == 0) {
+    if (rulesToSave.count == 0) {
         message = [NSString stringWithFormat:
             @"本次没有新增持久规则（已有相同规则或无法生成）。\n"
             @"已处理 %ld 个视图（其中 %ld 个直接隐藏、%ld 个复用 Cell 只坍陷 contentView）。%@\n"
@@ -9588,9 +9611,47 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
             (long)generatedPersistent, (long)generatedCollapse, (long)collapsedCount,
             skipNote];
     }
-    [self _showAlertWithTitle:saved ? @"全局清扫完成" : @"保存失败"
-                     message:message
-                     onClose:NO];
+    void (^finish)(BOOL) = ^(BOOL saved) {
+        self.cleanSaveInProgress = NO;
+        [[FLEXingRuleInstaller sharedInstaller] reloadRules];
+        if (!self.viewIfLoaded.window || self.isBeingDismissed) return;
+        if (!saved) {
+            [self _updateCleanButton];
+            [self _showAlertWithTitle:@"保存失败"
+                             message:@"视图已临时隐藏，但规则保存失败，重启后可能恢复。请检查存储权限。"
+                             onClose:NO];
+            return;
+        }
+        [self _refreshAppliedState];
+        for (NSIndexPath *path in self.tableView.indexPathsForSelectedRows) {
+            if ([self _isAppliedRowAtIndexPath:path]) {
+                [self.tableView deselectRowAtIndexPath:path animated:NO];
+            }
+        }
+        [self.tableView reloadData];
+        [self _updateCleanButton];
+        [self _setHeaderText:[self _scanSummaryText]];
+        [self _showAlertWithTitle:@"全局清扫完成" message:message onClose:NO];
+    };
+    if (rulesToSave.count == 0) {
+        finish(YES);
+        return;
+    }
+
+    self.cleanSaveInProgress = YES;
+    self.cleanItem.enabled = NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        FLEXingRuleStore *store = [FLEXingRuleStore sharedStore];
+        NSMutableArray<NSString *> *adoptedKeys = [NSMutableArray array];
+        for (FLEXingRule *rule in rulesToSave) {
+            NSString *key = [rule deduplicationKey];
+            if (key.length > 0) [adoptedKeys addObject:key];
+        }
+        [store recordOutcomesForDeduplicationKeys:adoptedKeys bundleID:bundleID
+                                           event:FLEXingRuleOutcomeEventConfirmAd];
+        BOOL saved = [store saveLocalRulesMerged:rulesToSave error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{ finish(saved); });
+    });
 }
 
 /// 通用结构类：这类类名本身没有广告语义，用「祖先签名 + 同类序号」做精准定位时，

@@ -81,6 +81,14 @@ typedef NS_ENUM(NSInteger, FLEXingAdControlRole) {
 // ── 选择器学习 ─────────────────────────────────────────────────────────
 /// 该 selector 是否属于「载入 / 展示 / 数据 / 布局」类广告控制方法。
 + (BOOL)selectorLooksLikeAdControl:(NSString *)selector;
++ (BOOL)isNonNoiseControlSelector:(NSString *)selector;
++ (BOOL)isExplicitSmartControlSelector:(NSString *)selector;
++ (NSArray<FLEXingAdControlSuggestion *> *)suggestionsForClass:(Class)cls
+                                                      maxCount:(NSUInteger)maxCount
+                                                forSmartCenter:(BOOL)forSmartCenter;
++ (NSArray<FLEXingAdControlSuggestion *> *)dataFilterSuggestionsForClass:(Class)cls
+                                                                maxCount:(NSUInteger)maxCount
+                                                        eligibleSelector:(BOOL (^ _Nullable)(NSString *selector))eligibleSelector;
 /// 类扫描：从运行时方法列表里挑出可用的控制点建议。
 + (NSArray<FLEXingAdControlSuggestion *> *)suggestionsForClass:(Class)cls
                                                       maxCount:(NSUInteger)maxCount;

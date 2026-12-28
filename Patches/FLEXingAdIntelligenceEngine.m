@@ -1181,9 +1181,8 @@ static BOOL FLEXingInferFeedSourceClassGate(NSString *clsName, NSInteger ctxLeve
 static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceModel *model,
                                                               Class cls, NSString *clsName, NSSet<NSString *> *clsTokens,
                                                               Method method, NSString *selector, BOOL isCM,
-                                                              NSString *clsHintEntryRoleHint,
+                                                              BOOL smartCenter,
                                                               CGFloat *outConfidence, NSString **outEvidenceText) {
-    (void)clsHintEntryRoleHint;
     if (!method || selector.length == 0) return nil;
 
     const char *encC = method_getTypeEncoding(method);
@@ -1243,6 +1242,18 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
             matchedHint = h;
             break;
         }
+    }
+
+    if (smartCenter && !matchedHint && ![FLEXingAdControlHeuristics isNonNoiseControlSelector:selector]) return nil;
+
+    NSInteger smartTypedSignal = 0;
+    if (smartCenter && !matchedHint) {
+        for (NSString *type in args) {
+            NSInteger signal = FLEXingInferParamAdSignal(type, model, NULL);
+            smartTypedSignal = MAX(smartTypedSignal, signal);
+        }
+        BOOL structural = FLEXingInferStructuralContext(model, cls, NULL) == 2;
+        if (smartTypedSignal < 2 && !structural) return nil;
     }
 
     CGFloat confidence = 0;
@@ -1430,6 +1441,11 @@ static FLEXingAdControlSuggestion *FLEXingInferEvaluateMethod(FLEXingInferenceMo
         return nil;
     }
 
+    if (smartCenter && !matchedHint && smartTypedSignal < 2 &&
+        plan.action != FLEXingRuleActionFilterAdItems && plan.action != FLEXingRuleActionSkipAdInsertion &&
+        ![FLEXingAdControlHeuristics isExplicitSmartControlSelector:selector] &&
+        ![evidence hasPrefix:@"信息流源头推理"]) return nil;
+
     s.action = plan.action;
     s.valueType = plan.valueType;
     s.value = plan.value;
@@ -1493,7 +1509,7 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
     for (NSDictionary *info in methodsInfo) {
         Method m = [(NSValue *)info[@"m"] pointerValue];
         FLEXingAdControlSuggestion *s = FLEXingInferEvaluateMethod(model, cls, clsName, clsTokens, m, info[@"sel"],
-                                                                  [info[@"isCM"] boolValue], nil, NULL, NULL);
+                                                                  [info[@"isCM"] boolValue], NO, NULL, NULL);
         if (!s) continue;
         NSString *bucket = FLEXingInferUsageBucket(s.selector, s.action);
         // 精确 hint 与同基类源头候选各占独立坑位，避免 loadSession 被同桶 loadAdForCache 挤掉
@@ -1706,8 +1722,9 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
     if (cached) return cached;
 
     NSInteger adType = [model.hintClassTypes[className] integerValue];
-    BOOL hasProfile = (adType > 0) || FLEXingPackIsKnownAdClass(model.bundleID, className) ||
-                      FLEXingPackIsLaunchClass(model.bundleID, className);
+    BOOL hasDirectProfile = (adType > 0) || FLEXingPackIsKnownAdClass(model.bundleID, className) ||
+                            FLEXingPackIsLaunchClass(model.bundleID, className);
+    BOOL hasProfile = hasDirectProfile;
     NSSet *tmpTokens = FLEXingInferTokens(className);
     Class cls = NSClassFromString(className);
     if (adType == 0 && cls) adType = FLEXingInferAdTypeForClass(className, tmpTokens, model.hintClassTypes);
@@ -1775,7 +1792,7 @@ static NSArray<FLEXingAdControlSuggestion *> *FLEXingInferSuggestForClass(FLEXin
     score = MIN(98, score);
     NSDictionary *result = @{
         @"score": @(score), @"adType": @(adType), @"hasProfile": @(hasProfile),
-        @"confirmedMethods": @(methodHits), @"evidence": evidence.copy,
+        @"hasDirectProfile": @(hasDirectProfile), @"confirmedMethods": @(methodHits), @"evidence": evidence.copy,
     };
     if (cls) {
         [model.cacheLock lock];
@@ -2010,7 +2027,7 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
                 NSSet *clsTokens = FLEXingInferTokens(clsName);
 
                 // 先跑本引擎的高确定性推理（直接拿构建好的 suggestion）
-                FLEXingAdControlSuggestion *sug = FLEXingInferEvaluateMethod(model, cls, clsName, clsTokens, m, sel, isCM, nil, NULL, NULL);
+                FLEXingAdControlSuggestion *sug = FLEXingInferEvaluateMethod(model, cls, clsName, clsTokens, m, sel, isCM, YES, NULL, NULL);
                 if (!sug) continue;
 
                 // 泛化模式候选若脱离强绑定上下文（例如绑定距离很远）则要求更高分
@@ -2071,7 +2088,7 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
                 Method m = [(NSValue *)mr[@"m"] pointerValue];
                 NSSet *ownerTokens = FLEXingInferTokens(ownerName);
                 FLEXingAdControlSuggestion *sugB = FLEXingInferEvaluateMethod(model, ownerCls, ownerName, ownerTokens,
-                                                                              m, mr[@"sel"], [mr[@"isCM"] boolValue], nil, NULL, NULL);
+                                                                              m, mr[@"sel"], [mr[@"isCM"] boolValue], YES, NULL, NULL);
                 if (!sugB) continue;
                 BOOL isHintB = [sugB.packEvidence containsString:@"已核验当前类存在该 selector"];
                 BOOL isSourceB = isHintB || [sugB.packEvidence hasPrefix:@"信息流源头推理"] || [sugB.packEvidence hasPrefix:@"实战先验直通"];
@@ -2135,6 +2152,11 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
     for (FLEXingMethodCandidate *old in existing ?: @[]) {
         NSString *key = [NSString stringWithFormat:@"%d|%@|%@", old.isClassMethod ? 1 : 0, old.className ?: @"", old.selector ?: @""];
         FLEXingMethodCandidate *inf = inferredByKey[key];
+        if (inf && old.suggestedAction == FLEXingRuleActionFilterAdItems &&
+            inf.suggestedAction != FLEXingRuleActionFilterAdItems) {
+            [consumedInferredKeys addObject:key];
+            inf = nil;
+        }
         if (inf) {
             // 保留旧候选里关于父链深度的视觉说明（如父容器高度 getter 仍有用，但分数由推理主导）
             inf.superclassDepth = old.superclassDepth;
@@ -2157,16 +2179,15 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
     }
 
     [merged sortUsingComparator:^NSComparisonResult(FLEXingMethodCandidate *a, FLEXingMethodCandidate *b) {
-        // 已有高优先级视觉候选（≥75 分）与推理候选统一按 priorityScore 排；
-        // 若推理候选优先级 >= 60，给一点前置倾斜让它排在传统泛化视觉建议前面。
-        CGFloat sa = a.priorityScore + (a.inferenceConfidence > 0 ? 4 : 0);
-        CGFloat sb = b.priorityScore + (b.inferenceConfidence > 0 ? 4 : 0);
-        if (sa != sb) return sa > sb ? NSOrderedAscending : NSOrderedDescending;
+        BOOL strongA = a.inferenceConfidence > 0 || a.suggestedAction == FLEXingRuleActionFilterAdItems;
+        BOOL strongB = b.inferenceConfidence > 0 || b.suggestedAction == FLEXingRuleActionFilterAdItems;
+        if (strongA != strongB) return strongA ? NSOrderedAscending : NSOrderedDescending;
+        if (a.priorityScore != b.priorityScore) return a.priorityScore > b.priorityScore ? NSOrderedAscending : NSOrderedDescending;
         if (a.bindingDistance != b.bindingDistance) return a.bindingDistance < b.bindingDistance ? NSOrderedAscending : NSOrderedDescending;
         return [a.className compare:b.className];
     }];
 
-    // 同 family + 同用途最多保留 2 条（扩展包推理候选优先保留，每家族扩展到 3 条防止漏掉数据注入点）
+    // 同家族同用途最多保留 2 条。
     NSMutableArray<FLEXingMethodCandidate *> *deduped = [NSMutableArray arrayWithCapacity:merged.count];
     NSMutableDictionary<NSString *, NSNumber *> *familyEffect = [NSMutableDictionary dictionary];
     for (FLEXingMethodCandidate *c in merged) {
@@ -2175,8 +2196,7 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
         NSString *eff = c.effectText.length > 0 ? c.effectText : (c.selector ?: @"");
         NSString *dk = [NSString stringWithFormat:@"%@|%@", family, eff];
         NSInteger kept = [familyEffect[dk] integerValue];
-        NSInteger limit = c.inferenceConfidence > 0 ? 2 : 2;
-        if (kept >= limit) continue;
+        if (kept >= 2) continue;
         familyEffect[dk] = @(kept + 1);
         [deduped addObject:c];
         if (deduped.count >= 150) break;

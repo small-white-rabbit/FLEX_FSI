@@ -336,6 +336,7 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 @property (nonatomic, strong) UIBarButtonItem *batchItem;
 @property (nonatomic, strong) UIBarButtonItem *exitBatchItem;
 @property (nonatomic, strong) UIBarButtonItem *addSelectedItem;
+@property (nonatomic, assign) BOOL batchSaveInProgress;
 // 已建规则索引：方法 key（FLEXingRuleMethodIndexKey）/ 类名 → 条数
 @property (nonatomic, copy)   NSDictionary<NSString *, NSNumber *> *methodRuleCounts;
 @property (nonatomic, copy)   NSDictionary<NSString *, NSNumber *> *classRuleCounts;
@@ -486,7 +487,7 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 
 - (void)_updateBatchState {
     NSUInteger selectedCount = self.tableView.indexPathsForSelectedRows.count;
-    self.addSelectedItem.enabled = (selectedCount > 0);
+    self.addSelectedItem.enabled = (selectedCount > 0 && !self.batchSaveInProgress);
     self.addSelectedItem.title = selectedCount > 0
         ? [NSString stringWithFormat:@"添加选中（%lu）", (unsigned long)selectedCount]
         : @"添加选中";
@@ -516,6 +517,7 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
 }
 
 - (void)_commitBatchSelection {
+    if (self.batchSaveInProgress) return;
     NSArray<NSIndexPath *> *selectedRows = self.tableView.indexPathsForSelectedRows;
     if (selectedRows.count == 0) return;
 
@@ -566,46 +568,53 @@ static UIView *FLEXingPickerLegendFooter(CGFloat width) {
         return;
     }
 
-    NSError *err = nil;
-    // 批量合并落盘：一次写盘、一次通知，避免逐条保存触发多次热重载卡主线程。
-    [[FLEXingRuleStore sharedStore] saveLocalRulesMerged:rules error:&err];
-    if (err) {
-        UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:@"保存失败"
-            message:err.localizedDescription ?: @"未知错误"
-            preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
-        return;
-    }
+    self.batchSaveInProgress = YES;
+    [self _updateBatchState];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        BOOL saved = [[FLEXingRuleStore sharedStore] saveLocalRulesMerged:rules error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.batchSaveInProgress = NO;
+            [self _updateBatchState];
+            if (!saved) {
+                if (!self.viewIfLoaded.window || self.isBeingDismissed) return;
+                UIAlertController *alert = [UIAlertController
+                    alertControllerWithTitle:@"保存失败"
+                    message:error.localizedDescription ?: @"规则保存失败，请重试。"
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:alert animated:YES completion:nil];
+                return;
+            }
 
 #if !FLEXING_MANAGER_APP
-    [[FLEXingRuleInstaller sharedInstaller] reloadRules];
+            [[FLEXingRuleInstaller sharedInstaller] reloadRules];
 #endif
 
-    if (self.onSaved) self.onSaved(rules.firstObject);
-
-    UIViewController *presenter = self.presentingViewController;
-    NSUInteger addedCount = rules.count;
-    [self dismissViewControllerAnimated:YES completion:^{
-        if ((skipped == 0 && alreadyBuilt == 0) || !presenter || presenter.presentedViewController ||
-            presenter.view.window == nil) return;
-        // 关闭后再提示跳过的条数，避免在转场中间态弹窗。
-        NSMutableArray<NSString *> *lines = [NSMutableArray array];
-        [lines addObject:[NSString stringWithFormat:@"已添加 %lu 条规则", (unsigned long)addedCount]];
-        if (alreadyBuilt > 0) {
-            [lines addObject:[NSString stringWithFormat:@"%lu 个方法本来就有规则，已跳过", (unsigned long)alreadyBuilt]];
-        }
-        if (skipped > 0) {
-            [lines addObject:[NSString stringWithFormat:@"%lu 条签名不支持，已跳过", (unsigned long)skipped]];
-        }
-        UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:@"部分方法已跳过"
-            message:[lines componentsJoinedByString:@"\n"]
-            preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [presenter presentViewController:alert animated:YES completion:nil];
-    }];
+            if (self.onSaved) self.onSaved(rules.firstObject);
+            if (!self.viewIfLoaded.window || self.isBeingDismissed) return;
+            UIViewController *presenter = self.presentingViewController;
+            NSUInteger addedCount = rules.count;
+            [self dismissViewControllerAnimated:YES completion:^{
+                if ((skipped == 0 && alreadyBuilt == 0) || !presenter || presenter.presentedViewController ||
+                    presenter.view.window == nil) return;
+                NSMutableArray<NSString *> *lines = [NSMutableArray array];
+                [lines addObject:[NSString stringWithFormat:@"已添加 %lu 条规则", (unsigned long)addedCount]];
+                if (alreadyBuilt > 0) {
+                    [lines addObject:[NSString stringWithFormat:@"%lu 个方法本来就有规则，已跳过", (unsigned long)alreadyBuilt]];
+                }
+                if (skipped > 0) {
+                    [lines addObject:[NSString stringWithFormat:@"%lu 条签名不支持，已跳过", (unsigned long)skipped]];
+                }
+                UIAlertController *alert = [UIAlertController
+                    alertControllerWithTitle:@"部分方法已跳过"
+                    message:[lines componentsJoinedByString:@"\n"]
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [presenter presentViewController:alert animated:YES completion:nil];
+            }];
+        });
+    });
 }
 
 // ─── 类列表加载（后台线程枚举，主线程刷新）────────────────────────────────────

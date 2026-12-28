@@ -35,7 +35,7 @@ NS_ASSUME_NONNULL_BEGIN
                                                                       limit:(NSUInteger)limit;
 
 /// 类级关键元素评估：结合精确类画像、广告类型线索与类内方法指纹交叉验证。
-/// 返回 @{ score(0~100), adType(FLEXingAdType...), hasProfile, confirmedMethods, evidence(NSArray<NSString *> *) }。
+/// 返回 @{ score(0~100), adType(FLEXingAdType...), hasProfile, hasDirectProfile, confirmedMethods, evidence(NSArray<NSString *> *) }。
 + (NSDictionary<NSString *, id> *)assessKeyElementForClassName:(nullable NSString *)className
                                                       bundleID:(nullable NSString *)bundleID;
 
