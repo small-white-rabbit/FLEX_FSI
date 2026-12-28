@@ -73,11 +73,7 @@ static NSUInteger gDFObsDeferred;
 static NSUInteger gDFObsStarts;
 
 // 配置出口观察（bundle 隔离同 events：一个注入进程只服务一个 App）。
-static NSMutableDictionary<NSString *, NSMutableDictionary *> *gDFConfigOutlets;      // key = 展示路径 data.sections[]
-static NSMutableDictionary<NSString *, NSMutableDictionary *> *gDFConfigCandidates;   // key = 展示路径 data.sections[].visible
-static NSUInteger gDFConfigCandidatesDropped;
-static NSUInteger gDFConfigOutletsDropped;
-static CFAbsoluteTime gDFConfigLastObserveAt;
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *gDFConfigByBundle;
 
 static NSLock *FLEXingDataFlowLock(void) {
     static dispatch_once_t once;
@@ -94,10 +90,27 @@ static NSLock *FLEXingDataFlowLock(void) {
         gDFListHooks = [NSMutableArray array];
         gDFListHookKeys = [NSMutableSet set];
         gDFObsSkipped = [NSMutableArray array];
-        gDFConfigOutlets = [NSMutableDictionary dictionary];
-        gDFConfigCandidates = [NSMutableDictionary dictionary];
+        gDFConfigByBundle = [NSMutableDictionary dictionary];
     });
     return gDataFlowLock;
+}
+
+static NSString *FLEXingDataFlowBundleID(NSString *bundleID);
+
+static NSMutableDictionary *FLEXingDFConfigStateForBundle(NSString *bundleID) {
+    NSString *key = FLEXingDataFlowBundleID(bundleID);
+    NSMutableDictionary *state = gDFConfigByBundle[key];
+    if (!state) {
+        state = [@{
+            @"outlets": [NSMutableDictionary dictionary],
+            @"candidates": [NSMutableDictionary dictionary],
+            @"candidatesDropped": @0,
+            @"outletsDropped": @0,
+            @"lastObserveAt": @0
+        } mutableCopy];
+        gDFConfigByBundle[key] = state;
+    }
+    return state;
 }
 
 static NSString *FLEXingDataFlowBundleID(NSString *bundleID) {
@@ -514,7 +527,7 @@ void FLEXingDataFlowNoteFilterOutcome(NSString *hostClass, NSString *selector,
 
 #pragma mark - 配置出口观察（只读，候选改写路径来源）
 
-/// 单次 JSON 解析的收集器：遍历过程不持锁，结束后一次性并入全局表（与事件记录同一套预算思路）。
+/// 单次 JSON 解析的收集器：遍历过程不持锁，结束后一次性并入对应 bundle 状态。
 /// 只做容器遍历 + 标量读取，不调用任何 getter，不修改传入对象。
 @interface FLEXingDFConfigScan : NSObject
 @property (nonatomic, copy) NSString *source;
@@ -684,11 +697,29 @@ static BOOL FLEXingDFConfigTextHasAdSignal(NSString *text) {
     return NO;
 }
 
+static BOOL FLEXingDFConfigIsSubscriptionEntry(NSDictionary *dict, NSArray<NSString *> *stack) {
+    for (NSString *part in stack) {
+        if ([part.lowercaseString isEqualToString:@"subscriptions"]) return YES;
+    }
+    BOOL hasUUID = NO;
+    BOOL hasURL = NO;
+    BOOL hasRules = NO;
+    for (id rawKey in dict) {
+        if (![rawKey isKindOfClass:NSString.class]) continue;
+        NSString *key = [(NSString *)rawKey lowercaseString];
+        hasUUID |= [key containsString:@"uuid"];
+        hasURL |= [key isEqualToString:@"url"] || [key hasSuffix:@"url"] || [key hasSuffix:@"urls"];
+        hasRules |= [key isEqualToString:@"rules"] || [key hasSuffix:@"rules"];
+    }
+    return (hasUUID && hasURL) || (hasURL && hasRules);
+}
+
 /// 判断一条配置入口（数组里的字典）是否值得给出候选路径：
 /// 同一字典里既有可安全置 0 的开关字段，又有广告硬信号（字段名或标量值）。
 static void FLEXingDFConfigConsiderEntry(NSDictionary *dict, NSArray<NSString *> *stack,
                                          NSString *outletPath, FLEXingDFConfigScan *scan) {
     if (![dict isKindOfClass:NSDictionary.class] || dict.count == 0) return;
+    if (FLEXingDFConfigIsSubscriptionEntry(dict, stack)) return;
     NSMutableArray<NSString *> *switchKeys = [NSMutableArray array];
     NSUInteger scanned = 0;
     for (id rawKey in dict) {
@@ -897,14 +928,16 @@ static void FLEXingDFConfigWalk(id node, NSMutableArray<NSString *> *stack, NSSt
     }
 }
 
-void FLEXingDataFlowObserveConfigTree(NSString *source, id jsonRoot) {
+void FLEXingDataFlowObserveConfigTree(NSString *bundleID, NSString *source, id jsonRoot) {
     if (!jsonRoot) return;
     if (![jsonRoot isKindOfClass:NSDictionary.class] && ![jsonRoot isKindOfClass:NSArray.class]) return;
     (void)FLEXingDataFlowLock();
+    NSMutableDictionary *state = FLEXingDFConfigStateForBundle(bundleID);
     // 节流：轮询 / 流式接口短时间反复解析时，不重复做整树遍历。
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (gDFConfigLastObserveAt > 0 && now - gDFConfigLastObserveAt < kDFConfigObserveMinGap) return;
-    gDFConfigLastObserveAt = now;
+    CFAbsoluteTime lastObserveAt = [state[@"lastObserveAt"] doubleValue];
+    if (lastObserveAt > 0 && now - lastObserveAt < kDFConfigObserveMinGap) return;
+    state[@"lastObserveAt"] = @(now);
 
     FLEXingDFConfigScan *scan = [FLEXingDFConfigScan new];
     scan.source = source ?: @"";
@@ -920,19 +953,25 @@ void FLEXingDataFlowObserveConfigTree(NSString *source, id jsonRoot) {
 
     NSNumber *nowMs = FLEXingDFNowMs();
     [FLEXingDataFlowLock() lock];
-    gDFConfigOutletsDropped += scan.droppedOutlets;
-    gDFConfigCandidatesDropped += scan.droppedCandidates;
+    state = FLEXingDFConfigStateForBundle(bundleID);
+    NSMutableDictionary *configOutlets = state[@"outlets"];
+    NSMutableDictionary *configCandidates = state[@"candidates"];
+    state[@"outletsDropped"] = @([state[@"outletsDropped"] unsignedIntegerValue] + scan.droppedOutlets);
+    state[@"candidatesDropped"] = @([state[@"candidatesDropped"] unsignedIntegerValue] + scan.droppedCandidates);
     for (NSString *path in scan.outlets) {
         NSMutableDictionary *meta = scan.outlets[path];
-        NSMutableDictionary *existing = gDFConfigOutlets[path];
+        NSMutableDictionary *existing = configOutlets[path];
         if (!existing) {
-            if (gDFConfigOutlets.count >= kDFMaxConfigOutlets) { gDFConfigOutletsDropped++; continue; }
+            if (configOutlets.count >= kDFMaxConfigOutlets) {
+                state[@"outletsDropped"] = @([state[@"outletsDropped"] unsignedIntegerValue] + 1);
+                continue;
+            }
             existing = [meta mutableCopy];
             existing[@"samples"] = [meta[@"samples"] copy] ?: @[];
             existing[@"keys"] = [meta[@"keys"] copy] ?: @[];
             existing[@"_firstMs"] = nowMs;
             existing[@"_lastMs"] = nowMs;
-            gDFConfigOutlets[path] = existing;
+            configOutlets[path] = existing;
             continue;
         }
         existing[@"hits"] = @([existing[@"hits"] unsignedIntegerValue] + [meta[@"hits"] unsignedIntegerValue]);
@@ -952,13 +991,16 @@ void FLEXingDataFlowObserveConfigTree(NSString *source, id jsonRoot) {
     }
     for (NSString *path in scan.candidates) {
         NSMutableDictionary *cand = scan.candidates[path];
-        NSMutableDictionary *existing = gDFConfigCandidates[path];
+        NSMutableDictionary *existing = configCandidates[path];
         if (!existing) {
-            if (gDFConfigCandidates.count >= kDFMaxConfigCandidates) { gDFConfigCandidatesDropped++; continue; }
+            if (configCandidates.count >= kDFMaxConfigCandidates) {
+                state[@"candidatesDropped"] = @([state[@"candidatesDropped"] unsignedIntegerValue] + 1);
+                continue;
+            }
             existing = [cand mutableCopy];
             existing[@"_firstMs"] = nowMs;
             existing[@"_lastMs"] = nowMs;
-            gDFConfigCandidates[path] = existing;
+            configCandidates[path] = existing;
             continue;
         }
         existing[@"hits"] = @([existing[@"hits"] unsignedIntegerValue] + [cand[@"hits"] unsignedIntegerValue]);
@@ -974,29 +1016,31 @@ void FLEXingDataFlowObserveConfigTree(NSString *source, id jsonRoot) {
 }
 
 NSDictionary<NSString *, id> *FLEXingDataFlowConfigSnapshotForBundle(NSString *bundleID) {
-    (void)bundleID;
     (void)FLEXingDataFlowLock();
     NSMutableArray *outlets = [NSMutableArray array];
     NSMutableArray *candidates = [NSMutableArray array];
     NSUInteger droppedOutlets = 0;
     NSUInteger droppedCandidates = 0;
     [FLEXingDataFlowLock() lock];
-    for (NSString *path in gDFConfigOutlets) {
-        NSMutableDictionary *row = [gDFConfigOutlets[path] mutableCopy];
+    NSDictionary *state = gDFConfigByBundle[FLEXingDataFlowBundleID(bundleID)];
+    NSDictionary *configOutlets = state[@"outlets"] ?: @{};
+    NSDictionary *configCandidates = state[@"candidates"] ?: @{};
+    for (NSString *path in configOutlets) {
+        NSMutableDictionary *row = [configOutlets[path] mutableCopy];
         row[@"firstSeenMs"] = row[@"_firstMs"] ?: @0;
         row[@"lastSeenMs"] = row[@"_lastMs"] ?: @0;
         id copy = FLEXingDFDeepCopy(row, 0);
         if ([copy isKindOfClass:NSDictionary.class]) [outlets addObject:copy];
     }
-    for (NSString *path in gDFConfigCandidates) {
-        NSMutableDictionary *row = [gDFConfigCandidates[path] mutableCopy];
+    for (NSString *path in configCandidates) {
+        NSMutableDictionary *row = [configCandidates[path] mutableCopy];
         row[@"firstSeenMs"] = row[@"_firstMs"] ?: @0;
         row[@"lastSeenMs"] = row[@"_lastMs"] ?: @0;
         id copy = FLEXingDFDeepCopy(row, 0);
         if ([copy isKindOfClass:NSDictionary.class]) [candidates addObject:copy];
     }
-    droppedOutlets = gDFConfigOutletsDropped;
-    droppedCandidates = gDFConfigCandidatesDropped;
+    droppedOutlets = [state[@"outletsDropped"] unsignedIntegerValue];
+    droppedCandidates = [state[@"candidatesDropped"] unsignedIntegerValue];
     [FLEXingDataFlowLock() unlock];
 
     [outlets sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
@@ -2035,10 +2079,6 @@ void FLEXingDataFlowResetForBundle(NSString *bundleID) {
     gDFRegistryDropped = 0;
     [gDFObservedLists removeAllObjects];
     [gDFObsSkipped removeAllObjects];
-    [gDFConfigOutlets removeAllObjects];
-    [gDFConfigCandidates removeAllObjects];
-    gDFConfigOutletsDropped = 0;
-    gDFConfigCandidatesDropped = 0;
-    gDFConfigLastObserveAt = 0;   // 重置后允许立即重新观察，不会被上一次的节流窗口挡掉
+    [gDFConfigByBundle removeObjectForKey:key];
     [FLEXingDataFlowLock() unlock];
 }

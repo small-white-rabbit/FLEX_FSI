@@ -2519,6 +2519,17 @@ def main() -> int:
     check("beginStartupCapture" in network_probe and
           "startForBundle" in network_runtime and "beginStartupCapture" in network_runtime,
           "授权启动时必须启动有界的内存网络快照，不应等用户打开 Net 页面")
+    config_flow = (ROOT / "Patches/FLEXingDataFlowAnalyzer.m").read_text(encoding="utf-8")
+    config_header = (ROOT / "Patches/FLEXingDataFlowAnalyzer.h").read_text(encoding="utf-8")
+    config_hook = (ROOT / "Patches/FLEXingAdConfigRewriter.m").read_text(encoding="utf-8")
+    check("FLEXingDataFlowObserveConfigTree(NSString * _Nullable bundleID" in config_header and
+          "FLEXingDataFlowObserveConfigTree(gFLEXingAdRewriteBundleID" in config_hook and
+          "gDFConfigByBundle" in config_flow and "(void)bundleID;" not in
+              config_flow.partition("FLEXingDataFlowConfigSnapshotForBundle")[2].partition("#pragma mark - Cell")[0],
+          "配置 JSON 观察和快照必须按目標 bundle 隔离")
+    check("FLEXingDFConfigIsSubscriptionEntry" in config_flow and
+          "subscriptions" in config_flow and "uuid" in config_flow and "url" in config_flow,
+          "订阅结构中的 enabled/UUID/URL 不得产生广告配置候选")
     check("startupCaptureActive" in network_probe and "dispatch_source_set_timer" in network_probe and
           "20 * NSEC_PER_SEC" in network_probe and "sawStartup" in network_probe and
           "beginStartupCapture" in network_runtime and "entry.sawStartup" in network_probe and

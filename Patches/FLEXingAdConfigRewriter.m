@@ -623,7 +623,7 @@ static id FLEXingProcessJSONObjectResult(id original) {
     // 配置出口观察（只读）：记录像模块 / 入口配置的数组与带广告语义的开关字段，
     // 产出待确认的候选路径给 dataFlow 与 AI 分析包。与改写开关无关，失败也不影响解析。
     @try {
-        FLEXingDataFlowObserveConfigTree(@"NSJSONSerialization", original);
+        FLEXingDataFlowObserveConfigTree(gFLEXingAdRewriteBundleID, @"NSJSONSerialization", original);
     } @catch (__unused NSException *exception) { }
 
     if (!FLEXingAdConfigRewriteEnabledForBundle(gFLEXingAdRewriteBundleID)) return original;

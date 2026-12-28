@@ -64,7 +64,9 @@ NSDictionary<NSString *, id> *FLEXingDataFlowDiagnosticsForBundle(NSString * _Nu
 /// 其中「带广告语义的开关字段」，产出待用户确认的候选改写路径。
 /// 只读容器与标量，不修改对象、不调用 getter；单次遍历节点数、记录数都有硬上限。
 /// 内部自带 50ms 节流；可在任意线程调用，与其它 dataFlow 观察共用同一把锁。
-void FLEXingDataFlowObserveConfigTree(NSString * _Nullable source, id _Nullable jsonRoot);
+void FLEXingDataFlowObserveConfigTree(NSString * _Nullable bundleID,
+                                      NSString * _Nullable source,
+                                      id _Nullable jsonRoot);
 
 /// 当前 App 的配置观察快照：configOutlets / configCandidates / limits / dropped / notes。
 /// 候选路径只是证据与建议，不会被自动执行；确认改写走 FLEXingAdConfigRewriter 的
