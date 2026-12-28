@@ -19,6 +19,8 @@
 @property (nonatomic, copy) NSArray<FLEXingNetworkProbeEntry *> *entries;
 /// 按搜索词过滤后的记录（表格展示 / 多选操作对象）。
 @property (nonatomic, copy) NSArray<FLEXingNetworkProbeEntry *> *filteredEntries;
+@property (nonatomic, copy) NSArray<FLEXingNetworkProbeEntry *> *startupEntries;
+@property (nonatomic, assign) BOOL selectionLayoutMigrationPending;
 @property (nonatomic, copy) NSString *searchQuery;
 @property (nonatomic, copy) NSArray<FLEXingNetworkRule *> *effectiveRules;
 /// 规则变化时重建的缓存匹配器：搜索过滤 / 命中统计 / cellForRow 共用，避免重复排序校验编译正则。
@@ -102,6 +104,17 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     });
 }
 
+static NSString *FLEXingMonitorFormatTime(NSTimeInterval timestamp) {
+    if (timestamp <= 0) return @"-";
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"HH:mm:ss";
+    });
+    return [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:timestamp]];
+}
+
 @implementation FLEXingNetworkMonitorController
 
 - (instancetype)initForCurrentBundle {
@@ -111,6 +124,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         _bundleID = [bundle isKindOfClass:NSString.class] && bundle.length > 0 ? [bundle copy] : @"";
         _entries = @[];
         _filteredEntries = @[];
+        _startupEntries = @[];
         _searchQuery = @"";
         _effectiveRules = @[];
         _verdictCounts = @{};
@@ -329,6 +343,14 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     NSString *bundle = self.bundleID.length > 0 ? self.bundleID : nil;
     NSArray<FLEXingNetworkRule *> *rules = [store effectiveRulesForBundle:bundle] ?: @[];
     NSArray<FLEXingNetworkProbeEntry *> *entries = [FLEXingNetworkProbe entries] ?: @[];
+    NSMutableArray<FLEXingNetworkProbeEntry *> *startup = [NSMutableArray array];
+    for (FLEXingNetworkProbeEntry *entry in entries) {
+        if (entry.sawStartup) [startup addObject:entry];
+    }
+    self.startupEntries = startup;
+    if (self.isViewLoaded && startup.count > 0 && self.tableView.isEditing && !self.selectionLayoutMigrationPending) {
+        self.selectionLayoutMigrationPending = YES;
+    }
     self.effectiveRules = rules;
     self.matcher = [[FLEXingNetworkMatcher alloc] initWithRules:rules];
     self.entries = entries;
@@ -351,7 +373,11 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
     self.searchQuery = query;
     if (query.length == 0) {
-        self.filteredEntries = self.entries ?: @[];
+        NSMutableArray<FLEXingNetworkProbeEntry *> *realtime = [NSMutableArray array];
+        for (FLEXingNetworkProbeEntry *entry in self.entries ?: @[]) {
+            if (entry.realtimeCount > 0) [realtime addObject:entry];
+        }
+        self.filteredEntries = realtime;
         return;
     }
     NSMutableArray<NSString *> *tokens = [NSMutableArray array];
@@ -360,13 +386,19 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         if (part.length > 0) [tokens addObject:part];
     }
     if (tokens.count == 0) {
-        self.filteredEntries = self.entries ?: @[];
+        NSMutableArray<FLEXingNetworkProbeEntry *> *realtime = [NSMutableArray array];
+        for (FLEXingNetworkProbeEntry *entry in self.entries ?: @[]) {
+            if (entry.realtimeCount > 0) [realtime addObject:entry];
+        }
+        self.filteredEntries = realtime;
         return;
     }
     FLEXingNetworkMatcher *matcher = [self currentMatcher];
     NSMutableArray<FLEXingNetworkProbeEntry *> *filtered = [NSMutableArray array];
     for (FLEXingNetworkProbeEntry *entry in self.entries) {
-        if ([self entry:entry matchesTokens:tokens matcher:matcher]) [filtered addObject:entry];
+        if (entry.realtimeCount > 0 && [self entry:entry matchesTokens:tokens matcher:matcher]) {
+            [filtered addObject:entry];
+        }
     }
     self.filteredEntries = filtered;
 }
@@ -398,7 +430,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 }
 
 - (nullable FLEXingNetworkProbeEntry *)entryAtIndexPath:(NSIndexPath *)indexPath {
-    if (!indexPath || indexPath.section != 0) return nil;
+    if (!indexPath || indexPath.section != 1) return nil;
     if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.filteredEntries.count) return nil;
     return self.filteredEntries[(NSUInteger)indexPath.row];
 }
@@ -406,7 +438,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 /// 自动刷新（1.5 秒）会整表 reloadData：多选态下按域名恢复勾选，避免刷新把已选记录清空。
 - (void)reloadTablePreservingSelection {
     NSMutableSet<NSString *> *selectedHosts = nil;
-    if (self.tableView.isEditing) {
+    if (self.tableView.isEditing && !self.selectionLayoutMigrationPending) {
         selectedHosts = [NSMutableSet set];
         for (NSIndexPath *indexPath in self.tableView.indexPathsForSelectedRows ?: @[]) {
             FLEXingNetworkProbeEntry *entry = [self entryAtIndexPath:indexPath];
@@ -414,11 +446,18 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         }
     }
     [self.tableView reloadData];
+    if (self.selectionLayoutMigrationPending) {
+        [self.tableView setEditing:NO animated:NO];
+        self.navigationItem.leftBarButtonItem = self.closeItem;
+        self.navigationItem.rightBarButtonItems = self.normalRightItems;
+        [self.navigationController setToolbarHidden:YES animated:NO];
+        self.selectionLayoutMigrationPending = NO;
+    }
     if (selectedHosts.count > 0) {
         for (NSInteger row = 0; row < (NSInteger)self.filteredEntries.count; row++) {
             FLEXingNetworkProbeEntry *entry = self.filteredEntries[(NSUInteger)row];
             if ([selectedHosts containsObject:entry.host]) {
-                [self.tableView selectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]
+                [self.tableView selectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:1]
                                             animated:NO
                                       scrollPosition:UITableViewScrollPositionNone];
             }
@@ -566,6 +605,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 
 /// reload=NO 用于两指拖动自动进入：手势进行中不整表 reloadData，否则行位移会打断拖动多选。
 - (BOOL)enterSelectModeAnimated:(BOOL)animated reload:(BOOL)reload {
+    if (self.selectionLayoutMigrationPending) return NO;
     if (self.tableView.isEditing) return YES;
     if (self.filteredEntries.count == 0) {
         if (reload) {
@@ -635,7 +675,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         }
     } else {
         for (NSInteger row = 0; row < count; row++) {
-            [self.tableView selectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]
+            [self.tableView selectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:1]
                                         animated:NO
                                   scrollPosition:UITableViewScrollPositionNone];
         }
@@ -744,22 +784,21 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 #pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 2;
+    return 3;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) {
-        return self.filteredEntries.count > 0 ? (NSInteger)self.filteredEntries.count : 1;
-    }
+    if (section == 0) return self.startupEntries.count > 0 ? (NSInteger)self.startupEntries.count : 1;
+    if (section == 1) return self.filteredEntries.count > 0 ? (NSInteger)self.filteredEntries.count : 1;
     return 1;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) {
+    if (section == 0) return [NSString stringWithFormat:@"启动网络快照（%lu）", (unsigned long)self.startupEntries.count];
+    if (section == 1) {
         if (self.searchQuery.length > 0) {
             return [NSString stringWithFormat:@"实时网络活动（匹配 %lu / 共 %lu）",
-                    (unsigned long)self.filteredEntries.count,
-                    (unsigned long)self.entries.count];
+                    (unsigned long)self.filteredEntries.count, (unsigned long)self.entries.count];
         }
         return [NSString stringWithFormat:@"实时网络活动（%lu）", (unsigned long)self.entries.count];
     }
@@ -767,8 +806,9 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) {
-        return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求只记录在当前 App 内存（最多 400 条），不写盘、不上传；点一条记录可一键添加拦截 / 允许规则，右上角「选择」可多选批量拦截 / 允许 / 复制，也可两指按住记录拖动快速多选。";
+    if (section == 0) return @"授权后启动前 20 秒采集的主机、次数、时间与来源摘要；不保留 URL/请求内容、不写盘。受已安装钩子覆盖范围限制，部分系统或 WKWebView 子进程流量不可见。";
+    if (section == 1) {
+        return @"实时活动仅统计监控页打开期间的 DNS 解析与 NSURLSession / NSURLConnection；与启动快照分开，不写盘，点记录可添加规则。";
     }
     return @"这里只展示当前 App 生效的网络规则数量；点上方行进入完整网络规则页，可查看 URL 样本、逐条独立开关（仅影响当前 App）或新增规则。";
 }
@@ -788,7 +828,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     BOOL editing = tableView.isEditing;
-    if (indexPath.section == 1) {
+    if (indexPath.section == 2) {
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"MonitorRulesCell"];
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"MonitorRulesCell"];
@@ -808,6 +848,25 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
         return cell;
     }
 
+    if (indexPath.section == 0) {
+        if (self.startupEntries.count == 0) {
+            return [self placeholderCellWithTitle:@"尚无启动快照"
+                                           detail:@"启动网络钩子可能未就绪，或 App 在快照窗口内没有匹配到的 DNS/URL 请求。"];
+        }
+        FLEXingNetworkProbeEntry *entry = self.startupEntries[(NSUInteger)indexPath.row];
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"MonitorStartupCell"];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"MonitorStartupCell"];
+        cell.textLabel.text = entry.host;
+        cell.textLabel.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightMedium];
+        cell.detailTextLabel.numberOfLines = 2;
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"启动窗口次数 %lu · %@ 至 %@ · %@",
+            (unsigned long)entry.startupCount, FLEXingMonitorFormatTime(entry.startupFirstSeenAt),
+            FLEXingMonitorFormatTime(entry.startupLastSeenAt), entry.startupLastSource ?: @"未知来源"];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        return cell;
+    }
     if (self.filteredEntries.count == 0) {
         if (self.searchQuery.length > 0) {
             return [self placeholderCellWithTitle:@"没有匹配的网络活动"
@@ -834,7 +893,7 @@ static void FLEXingMonitorDarwinCallback(CFNotificationCenterRef center,
     cell.detailTextLabel.numberOfLines = 2;
     cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
     cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · 次数 %lu\n%@",
-                                 verdict ?: @"", (unsigned long)entry.count,
+                                 verdict ?: @"", (unsigned long)entry.realtimeCount,
                                  entry.sampleURLs.firstObject ?: @"仅观测到 DNS 解析"];
     cell.detailTextLabel.textColor = verdictColor ?: UIColor.secondaryLabelColor;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -892,7 +951,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         return;
     }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 1) {
+    if (indexPath.section == 2) {
         [self openRulesPage];
         return;
     }

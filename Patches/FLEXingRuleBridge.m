@@ -2751,7 +2751,7 @@ static void FLEXingPresentToolbarPanel(UIViewController *host, UINavigationContr
 
     // 直接引用同 dylib 内已声明的类方法；NSClassFromString 仅用于给出友好提示。
     UIViewController *scout = [FLEXingGlobalAdScoutController scoutController];
-    UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:scout];
+    UINavigationController *nav = [[FLEXingToolbarNavigationController alloc] initWithRootViewController:scout];
     FLEXingPresentToolbarPanel(host, nav, @"ads");
 }
 
@@ -2771,7 +2771,7 @@ static void FLEXingPresentToolbarPanel(UIViewController *host, UINavigationContr
     }
     FLEXingNetworkMonitorController *monitor =
         [[FLEXingNetworkMonitorController alloc] initForCurrentBundle];
-    UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:monitor];
+    UINavigationController *nav = [[FLEXingToolbarNavigationController alloc] initWithRootViewController:monitor];
     FLEXingPresentToolbarPanel(host, nav, @"net");
 }
 

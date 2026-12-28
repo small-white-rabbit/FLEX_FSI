@@ -2506,6 +2506,32 @@ def main() -> int:
     check("class_getInstanceMethod(" not in eng_m and "class_getClassMethod(" not in eng_m,
           "推理引擎禁止调用会触发 resolveInstanceMethod 的类方法查询 API")
     check("isSubclassOfClass:" not in eng_m, "推理引擎不得向宿主自定义 Class 发送 isSubclassOfClass:（触发 +initialize）")
+    check("FLEXingInferApplyFeedback(confidence, &evidence, fb)" in eng_m and
+          "matchedHint == nil && confidence < 62" in eng_m,
+          "泛化候选必须先应用运行期反馈并过滤低置信候选")
+    report_tail = (ROOT / "Patches/FLEXingSmartReport.m").read_text(encoding="utf-8")
+    enhance_block = report_tail.partition("FLEXingAdIntelligenceEngine enhanceMethodCandidates")[2].partition("[merged sortUsingComparator")[0]
+    check("candidate.priorityScore" in report_tail and "priorityScore" in enhance_block and
+          "inferenceConfidence" in enhance_block,
+          "扩展包融合后仍需按当前关联、可控与推理证据计算排序分数")
+    network_probe = (ROOT / "Patches/FLEXingNetworkProbe.m").read_text(encoding="utf-8")
+    network_runtime = (ROOT / "Patches/FLEXingNetworkFilterRuntime.m").read_text(encoding="utf-8")
+    check("beginStartupCapture" in network_probe and
+          "startForBundle" in network_runtime and "beginStartupCapture" in network_runtime,
+          "授权启动时必须启动有界的内存网络快照，不应等用户打开 Net 页面")
+    check("startupCaptureActive" in network_probe and "dispatch_source_set_timer" in network_probe and
+          "20 * NSEC_PER_SEC" in network_probe and "sawStartup" in network_probe and
+          "beginStartupCapture" in network_runtime and "entry.sawStartup" in network_probe and
+          "entry.startupCount += 1" in network_probe and "entry.startupLastSource = source" in network_probe and
+          "entry.realtimeCount += 1" in network_probe and "entry.realtimeCount > 0" in
+              (ROOT / "Patches/FLEXingNetworkMonitorController.m").read_text(encoding="utf-8") and
+          "if (entry.sawStartup) [startup addObject:entry];" in
+              (ROOT / "Patches/FLEXingNetworkMonitorController.m").read_text(encoding="utf-8"),
+          "启动网络活动必须与实时观测来源分开标记且仅保存在内存")
+    smart_report = (ROOT / "Patches/FLEXingSmartReport.m").read_text(encoding="utf-8")
+    check("candidate.priorityScore = MIN(100, base + evidence + effect + control);" in smart_report and
+          "FLEXingAdIntelligenceEngine enhanceMethodCandidates" in smart_report,
+          "智能报告候选必须融合当前视图关联证据与扩展包推理")
     # v2.1 能力接线：结构证据（父类/ivar/签名引用）、dyld 镜像过滤、规则检查反馈闭环、tokensNot
     check("FLEXingInferStructuralContext" in eng_m and "class_copyIvarList" in eng_m and
           "objc_copyClassNamesForImage" in eng_m and "_dyld_image_count" in eng_m and
@@ -3239,6 +3265,19 @@ def main() -> int:
           "ADS 全局探索未接入加载入口指纹（SDK 集成类集合 / 汇总文案）")
     check("loadSpecClassNames" in engine_m and "[FLEXingAdLoadSpecs allSpecs]" in engine_m,
           "广告智能识别引擎未把加载入口指纹类纳入全局控制点预选")
+
+    toolbar_nav = (ROOT / "Shared/FLEXingNavigationController.m").read_text(encoding="utf-8")
+    base_nav, _, toolbar_nav = toolbar_nav.partition("@implementation FLEXingToolbarNavigationController")
+    bridge_source = (ROOT / "Patches/FLEXingRuleBridge.m").read_text(encoding="utf-8")
+    probe_source = (ROOT / "Patches/FLEXingNetworkProbe.m").read_text(encoding="utf-8")
+    check(bridge_source.count("[[FLEXingToolbarNavigationController alloc] initWithRootViewController:") == 2 and
+          "setNavigationBarHidden:" not in base_nav and "setNavigationBarHidden:" in toolbar_nav,
+          "Ads/Net 导航栏保护应仅由工具栏专用容器提供")
+    check("didShowViewController:" in toolbar_nav and "UITableViewController.class" in toolbar_nav and
+          "requireGestureRecognizerToFail:table.panGestureRecognizer" in toolbar_nav and
+          "recognizer != self.interactivePopGestureRecognizer" in toolbar_nav and
+          "prioritizeToolbarTablePan:" not in probe_source,
+          "工具栏容器应随导航切换保护当前列表，且不需要规则页主动接入")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

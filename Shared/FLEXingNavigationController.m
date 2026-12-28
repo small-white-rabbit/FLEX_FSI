@@ -8,46 +8,13 @@
 
 @interface FLEXingNavigationController () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UISwipeGestureRecognizer *navigationBarDismissSwipe;
+@end
+
+@interface FLEXingToolbarNavigationController () <UINavigationControllerDelegate>
 @property (nonatomic) BOOL tracedNavigationBarHide;
 @end
 
 @implementation FLEXingNavigationController
-
-- (void)traceNavigationBarHide:(BOOL)hidden animated:(BOOL)animated {
-    if (!hidden || self.tracedNavigationBarHide || !self.viewIfLoaded.window) return;
-    NSString *root = NSStringFromClass(self.viewControllers.firstObject.class);
-    if (![root isEqualToString:@"FLEXingGlobalAdScoutController"] &&
-        ![root isEqualToString:@"FLEXingNetworkMonitorController"]) return;
-    self.tracedNavigationBarHide = YES;
-    NSArray<NSString *> *stack = NSThread.callStackSymbols;
-    NSUInteger count = MIN(stack.count, 12);
-    FLEXingTraceLaunch(@"panel.nav.hide.request", [NSString stringWithFormat:
-        @"root=%@ animated=%d stack=%@", root, animated,
-        [[stack subarrayWithRange:NSMakeRange(0, count)] componentsJoinedByString:@" | "]]);
-}
-
-- (BOOL)shouldBlockToolbarNavigationBarHide:(BOOL)hidden {
-    if (!hidden || self.topViewController != self.viewControllers.firstObject) return NO;
-    NSString *root = NSStringFromClass(self.topViewController.class);
-    return [root isEqualToString:@"FLEXingGlobalAdScoutController"] ||
-           [root isEqualToString:@"FLEXingNetworkMonitorController"];
-}
-
-- (void)setNavigationBarHidden:(BOOL)hidden animated:(BOOL)animated {
-    if ([self shouldBlockToolbarNavigationBarHide:hidden]) {
-        [self traceNavigationBarHide:hidden animated:animated];
-        return;
-    }
-    [super setNavigationBarHidden:hidden animated:animated];
-}
-
-- (void)setNavigationBarHidden:(BOOL)hidden {
-    if ([self shouldBlockToolbarNavigationBarHide:hidden]) {
-        [self traceNavigationBarHide:hidden animated:NO];
-        return;
-    }
-    [super setNavigationBarHidden:hidden];
-}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -62,18 +29,6 @@
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self installNavigationBarDismissSwipeIfNeeded];
-
-    UIViewController *root = self.viewControllers.firstObject;
-    NSString *rootClass = NSStringFromClass(root.class);
-    if (![rootClass isEqualToString:@"FLEXingGlobalAdScoutController"] &&
-        ![rootClass isEqualToString:@"FLEXingNetworkMonitorController"]) return;
-    UITableView *table = ((UITableViewController *)root).tableView;
-    for (UIGestureRecognizer *recognizer in self.view.gestureRecognizers) {
-        if ([recognizer isMemberOfClass:UIPanGestureRecognizer.class] &&
-            recognizer != self.interactivePopGestureRecognizer) {
-            [recognizer requireGestureRecognizerToFail:table.panGestureRecognizer];
-        }
-    }
 }
 
 #pragma mark - 导航栏下滑关闭弹窗
@@ -94,9 +49,8 @@
 - (void)handleNavigationBarDismissSwipe:(UISwipeGestureRecognizer *)swipe {
     if (swipe.state != UIGestureRecognizerStateRecognized) return;
     BOOL canDismiss = [self canDismissModal];
-    NSString *rootClass = NSStringFromClass(self.viewControllers.firstObject.class);
-    if ([rootClass isEqualToString:@"FLEXingGlobalAdScoutController"] ||
-        [rootClass isEqualToString:@"FLEXingNetworkMonitorController"]) {
+    if ([self isKindOfClass:FLEXingToolbarNavigationController.class]) {
+        NSString *rootClass = NSStringFromClass(self.viewControllers.firstObject.class);
         FLEXingTraceLaunch(@"panel.swipe.recognized", [NSString stringWithFormat:@"root=%@ canDismiss=%d", rootClass, canDismiss]);
     }
     if (!canDismiss) return;
@@ -122,6 +76,63 @@
         return [self canDismissModal];
     }
     return YES;
+}
+
+@end
+
+@implementation FLEXingToolbarNavigationController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.delegate = self;
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self prioritizeToolbarTablePanForPage:self.topViewController];
+}
+
+- (void)navigationController:(UINavigationController *)navigationController
+       didShowViewController:(UIViewController *)viewController
+                    animated:(BOOL)animated {
+    [self prioritizeToolbarTablePanForPage:viewController];
+}
+
+- (void)prioritizeToolbarTablePanForPage:(UIViewController *)page {
+    if (![page isKindOfClass:UITableViewController.class]) return;
+    UITableView *table = ((UITableViewController *)page).tableView;
+    for (UIGestureRecognizer *recognizer in self.view.gestureRecognizers) {
+        if ([recognizer isMemberOfClass:UIPanGestureRecognizer.class] &&
+            recognizer != self.interactivePopGestureRecognizer) {
+            [recognizer requireGestureRecognizerToFail:table.panGestureRecognizer];
+        }
+    }
+}
+
+- (void)traceNavigationBarHideAnimated:(BOOL)animated {
+    if (self.tracedNavigationBarHide || !self.viewIfLoaded.window) return;
+    self.tracedNavigationBarHide = YES;
+    NSArray<NSString *> *stack = NSThread.callStackSymbols;
+    NSUInteger count = MIN(stack.count, 12);
+    FLEXingTraceLaunch(@"panel.nav.hide.request", [NSString stringWithFormat:
+        @"root=%@ animated=%d stack=%@", NSStringFromClass(self.viewControllers.firstObject.class), animated,
+        [[stack subarrayWithRange:NSMakeRange(0, count)] componentsJoinedByString:@" | "]]);
+}
+
+- (void)setNavigationBarHidden:(BOOL)hidden animated:(BOOL)animated {
+    if (hidden) {
+        [self traceNavigationBarHideAnimated:animated];
+        return;
+    }
+    [super setNavigationBarHidden:hidden animated:animated];
+}
+
+- (void)setNavigationBarHidden:(BOOL)hidden {
+    if (hidden) {
+        [self traceNavigationBarHideAnimated:NO];
+        return;
+    }
+    [super setNavigationBarHidden:hidden];
 }
 
 @end

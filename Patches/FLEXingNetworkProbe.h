@@ -22,11 +22,17 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *host;
 /// 观测次数（DNS 解析 + URL 请求各计一次）。
 @property (nonatomic, assign) NSUInteger count;
+@property (nonatomic, assign) NSUInteger realtimeCount;
 @property (nonatomic, assign) NSTimeInterval firstSeenAt;
 @property (nonatomic, assign) NSTimeInterval lastSeenAt;
 /// 是否出现过 DNS 解析 / URL 请求。
 @property (nonatomic, assign) BOOL sawDNS;
 @property (nonatomic, assign) BOOL sawURL;
+@property (nonatomic, assign) BOOL sawStartup;
+@property (nonatomic, assign) NSUInteger startupCount;
+@property (nonatomic, assign) NSTimeInterval startupFirstSeenAt;
+@property (nonatomic, assign) NSTimeInterval startupLastSeenAt;
+@property (nonatomic, copy) NSString *startupLastSource;
 /// 最近观测到的 URL 样本（最多 3 条，最新在前）。
 @property (nonatomic, copy) NSArray<NSString *> *sampleURLs;
 /// 最近一次观测来源（"DNS" / "URL"）。
@@ -35,9 +41,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface FLEXingNetworkProbe : NSObject
 
-/// 探测采集开关：只有网络监控 / 网络规则页可见期间才记录（引用计数，页面 viewWillAppear /
-/// viewWillDisappear 成对调用）。未打开任何探测页时不采集域名与 URL，避免给目标 App 增加
-/// 无谓开销，也避免常驻采集用户网络活动。
+/// 实时探测只在网络监控 / 网络规则页可见时记录；另有一次短时、内存限定的授权启动摘要窗口。
 + (void)beginObserving;
 + (void)endObserving;
 + (BOOL)isObserving;
@@ -48,6 +52,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)recordHost:(nullable NSString *)host source:(nullable NSString *)source;
 /// 记录一次 HTTP(S) 请求（由 NSURLProtocol 钩子调用，任意线程安全；未观测时直接返回）。
 + (void)recordURL:(nullable NSURL *)url source:(nullable NSString *)source;
+/// 授权注入后的短时启动快照：只记主机、次数、时间、来源，不保存 URL/payload，不写盘。
++ (void)beginStartupCapture;
++ (BOOL)startupCaptureActive;
 /// 当前记录快照，按最近观测时间倒序。
 + (NSArray<FLEXingNetworkProbeEntry *> *)entries;
 + (NSUInteger)entryCount;

@@ -356,6 +356,17 @@ static NSString *FLEXingRuleActionDisplayText(FLEXingRuleAction action) {
     merged = [[FLEXingAdIntelligenceEngine enhanceMethodCandidates:merged
                                                            forView:view
                                                           bundleID:report.bundleID] mutableCopy];
+    for (FLEXingMethodCandidate *candidate in merged) {
+        NSInteger inferenceConfidence = (NSInteger)lrint(candidate.inferenceConfidence);
+        if (inferenceConfidence <= 0) continue;
+        NSInteger distance = candidate.bindingDistance;
+        if (distance <= 0 && candidate.superclassDepth > 0) distance = candidate.superclassDepth;
+        CGFloat localEvidence = 35.0 +
+            MAX(0, 20.0 - 4.0 * MIN(MAX(distance, 0), 5));
+        CGFloat inferenceEvidence = 0.22 * MIN(MAX(inferenceConfidence, 0), 100);
+        candidate.priorityScore = MIN(100, localEvidence + inferenceEvidence);
+        candidate.score = candidate.priorityScore;
+    }
 
     [merged sortUsingComparator:^NSComparisonResult(FLEXingMethodCandidate *a,
                                                     FLEXingMethodCandidate *b) {

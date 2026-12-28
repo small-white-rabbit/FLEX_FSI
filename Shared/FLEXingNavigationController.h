@@ -14,3 +14,6 @@
 ///    下滑只是收成小卡片而不是关掉）。
 @interface FLEXingNavigationController : UINavigationController
 @end
+
+@interface FLEXingToolbarNavigationController : FLEXingNavigationController
+@end

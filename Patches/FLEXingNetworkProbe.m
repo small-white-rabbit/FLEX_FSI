@@ -21,6 +21,7 @@ static NSLock *gProbeLock;
 /// 观测页引用计数（页面 viewWillAppear / viewWillDisappear 成对增减）与变化版本号。
 static volatile int32_t gProbeObserverCount = 0;
 static volatile uint64_t gProbeVersion = 0;
+static volatile int32_t gStartupCaptureActive = 0;
 
 static NSLock *FLEXingProbeLock(void) {
     static dispatch_once_t once;
@@ -43,10 +44,16 @@ static BOOL FLEXingProbeIsNoiseHost(NSString *host) {
     FLEXingNetworkProbeEntry *c = [[FLEXingNetworkProbeEntry allocWithZone:zone] init];
     c.host = self.host;
     c.count = self.count;
+    c.realtimeCount = self.realtimeCount;
     c.firstSeenAt = self.firstSeenAt;
     c.lastSeenAt = self.lastSeenAt;
     c.sawDNS = self.sawDNS;
     c.sawURL = self.sawURL;
+    c.sawStartup = self.sawStartup;
+    c.startupCount = self.startupCount;
+    c.startupFirstSeenAt = self.startupFirstSeenAt;
+    c.startupLastSeenAt = self.startupLastSeenAt;
+    c.startupLastSource = self.startupLastSource ?: @"";
     c.sampleURLs = self.sampleURLs ?: @[];
     c.lastSource = self.lastSource ?: @"";
     return c;
@@ -60,6 +67,23 @@ static BOOL FLEXingProbeIsNoiseHost(NSString *host) {
 
 + (void)beginObserving {
     __sync_fetch_and_add(&gProbeObserverCount, 1);
+}
+
++ (void)beginStartupCapture {
+    if (!__sync_bool_compare_and_swap(&gStartupCaptureActive, 0, 1)) return;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                     dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
+                              DISPATCH_TIME_FOREVER, 0);
+    dispatch_source_set_event_handler(timer, ^{
+        __sync_lock_test_and_set(&gStartupCaptureActive, 0);
+        dispatch_source_cancel(timer);
+    });
+    dispatch_resume(timer);
+}
+
++ (BOOL)startupCaptureActive {
+    return __sync_fetch_and_add(&gStartupCaptureActive, 0) != 0;
 }
 
 + (void)endObserving {
@@ -76,14 +100,14 @@ static BOOL FLEXingProbeIsNoiseHost(NSString *host) {
 }
 
 + (void)recordHost:(NSString *)rawHost source:(NSString *)source {
-    if (![self isObserving]) return;
+    if (![self isObserving] && ![self startupCaptureActive]) return;
     NSString *host = FLEXingNetworkNormalizeHost(rawHost);
     if (host.length == 0 || FLEXingProbeIsNoiseHost(host)) return;
     [self _recordHost:host urlString:nil source:source ?: @"DNS" isURL:NO];
 }
 
 + (void)recordURL:(NSURL *)url source:(NSString *)source {
-    if (![self isObserving]) return;
+    if (![self isObserving] && ![self startupCaptureActive]) return;
     if (![url isKindOfClass:NSURL.class]) return;
     NSString *host = FLEXingNetworkNormalizeHost(url.host);
     if (host.length == 0 || FLEXingProbeIsNoiseHost(host)) return;
@@ -124,6 +148,14 @@ static BOOL FLEXingProbeIsNoiseHost(NSString *host) {
     entry.count += 1;
     entry.lastSeenAt = now;
     entry.lastSource = source;
+    if ([self isObserving]) entry.realtimeCount += 1;
+    if ([self startupCaptureActive]) {
+        entry.sawStartup = YES;
+        entry.startupCount += 1;
+        if (entry.startupFirstSeenAt <= 0) entry.startupFirstSeenAt = now;
+        entry.startupLastSeenAt = now;
+        entry.startupLastSource = source;
+    }
     if (isURL) {
         entry.sawURL = YES;
         if (urlString.length > 0) {
@@ -770,7 +802,7 @@ static void FLEXingProbeDarwinCallback(CFNotificationCenterRef center,
             [FLEXingNetworkFilterRuntime diagnosticsSummary]];
     }
     if (section == 1) {
-        return @"DNS 解析（getaddrinfo）与 NSURLSession / NSURLConnection 请求都会被记录；点一条记录可快速添加拦截 / 允许规则。WKWebView 内部子资源可能不经过本进程，因此不一定出现在这里。";
+        return @"实时活动仅在监控页打开时采集；启动快照为授权后前 20 秒的主机/次数/时间/来源摘要，与实时记录分开展示，不保存 URL 或请求内容、不写盘。WKWebView 内部子资源可能不经过本进程，因此不一定完整。";
     }
     return @"这里只列出对当前 App 生效的规则（本地规则 + 已启用订阅）。每条都能独立开关：专属规则直接改自身开关；全局规则（全部 App）与订阅规则在这里切换只影响当前 App，其它 App 不受影响。本地规则与订阅规则都可删除；删除的订阅规则会记入订阅的删除列表，后续订阅更新不会恢复。右上角「选择」可进入多选，「全选」一次选中全部规则，底部可批量启用 / 停用 / 删除。";
 }

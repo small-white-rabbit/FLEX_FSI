@@ -307,6 +307,7 @@ static void FLEXingInstallDarwinObserverIfNeeded(void) {
     FLEXingInstallDarwinObserverIfNeeded();
     FLEXingInstallDNSHookIfNeeded();
     FLEXingInstallProtocolClassesHookIfNeeded();
+    [FLEXingNetworkProbe beginStartupCapture];
     [self reload];
 }
 
