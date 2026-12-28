@@ -1965,14 +1965,31 @@ def main() -> int:
           "七猫不能在可点击广告出现前被通用 LaunchFlow 改写")
     native_scout = (ROOT / "Patches/FLEXingGlobalAdScoutController.m").read_text(encoding="utf-8")
     scan = native_scout.partition("BOOL FLEXingScoutTrySkipVisibleLaunchAd(void) {")[2]
-    check(0 <= scan.find("FLEXingScoutTryNativeSkipOnly(app)") < scan.find("FLEXingScoutValidatePendingSkip()"),
+    check(0 <= scan.find("FLEXingScoutTryNativeSkipOnly(app, NO)") < scan.find("FLEXingScoutValidatePendingSkip()"),
           "七猫原生路径必须与通用 pending / S1 验证隔离")
-    native = native_scout.partition("static void FLEXingScoutTryNativeSkipOnly(")[2].split("\n}", 1)[0]
+    native = native_scout.partition("static BOOL FLEXingScoutTryNativeSkipOnly(UIApplication *app, BOOL memoryOnly) {")[2].split("\n}", 1)[0]
     check(all(s in native for s in ('@"QMAppAd.QMSplashWindow"', '@"QMAd.YYSkipTimerView"', '@"UBiXSkipTextView"',
                                    'hitTest:', 'isDescendantOfView:', 'containsObject:', 'addObject:',
                                    'candidate != previous', '@"adskip.native.fire"')),
           "原生路径只允许已确认可点击的广告控件、连续观察并按实例去重")
+    installer = (ROOT / "Patches/FLEXingRuleInstaller.m").read_text(encoding="utf-8")
+    check('adskip.tune.sample' in installer and 'adskip.tune.select' in installer and
+          'FLEXingScoutVisibleLaunchHome' in installer and 'adskip.confirmed' not in installer,
+          "策略必须跨启动采样，成功以可见首页而不是 adskip.confirmed 为准")
+    check('FLEXingLaunchTuneAllowsFlow(b)' in lfs_m and 'FLEXingLaunchTuneUsesMemory()' in installer,
+          "策略选择必须实际控制 LaunchFlow 和位置记忆的组合")
+    check('FLEXingScoutTryNativeSkipOnly(app, YES)' in native_scout and
+          'if (!memoryOnly && candidate != previous)' in native and 'hitTest:' in native,
+          "七猫记忆抢跑必须复用原生控件路径，并保留未命中时的原生扫描")
+    check('gFLEXingLaunchSkipArmedAt = FLEXingProcessElapsedSinceLaunch();' in
+          native_scout.partition('void FLEXingScoutArmLaunchSkipHooks(void) {')[2].split('\n}', 1)[0].split('if (FLEXingLaunchUsesNativeSkipOnly')[0],
+          "七猫的抢跑窗口必须使用实际武装时间")
+    check('FLEXingLaunchTuneDefersVisibleSkip()' in native_scout and 'FLEXingScoutLaunchSkipHasPending()' in lfs_m,
+          "事件点击与 LaunchFlow 必须互相让位，不能同时叠加")
     native_lat = (ROOT / "Patches/FLEXingLaunchAdTerminator.m").read_text(encoding="utf-8")
+    finish_splash = native_lat.partition('BOOL FLEXingLaunchAdTerminatorFinishSplash(')[2].split('\n}', 1)[0]
+    check('sameSessionVisible ? FLEXingLATInvokeEndMethods' in finish_splash,
+          "S1 只能在计时器推进后同一个开屏会话仍可见时执行")
     for fn in ("FLEXingLaunchAdTerminatorInstallForBundle", "FLEXingLaunchAdTerminatorNotifyLaunchRuleTouched"):
         body = native_lat.partition(f"void {fn}(")[2].split("\n}", 1)[0]
         check("FLEXingLaunchUsesNativeSkipOnly(" in body, f"七猫的 {fn} 必须让位于原生退场")

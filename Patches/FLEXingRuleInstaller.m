@@ -76,7 +76,158 @@ static NSInteger gFLEXingLaunchSkipPulseRemaining = 0;
 static NSInteger gFLEXingLaunchSkipPass = 0;
 static NSString *gFLEXingLaunchSkipBundleID = nil;
 
+// 0 = 原生/识别兜底；1 = 记忆 + 兜底；2/3 = 已核验 LaunchFlow + 上述方案。
+static NSUInteger gLaunchTunePlan, gLaunchTuneWinner, gLaunchTuneRound, gLaunchTuneCooldown;
+static NSUInteger gLaunchTuneEligible = 1;
+static NSString *gLaunchTuneKey;
+static NSDictionary *gLaunchTuneContext;
+static NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *gLaunchTuneSamples;
+static BOOL gLaunchTuneFinished, gLaunchTuneSawAd, gLaunchTuneMemoryHit, gLaunchTuneFlash;
+static NSTimeInterval gLaunchTuneFlowAt, gLaunchTuneHomeAt;
+static __weak UIViewController *gLaunchTuneHome;
+static id gLaunchTuneBackgroundObserver;
+
+static NSDictionary *FLEXingLaunchTuneContext(NSString *bundleID, NSDictionary *flow) {
+    NSBundle *app = NSBundle.mainBundle;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDate *prefs = [fm attributesOfItemAtPath:FLEXingPreferencesPath() error:nil][NSFileModificationDate];
+    NSDate *rules = [fm attributesOfItemAtPath:FLEXingRuleStore.localRulesPath error:nil][NSFileModificationDate];
+    return @{ @"version": [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"",
+              @"build": [app objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"",
+              @"prefs": prefs ?: @0, @"rules": rules ?: @0, @"flow": flow ?: @{},
+              @"enabled": @(FLEXingIsAdSkipFallbackEnabledForBundle(bundleID)) };
+}
+
+static double FLEXingLaunchTuneMedian(NSArray<NSNumber *> *samples) {
+    if (samples.count < 3 || [samples containsObject:@0]) return 0;
+    NSArray<NSNumber *> *sorted = [samples sortedArrayUsingSelector:@selector(compare:)];
+    return sorted[sorted.count / 2].doubleValue;
+}
+
+static void FLEXingLaunchTuneBegin(NSString *bundleID) {
+    NSDictionary *flow = FLEXingLaunchUsesNativeSkipOnly(bundleID) ? nil : FLEXingPackLaunchFlowForBundle(bundleID);
+    BOOL hasFlow = [flow[@"hasBundleProfile"] boolValue] && FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID);
+    NSDictionary *point = FLEXingAdSkipLearnedPoint(bundleID);
+    BOOL hasMemory = point && (!FLEXingLaunchUsesNativeSkipOnly(bundleID) ||
+        [point[FLEXingAdSkipPointKeyChannel] isEqual:@"native"]);
+    gLaunchTuneEligible = 1 | (hasMemory ? 2 : 0) | (hasFlow ? 4 : 0) | (hasMemory && hasFlow ? 8 : 0);
+    gLaunchTuneKey = [@"FLEXing.LaunchTune.v1." stringByAppendingString:bundleID];
+    gLaunchTuneContext = FLEXingLaunchTuneContext(bundleID, flow);
+    NSDictionary *state = [NSUserDefaults.standardUserDefaults dictionaryForKey:gLaunchTuneKey];
+    if (![gLaunchTuneContext isEqual:state[@"context"]]) state = nil;
+    gLaunchTuneSamples = [state[@"samples"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    gLaunchTuneRound = [state[@"round"] unsignedIntegerValue] + 1;
+    gLaunchTuneCooldown = [state[@"cooldown"] unsignedIntegerValue];
+    gLaunchTuneWinner = [state[@"winner"] unsignedIntegerValue];
+    if (gLaunchTuneWinner > 3 || !(gLaunchTuneEligible & (1 << gLaunchTuneWinner))) gLaunchTuneWinner = 0;
+    gLaunchTunePlan = gLaunchTuneWinner;
+    if (gLaunchTuneCooldown) gLaunchTuneCooldown--;
+    else if (gLaunchTuneRound % 4 == 0) {
+        NSUInteger start = [state[@"probe"] unsignedIntegerValue];
+        for (NSUInteger i = 1; i <= 4; i++) {
+            NSUInteger plan = (start + i) % 4;
+            if (plan != gLaunchTuneWinner && (gLaunchTuneEligible & (1 << plan))) {
+                gLaunchTunePlan = plan;
+                break;
+            }
+        }
+    }
+    FLEXingTraceLaunch(@"adskip.tune.select", [NSString stringWithFormat:@"plan=%lu winner=%lu round=%lu",
+        (unsigned long)gLaunchTunePlan, (unsigned long)gLaunchTuneWinner, (unsigned long)gLaunchTuneRound]);
+}
+
+BOOL FLEXingLaunchTuneAllowsFlow(NSString *bundleID) {
+    if (!gLaunchTuneKey || ![bundleID isEqualToString:NSBundle.mainBundle.bundleIdentifier]) return YES;
+    return (gLaunchTunePlan & 2) != 0;
+}
+
+void FLEXingLaunchTuneNoteFlowAdvance(void) {
+    gLaunchTuneFlowAt = FLEXingProcessElapsedSinceLaunch();
+}
+
+BOOL FLEXingLaunchTuneDefersVisibleSkip(void) {
+    if (!gLaunchTuneKey) return NO;
+    NSTimeInterval now = FLEXingProcessElapsedSinceLaunch();
+    return (!gLaunchTuneFinished && gLaunchTuneHomeAt > 0) ||
+        (gLaunchTuneFlowAt > 0 && now - gLaunchTuneFlowAt < 0.5);
+}
+
+static BOOL FLEXingLaunchTuneUsesMemory(void) {
+    return (gLaunchTunePlan & 1) && !FLEXingLaunchTuneDefersVisibleSkip();
+}
+
+static void FLEXingLaunchTuneFinish(NSTimeInterval duration, BOOL interrupted) {
+    if (!gLaunchTuneKey || gLaunchTuneFinished) return;
+    gLaunchTuneFinished = YES;
+    if (gLaunchTuneBackgroundObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:gLaunchTuneBackgroundObserver];
+        gLaunchTuneBackgroundObserver = nil;
+    }
+    NSString *bundleID = NSBundle.mainBundle.bundleIdentifier;
+    NSDictionary *flow = FLEXingLaunchUsesNativeSkipOnly(bundleID) ? nil : FLEXingPackLaunchFlowForBundle(bundleID);
+    if (![gLaunchTuneContext isEqual:FLEXingLaunchTuneContext(bundleID, flow)]) return;
+    BOOL acted = gLaunchTuneSawAd || gLaunchTuneFlowAt > 0 || FLEXingScoutHasNativeLaunchAttempt();
+    BOOL usedPlan = gLaunchTunePlan == 0 || ((gLaunchTunePlan & 1) && gLaunchTuneMemoryHit) ||
+                    ((gLaunchTunePlan & 2) && gLaunchTuneFlowAt > 0);
+    NSString *key = [@(gLaunchTunePlan) stringValue];
+    NSArray<NSNumber *> *previous = gLaunchTuneSamples[key] ?: @[];
+    double median = FLEXingLaunchTuneMedian(previous);
+    BOOL anomaly = duration <= 0 || gLaunchTuneFlash || (median > 0 && duration > median * 1.8 + 0.5);
+    if (!interrupted && !anomaly) FLEXingScoutCommitNativeLaunchPoint();
+    if (!interrupted && acted && (usedPlan || anomaly)) {
+        NSMutableArray *samples = [previous mutableCopy];
+        if (anomaly && gLaunchTunePlan == gLaunchTuneWinner && gLaunchTuneWinner != 0) {
+            [samples removeAllObjects];
+            gLaunchTuneWinner = 0;
+            gLaunchTuneCooldown = 4;
+        }
+        [samples addObject:@(anomaly ? 0 : duration)];
+        if (samples.count > 5) [samples removeObjectAtIndex:0];
+        gLaunchTuneSamples[key] = samples;
+        double best = FLEXingLaunchTuneMedian(gLaunchTuneSamples[[@(gLaunchTuneWinner) stringValue]]);
+        if (!anomaly && best > 0) {
+            for (NSUInteger plan = 0; plan < 4; plan++) {
+                if (!(gLaunchTuneEligible & (1 << plan)) || plan == gLaunchTuneWinner) continue;
+                double time = FLEXingLaunchTuneMedian(gLaunchTuneSamples[[@(plan) stringValue]]);
+                if (time > 0 && best - time >= MAX(0.25, best * 0.10)) {
+                    gLaunchTuneWinner = plan;
+                    best = time;
+                }
+            }
+        }
+        FLEXingTraceLaunch(@"adskip.tune.sample", [NSString stringWithFormat:@"plan=%lu home=%.2f unstable=%d winner=%lu",
+            (unsigned long)gLaunchTunePlan, duration, anomaly, (unsigned long)gLaunchTuneWinner]);
+    }
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSNumber *lastProbe = [defaults dictionaryForKey:gLaunchTuneKey][@"probe"] ?: @0;
+    [defaults setObject:@{ @"context": gLaunchTuneContext, @"samples": gLaunchTuneSamples,
+        @"round": @(gLaunchTuneRound), @"cooldown": @(gLaunchTuneCooldown), @"winner": @(gLaunchTuneWinner),
+        @"probe": gLaunchTuneRound % 4 == 0 ? @(gLaunchTunePlan) : lastProbe } forKey:gLaunchTuneKey];
+}
+
+static void FLEXingLaunchTuneObserve(void) {
+    if (gLaunchTuneFinished || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    BOOL obstructed = NO;
+    UIViewController *home = FLEXingScoutVisibleLaunchHome(&obstructed);
+    gLaunchTuneSawAd |= obstructed;
+    NSTimeInterval now = FLEXingProcessElapsedSinceLaunch();
+    if (!home || (gLaunchTuneHomeAt > 0 && gLaunchTuneHome != home)) {
+        if (gLaunchTuneHomeAt > 0) gLaunchTuneFlash = YES;
+        gLaunchTuneHome = nil;
+        gLaunchTuneHomeAt = 0;
+        if (!home) return;
+    }
+    if (gLaunchTuneHomeAt <= 0) {
+        gLaunchTuneHome = home;
+        gLaunchTuneHomeAt = now;
+    } else if (now - gLaunchTuneHomeAt >= 0.8 && (gLaunchTuneSawAd || gLaunchTuneFlowAt > 0 ||
+               FLEXingScoutHasNativeLaunchAttempt() || now - gFLEXingLaunchSkipWatcherMark >= 3.0)) {
+        FLEXingLaunchTuneFinish(gLaunchTuneHomeAt, NO);
+    }
+}
+
 static void FLEXingLaunchSkipStopTimers(void) {
+    FLEXingLaunchTuneFinish(0, UIApplication.sharedApplication.applicationState != UIApplicationStateActive);
     [gFLEXingLaunchSkipPulseTimer invalidate];
     gFLEXingLaunchSkipPulseTimer = nil;
     [gFLEXingLaunchSkipPassTimer invalidate];
@@ -95,7 +246,7 @@ static void FLEXingLaunchSkipPulseTick(NSTimer *timer) {
         return;
     }
     gFLEXingLaunchSkipPulseRemaining -= 1;
-    FLEXingScoutTryLearnedSkipTap();
+    if (FLEXingLaunchTuneUsesMemory() && FLEXingScoutTryLearnedSkipTap()) gLaunchTuneMemoryHit = YES;
 }
 
 /// 基准观察轮：0.15s 起每 0.3s 一次共 33 轮（到 9.75s）；第 33 轮后若开屏仍在，
@@ -109,12 +260,20 @@ static void FLEXingLaunchSkipPassTick(NSTimer *timer) {
     }
     gFLEXingLaunchSkipPass += 1;
     NSInteger pass = gFLEXingLaunchSkipPass;
+    FLEXingLaunchTuneObserve();
+    if (pass >= 43 || FLEXingProcessElapsedSinceLaunch() - gFLEXingLaunchSkipWatcherMark > 20.5) {
+        FLEXingScoutFlushLaunchSkipPending();
+        FLEXingScoutDisarmLaunchSkipHooks();
+        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
+        FLEXingLaunchSkipStopTimers();
+        return;
+    }
 
     if (pass == 33) {
         // 窗口基准轮：先复核 pending（广告常在窗口末端才撤掉），
         // 否则最后一次触发永远等不到确认，坐标也就不会落盘。
         FLEXingScoutFlushLaunchSkipPending();
-        if (!FLEXingScoutLaunchAdStillObservable()) {
+        if (gLaunchTuneFinished && !FLEXingScoutLaunchAdStillObservable()) {
             FLEXingScoutDisarmLaunchSkipHooks();
             FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
             FLEXingLaunchSkipStopTimers();
@@ -137,19 +296,10 @@ static void FLEXingLaunchSkipPassTick(NSTimer *timer) {
         // 正常首页没有确认开屏容器，注入总闸会拒绝，不会乱点。
         return;
     }
-    // 用 watcher 启动时的单调时钟基准。此前误用 systemUptime（设备开机
-    // 时长），开机超过 10 秒后恒 >10，导致 33 次扫描全部在扫描前 return、
-    // 功能完全空转——这是连续五轮「没用」的真正根因。
-    if (FLEXingProcessElapsedSinceLaunch() - gFLEXingLaunchSkipWatcherMark > 20.5) {
-        FLEXingScoutFlushLaunchSkipPending();
-        FLEXingScoutDisarmLaunchSkipHooks();
-        FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
-        FLEXingLaunchSkipStopTimers();
-        return;
-    }
+    if (FLEXingLaunchTuneDefersVisibleSkip()) return;
     if (pass > 33) {
         // 延长观察期：广告已不在屏上（或只剩首页）就立即收尾，不再空转。
-        if (!FLEXingScoutLaunchAdStillObservable()) {
+        if (gLaunchTuneFinished && !FLEXingScoutLaunchAdStillObservable()) {
             FLEXingScoutFlushLaunchSkipPending();
             FLEXingScoutDisarmLaunchSkipHooks();
             FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
@@ -163,19 +313,13 @@ static void FLEXingLaunchSkipPassTick(NSTimer *timer) {
             FLEXingLaunchSkipStopTimers();
             return;
         }
-        // 硬上限最后一轮：先复核 pending 后必定收尾。
-        if (pass == 43) {
-            FLEXingScoutFlushLaunchSkipPending();
-            FLEXingScoutDisarmLaunchSkipHooks();
-            FLEXingTraceLaunch(@"adskip.watcher.stop", bundleID);
-            FLEXingLaunchSkipStopTimers();
-        }
         return;
     }
     // 位置记忆抢跑：已学过跳过坐标的 App，在广告刚出现时先按记忆点一次。
     // 只作加速、不停止 watcher；打偏时下一轮 validate 返回 NO 后识别继续兜底，
     // 识别确认成功会自动校准坐标。函数内自带 3 秒窗口 + 2 次上限 + 误触校验。
-    BOOL learnedFired = FLEXingScoutTryLearnedSkipTap();
+    BOOL learnedFired = FLEXingLaunchTuneUsesMemory() && FLEXingScoutTryLearnedSkipTap();
+    gLaunchTuneMemoryHit |= learnedFired;
     // TrySkip 返回 YES 只代表「pending 已确认成功 / 换满通道可收尾」；
     // 本轮刚发起的触发返回 NO，由下一轮开头的 FLEXingScoutValidatePendingSkip
     // 复核广告是否真的消失，不再「打偏一次即永久停」。
@@ -209,6 +353,7 @@ static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
         // 用两个主线程 NSTimer 取代原先一次性排入的约 75 个 dispatch_after block：
         // 启动期不再让主队列塞满延时任务，命中 / 收尾时直接 invalidate，不会继续空转。
         gFLEXingLaunchSkipWatcherMark = FLEXingProcessElapsedSinceLaunch();
+        FLEXingLaunchTuneBegin(bundleID);
         // 除定时扫描外，同时武装 文字 / 入窗事件钩子：UILabel/UIButton 文字一设置、
         // 可疑视图一入窗就即时拦截，补上 0.3 秒扫描抓不到的短命跳过按钮。
         FLEXingScoutArmLaunchSkipHooks();
@@ -218,19 +363,25 @@ static void FLEXingStartLaunchSkipWatcher(NSString *bundleID) {
         NSString *bundleCopy = [bundleID copy];
         dispatch_async(dispatch_get_main_queue(), ^{
             gFLEXingLaunchSkipBundleID = bundleCopy;
-            // 位置记忆抢跑比首个 0.3 秒轮次更早试一次：部分 App 的开屏广告窗口在
-            // 0.15 秒左右就挂出来了；随后前 2 秒每 0.06s 做一次「仅记忆抢跑」轻量脉冲
-            // （不扫描、不识别；无记忆或已有 pending 时函数开头即返回），开屏一出现
-            // 60ms 内就能按记忆坐标点掉。
-            gFLEXingLaunchSkipPulseRemaining = 32;
-            NSTimer *pulse = [[NSTimer alloc] initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:0.12]
-                                                       interval:0.06
-                                                        repeats:YES
-                                                          block:^(NSTimer *t) {
-                FLEXingLaunchSkipPulseTick(t);
-            }];
-            gFLEXingLaunchSkipPulseTimer = pulse;
-            [[NSRunLoop mainRunLoop] addTimer:pulse forMode:NSRunLoopCommonModes];
+            gLaunchTuneBackgroundObserver = [NSNotificationCenter.defaultCenter
+                addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
+                usingBlock:^(__unused NSNotification *notification) {
+                    FLEXingLaunchTuneFinish(0, YES);
+                    FLEXingScoutDisarmLaunchSkipHooks();
+                    FLEXingLaunchSkipStopTimers();
+                }];
+            if (gLaunchTunePlan & 1) {
+                // 前两秒使用轻量脉冲检查记忆点，不运行全量扫描。
+                gFLEXingLaunchSkipPulseRemaining = 32;
+                NSTimer *pulse = [[NSTimer alloc] initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:0.12]
+                                                           interval:0.06
+                                                            repeats:YES
+                                                              block:^(NSTimer *t) {
+                    FLEXingLaunchSkipPulseTick(t);
+                }];
+                gFLEXingLaunchSkipPulseTimer = pulse;
+                [[NSRunLoop mainRunLoop] addTimer:pulse forMode:NSRunLoopCommonModes];
+            }
 
             gFLEXingLaunchSkipPass = 0;
             NSTimer *passTimer = [[NSTimer alloc] initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:0.15]

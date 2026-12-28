@@ -95,6 +95,7 @@
 static BOOL FLEXingScoutRegisterPendingSkip(UIView *anchor, NSString *channel);
 // 实现在「位置记忆抢跑」段；pending 验证要用它判断开屏广告上下文是否消失。
 static BOOL FLEXingScoutHasLaunchAdContext(void);
+static BOOL FLEXingScoutTryNativeSkipOnly(UIApplication *app, BOOL memoryOnly);
 // 注入总闸：所有「代替用户点击 / 调用」的通道在真正发起前统一过这一关。
 // 实现在窗口判定段之后，前向声明让前面定义的底层通道也能调用。
 static BOOL FLEXingScoutIsLaunchAdWindow(UIWindow *window);
@@ -2508,6 +2509,45 @@ static BOOL FLEXingScoutHasLaunchAdContext(void) {
 /// 2.3.81：10 秒基准窗口结束时的延长观察判据。只读窗口状态：存在可见、非系统浮层
 /// 的独立开屏广告窗口（提升层级 / 广告类名 / 开屏顶层 VC），或主窗口里当前仍可见
 /// 且位于最上层的整屏开屏容器 → 认为广告还在，watcher 继续低频观察到 20 秒硬上限。
+UIViewController *FLEXingScoutVisibleLaunchHome(BOOL *obstructed) {
+    *obstructed = NO;
+    UIViewController *home = nil;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (w.hidden || w.alpha <= 0.01 || FLEXingScoutIsSystemOverlayWindow(w)) continue;
+        if (w.windowScene && w.windowScene.activationState != UISceneActivationStateForegroundActive) continue;
+        if (!FLEXingScoutWindowCoversScreen(w)) continue;
+        UIViewController *top = FLEXingScoutTopViewController(w.rootViewController);
+        NSString *name = NSStringFromClass(top.class).lowercaseString;
+        if (FLEXingScoutIsLaunchAdWindow(w) || FLEXingScoutVisibleSplashOverlay(w)) {
+            *obstructed = YES;
+            return nil;
+        }
+        if (FLEXingScoutClassLooksLaunchRelated(name) || [name containsString:@"logo"] ||
+            [name containsString:@"loading"]) return nil;
+        UIView *view = top.viewIfLoaded;
+        if (!w.isKeyWindow || w.windowLevel != UIWindowLevelNormal || view.window != w ||
+            view.hidden || view.alpha <= 0.01 || top.isBeingPresented || top.isBeingDismissed) continue;
+        // 空白根视图、纯 Logo 图片以及仅有加载指示器的占位页不计入样本。
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:view];
+        NSUInteger budget = 120;
+        while (stack.count && budget--) {
+            UIView *v = stack.lastObject;
+            [stack removeLastObject];
+            if (v.hidden || v.alpha <= 0.01 || CGRectIsEmpty(v.bounds) ||
+                !CGRectIntersectsRect(w.bounds, [v convertRect:v.bounds toView:w])) continue;
+            if (([v isKindOfClass:UIScrollView.class] && v.subviews.count > 0 &&
+                 [(UIScrollView *)v contentSize].height > 0) ||
+                ([v isKindOfClass:UIControl.class] && v.userInteractionEnabled &&
+                 [(UIControl *)v isEnabled] && ((UIControl *)v).allTargets.count > 0)) {
+                home = top;
+                break;
+            }
+            [stack addObjectsFromArray:v.subviews];
+        }
+    }
+    return home;
+}
+
 BOOL FLEXingScoutLaunchAdStillObservable(void) {
     if (gFLEXingLaunchSkipFired || !gFLEXingLaunchSkipArmed) return NO;
     UIApplication *app = UIApplication.sharedApplication;
@@ -2549,8 +2589,12 @@ static NSString *FLEXingScoutLearnedStrategyHint(void) {
 /// 误触防护：启动 3 秒窗口 + 进程内 2 次上限 + 屏幕尺寸/方向校验 + 开屏广告上下文
 /// + 命中视图必须是右上角小按钮或含跳过文案；只用合成触摸，不投系统级 HID。
 BOOL FLEXingScoutTryLearnedSkipTap(void) {
-    if (gFLEXingLaunchSkipFired || !gFLEXingLaunchSkipArmed ||
-        FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier)) return NO;
+    if (gFLEXingLaunchSkipFired || !gFLEXingLaunchSkipArmed) return NO;
+    if (FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier)) {
+        UIApplication *app = UIApplication.sharedApplication;
+        return FLEXingProcessElapsedSinceLaunch() - gFLEXingLaunchSkipArmedAt <= 2.0 &&
+            FLEXingScoutTryNativeSkipOnly(app, YES);
+    }
     // 规则已处置开屏：优先收尾期不按记忆坐标抢跑；若专项收尾耗尽遮挡仍在，允许恢复兜底。
     if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd() &&
         (gFLEXingRuleHandledYielding || !FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction())) return NO;
@@ -3188,7 +3232,8 @@ static BOOL FLEXingScoutHookViewHasSplashContext(UIView *view, UIWindow *window)
 
 /// 延迟队列消费：视图已入窗，重读全通道文本并跑触发链。
 static BOOL FLEXingScoutTrySkipHookedViewNow(UIView *view, NSString *text) {
-    if (!FLEXingScoutHooksActive() || !view || !view.window || text.length == 0) return NO;
+    if (!FLEXingScoutHooksActive() || !view || !view.window || text.length == 0 ||
+        FLEXingLaunchTuneDefersVisibleSkip()) return NO;
     // 规则已处置开屏：专项收尾期不叠加点击；遮挡已消失或预算耗尽时交回正常判定。
     if (FLEXingLaunchAdTerminatorRuleHasHandledLaunchAd() &&
         (gFLEXingRuleHandledYielding || !FLEXingLaunchAdTerminatorHasVisibleLaunchObstruction())) return NO;
@@ -3402,6 +3447,7 @@ static void FLEXingScoutInstallLaunchSkipHooks(void) {
 }
 
 void FLEXingScoutArmLaunchSkipHooks(void) {
+    gFLEXingLaunchSkipArmedAt = FLEXingProcessElapsedSinceLaunch();
     if (FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier)) {
         gFLEXingLaunchSkipArmed = YES;
         FLEXingTraceLaunch(@"adskip.native.ready", @"仅观察原生跳过控件，不提前推进启动流程");
@@ -3410,7 +3456,6 @@ void FLEXingScoutArmLaunchSkipHooks(void) {
     FLEXingScoutInstallLaunchSkipHooks();
     // S2：同一窗口内记录开屏相关的重复定时器（窗口结束随 Disarm 还原）。
     FLEXingLaunchAdTerminatorArmTimerCapture();
-    gFLEXingLaunchSkipArmedAt = FLEXingProcessElapsedSinceLaunch();
     gFLEXingLaunchSkipArmed = YES;
     gFLEXingTerminatorAttempts = 0;
     gFLEXingRuleHandledAttempts = 0;
@@ -4067,14 +4112,26 @@ static BOOL FLEXingScoutRunDirectSplashFunnel(UIWindow *window) {
     return NO;
 }
 
-static void FLEXingScoutTryNativeSkipOnly(UIApplication *app) {
+static BOOL FLEXingScoutTryNativeSkipOnly(UIApplication *app, BOOL memoryOnly) {
     static NSHashTable<UIView *> *firedViews;
     static __weak UIView *previous;
     static NSTimeInterval lastFire = -1.0;
+    static NSDictionary *memory;
+    static dispatch_once_t once;
     NSTimeInterval now = FLEXingProcessElapsedSinceLaunch();
     if (now - lastFire < 0.5 || app.applicationState != UIApplicationStateActive) {
-        previous = nil;
-        return;
+        if (!memoryOnly) previous = nil;
+        return NO;
+    }
+    CGPoint screen = CGPointZero;
+    if (memoryOnly) {
+        dispatch_once(&once, ^{ memory = FLEXingAdSkipLearnedPoint(NSBundle.mainBundle.bundleIdentifier); });
+        CGSize size = UIScreen.mainScreen.bounds.size;
+        NSInteger ori = app.statusBarOrientation;
+        if (![memory[FLEXingAdSkipPointKeyChannel] isEqual:@"native"] ||
+            !FLEXingScoutPointMatchesScreen(memory, size, ori)) return NO;
+        screen = CGPointMake([memory[FLEXingAdSkipPointKeyNX] doubleValue] * size.width,
+                             [memory[FLEXingAdSkipPointKeyNY] doubleValue] * size.height);
     }
 
     for (UIWindow *window in app.windows) {
@@ -4087,45 +4144,67 @@ static void FLEXingScoutTryNativeSkipOnly(UIApplication *app) {
             if (window.windowScene && window.windowScene.activationState != UISceneActivationStateForegroundActive) continue;
         }
 
-        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
-        NSInteger budget = 1600;
+        CGPoint remembered = CGPointMake(screen.x - window.frame.origin.x, screen.y - window.frame.origin.y);
+        UIView *memoryHit = memoryOnly ? [window hitTest:remembered withEvent:nil] : nil;
+        if (memoryOnly && !memoryHit) continue;
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:memoryOnly ? memoryHit : window];
+        NSInteger budget = memoryOnly ? 12 : 1600;
         while (stack.count && budget-- > 0) {
             UIView *candidate = stack.lastObject;
             [stack removeLastObject];
             if (candidate.hidden || candidate.alpha <= 0.01 || !candidate.userInteractionEnabled) continue;
-            [stack addObjectsFromArray:candidate.subviews];
+            if (memoryOnly) {
+                if (candidate.superview && candidate.superview != window) [stack addObject:candidate.superview];
+            } else {
+                [stack addObjectsFromArray:candidate.subviews];
+            }
             NSString *name = NSStringFromClass(candidate.class);
             BOOL timer = [name isEqualToString:@"QMAd.YYSkipTimerView"];
             if (!timer && ![name isEqualToString:@"UBiXSkipTextView"]) continue;
             if (CGRectIsEmpty(candidate.bounds)) continue;
             CGRect rect = [candidate convertRect:candidate.bounds toView:window];
-            CGPoint point = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+            CGPoint point = memoryOnly ? remembered : CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+            if (!CGRectContainsPoint(rect, point)) continue;
             UIView *hit = [window hitTest:point withEvent:nil];
             if (hit != candidate && ![hit isDescendantOfView:candidate]) continue;
             if ([firedViews containsObject:candidate]) {
-                previous = nil;
-                return;
+                if (!memoryOnly) previous = nil;
+                return NO;
             }
-            // 两轮都可点击才触发，避开刚入窗的临时控件；已触发实例在退场前不重试。
-            if (candidate != previous) {
+            // 普通扫描仍需连续两轮；已学习的点必须通过同一个原生控件的现场命中校验。
+            if (!memoryOnly && candidate != previous) {
                 previous = candidate;
-                return;
+                return NO;
             }
             Method method = timer ? FLEXingScoutFindZeroArgMethod(object_getClass(candidate), @[@"tapSkip"]) : NULL;
             char returnType[8] = {0};
             if (method) method_getReturnType(method, returnType, sizeof(returnType));
             BOOL fired = timer ? (returnType[0] == 'v' && FLEXingScoutInvokeSdkSkipEntry(candidate, method)) :
                 (FLEXingScoutViewHandlesCustomTouches(candidate) && FLEXingScoutDirectTouchesOnView(candidate, point));
-            if (!fired) return;
+            if (!fired) return NO;
             if (!firedViews) firedViews = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
             [firedViews addObject:candidate];
             lastFire = now;
             previous = nil;
-            FLEXingTraceLaunch(@"adskip.native.fire", [NSString stringWithFormat:@"%@ > %@", windowClass, name]);
-            return;
+            FLEXingScoutSetPendingScreenPoint(FLEXingScoutScreenPointFromWindowPoint(window, point));
+            FLEXingTraceLaunch(@"adskip.native.fire", [NSString stringWithFormat:@"%@ > %@ memory=%d", windowClass, name, memoryOnly]);
+            return YES;
         }
     }
-    previous = nil;
+    if (!memoryOnly) previous = nil;
+    return NO;
+}
+
+BOOL FLEXingScoutLaunchSkipHasPending(void) {
+    return gFLEXingPendingChannel.length > 0 || gFLEXingLaunchSkipFired;
+}
+
+BOOL FLEXingScoutHasNativeLaunchAttempt(void) {
+    return FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier) && gFLEXingPendingPointValid;
+}
+
+void FLEXingScoutCommitNativeLaunchPoint(void) {
+    if (FLEXingScoutHasNativeLaunchAttempt()) FLEXingScoutPersistLearnedPoint(@"native");
 }
 
 /// 给 tweak 启动期调用的一次性跳过入口。主判据：严格跳过文案
@@ -4144,7 +4223,7 @@ BOOL FLEXingScoutTrySkipVisibleLaunchAd(void) {
     UIApplication *app = UIApplication.sharedApplication;
     if (!app) return NO;
     if (FLEXingLaunchUsesNativeSkipOnly(NSBundle.mainBundle.bundleIdentifier)) {
-        FLEXingScoutTryNativeSkipOnly(app);
+        FLEXingScoutTryNativeSkipOnly(app, NO);
         return NO;
     }
 
@@ -4538,9 +4617,8 @@ BOOL FLEXingScoutTrySkipVisibleLaunchAd(void) {
         }
     }
 
-    // 2.3.80：每轮末尾给像素 OCR 一次独立兜底机会。放在窗口循环之外，直达通道
-    // 的 `triggered = YES; break` 再也饿不死它；本轮是否触发过其它通道都不影响。
-    if (FLEXingScoutRunOCRFallbackPass(windows)) triggered = YES;
+    // 本轮没有发起动作时，才在窗口循环外补一次 OCR。
+    if (!triggered && FLEXingScoutRunOCRFallbackPass(windows)) triggered = YES;
 
     // 所有候选都在失败表里且本轮没触发任何通道：清空失败表，下一轮从头再试，
     // 避免把「失败」永久固化（换了广告模板 / 位置后仍能重新尝试点击）。

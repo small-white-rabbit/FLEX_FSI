@@ -13,6 +13,8 @@
 #import "FLEXingLaunchFlowSkipper.h"
 #import "FLEXingLaunchAdTerminator.h"
 #import "FLEXingHookRegistry.h"
+#import "FLEXingRuleInstaller.h"
+#import "FLEXingGlobalAdScoutController.h"
 #import "FLEXingRuleModel.h"
 #import "Shared/FLEXingConfig.h"
 #import "Shared/FLEXingAppConfig.h"
@@ -699,6 +701,7 @@ static void FLEXingLFSPerformHomeStep(id weakSelf, NSArray *objects, NSUInteger 
 static void FLEXingLFSPerformAdvancementStep1(id weakSelf, NSArray *objects, NSArray *blocks,
                                                NSUInteger gen, NSString *bundleID, NSString *label) {
     if (!FLEXingLFSGenerationValid(gen, bundleID)) return;
+    FLEXingLaunchTuneNoteFlowAdvance();
     FLEXingLFSNote(@"launchflow.stage.skip", label ?: @"");
 
     // 第一步：直接调用原入口上的 completion block（已 copy，最多 2 个）
@@ -774,6 +777,7 @@ static BOOL FLEXingLFSReceiverPassesContextGate(NSDictionary *meta, id self_) {
 
 static BOOL FLEXingLFSGateShouldSkip(NSDictionary *meta, id self_) {
     if (!__atomic_load_n(&gLFSActiveFlag, __ATOMIC_ACQUIRE)) return NO;
+    if (NSThread.isMainThread && FLEXingScoutLaunchSkipHasPending()) return NO;
     if (!FLEXingLFSReceiverPassesContextGate(meta, self_)) return NO;
     NSTimeInterval elapsed = FLEXingProcessElapsedSinceLaunch();
     NSString *key = meta[@"key"] ?: @"";
@@ -798,6 +802,7 @@ static void FLEXingLFSScheduleStageAdvance(id weakSelf, NSArray *objects, NSArra
     NSArray *blks = [blocks copy] ?: @[];
     NSString *b = [bundleID copy] ?: @"";
     NSString *lbl = [label copy] ?: @"";
+    if (NSThread.isMainThread) FLEXingLaunchTuneNoteFlowAdvance();
     dispatch_async(dispatch_get_main_queue(), ^{
         FLEXingLFSPerformAdvancementStep1(weakCapture, objs, blks, gen, b, lbl);
     });
@@ -805,6 +810,7 @@ static void FLEXingLFSScheduleStageAdvance(id weakSelf, NSArray *objects, NSArra
 
 static BOOL FLEXingLFSStageShouldSkip(NSDictionary *meta, id self_, const uintptr_t *slots) {
     if (!__atomic_load_n(&gLFSActiveFlag, __ATOMIC_ACQUIRE)) return NO;
+    if (NSThread.isMainThread && FLEXingScoutLaunchSkipHasPending()) return NO;
     if (!FLEXingLFSReceiverPassesContextGate(meta, self_)) return NO;
     NSTimeInterval elapsed = FLEXingProcessElapsedSinceLaunch();
     NSUInteger gen = 0;
@@ -846,7 +852,7 @@ static BOOL FLEXingLFSStageShouldSkip(NSDictionary *meta, id self_, const uintpt
 static BOOL FLEXingLFSRouteShouldSkip(id self_, NSString *kind, id target, const uintptr_t *slots,
                                       NSUInteger argc, NSArray<NSString *> *argTypes) {
     if (!__atomic_load_n(&gLFSActiveFlag, __ATOMIC_ACQUIRE)) return NO;
-    if (![NSThread isMainThread] || !target) return NO;
+    if (![NSThread isMainThread] || !target || FLEXingScoutLaunchSkipHasPending()) return NO;
     NSString *bundleID = gLFSBundleID ?: NSBundle.mainBundle.bundleIdentifier;
     if (!FLEXingLFSStrongLaunchObjectClass(target, bundleID)) return NO;
     NSTimeInterval elapsed = FLEXingProcessElapsedSinceLaunch();
@@ -1468,7 +1474,7 @@ void FLEXingLaunchFlowSkipperInstallForBundle(NSString *bundleID) {
     (void)[FLEXingPackManager sharedManager];
     FLEXingLFSEnsureDarwinObserver();
 
-    BOOL enable = FLEXingLaunchFlowSkipperShouldEnableForBundle(b);
+    BOOL enable = FLEXingLaunchFlowSkipperShouldEnableForBundle(b) && FLEXingLaunchTuneAllowsFlow(b);
     NSDictionary *flow = FLEXingPackLaunchFlowForBundle(b);
     NSTimeInterval window = [flow[@"windowSeconds"] respondsToSelector:@selector(doubleValue)]
         ? [flow[@"windowSeconds"] doubleValue] : 12.0;

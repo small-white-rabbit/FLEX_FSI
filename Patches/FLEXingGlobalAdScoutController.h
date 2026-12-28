@@ -17,6 +17,10 @@ BOOL FLEXingScoutTrySkipVisibleLaunchAd(void);
 /// 主窗口整屏开屏容器）。返回 YES 时 watcher 进入 10~20 秒低频延长观察，
 /// 否则按原逻辑收尾。只读窗口/视图状态，不做任何注入。
 BOOL FLEXingScoutLaunchAdStillObservable(void);
+UIViewController * _Nullable FLEXingScoutVisibleLaunchHome(BOOL *obstructed);
+void FLEXingScoutCommitNativeLaunchPoint(void);
+BOOL FLEXingScoutHasNativeLaunchAttempt(void);
+BOOL FLEXingScoutLaunchSkipHasPending(void);
 
 /// 启动期事件钩子：仅在备用跳过开关开启后的有界窗口内武装。
 /// 受限的「文字一设置 / 视图一入窗」事件观察链路，补上定时扫描

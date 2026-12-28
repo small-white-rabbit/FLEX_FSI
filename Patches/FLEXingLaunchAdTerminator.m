@@ -1771,12 +1771,13 @@ BOOL FLEXingLaunchAdTerminatorFinishSplash(UIView *anchor, NSString **outLayer) 
     }
     NSMapTable *delegateOf = [NSMapTable weakToWeakObjectsMapTable];
     NSOrderedSet *owners = FLEXingLATOwnersForAnchor(effectiveAnchor, delegateOf);
+    UIWindow *sessionWindow = effectiveAnchor.window;
+    BOOL hadVisibleSession = sessionWindow && FLEXingLATViewChainVisibleInWindow(effectiveAnchor, sessionWindow);
     NSInteger fired = FLEXingLATFireSplashTimers(owners);
-    // S2T 必须先于且独立于 S1 执行：ended 只是 S1「尝试调了几个方法」的计数而非成功计数，
-    // 旧版用 (ended == 0) 门控 S2T，导致 S1 一旦找到任意方法（哪怕是无效继承方法），
-    // GCD timer 的 fireSplashDurationTimer 永远得不到执行。
-    NSInteger timerFinish = FLEXingLATInvokeTimerFinishMethods(owners);
-    NSInteger ended = FLEXingLATInvokeEndMethods(owners, delegateOf);
+    NSInteger timerFinish = fired == 0 ? FLEXingLATInvokeTimerFinishMethods(owners) : 0;
+    BOOL sameSessionVisible = hadVisibleSession && fired == 0 && timerFinish == 0 &&
+        effectiveAnchor.window == sessionWindow && FLEXingLATViewChainVisibleInWindow(effectiveAnchor, sessionWindow);
+    NSInteger ended = sameSessionVisible ? FLEXingLATInvokeEndMethods(owners, delegateOf) : 0;
     if (outLayer) {
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
         if (fired > 0) [parts addObject:@"S2"];

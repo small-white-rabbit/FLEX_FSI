@@ -29,6 +29,10 @@ extern void FLEXingSetPatchRulesActive(BOOL active) __attribute__((weak));
 }
 #endif
 
+BOOL FLEXingLaunchTuneAllowsFlow(NSString *bundleID);
+void FLEXingLaunchTuneNoteFlowAdvance(void);
+BOOL FLEXingLaunchTuneDefersVisibleSkip(void);
+
 @interface FLEXingRuleInstaller : NSObject
 
 + (instancetype)sharedInstaller;
