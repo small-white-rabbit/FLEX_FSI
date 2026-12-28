@@ -237,6 +237,10 @@ static NSInteger FLEXingWheelRepeatCount(NSInteger itemCount) {
 }
 
 - (void)refreshVisibleCells {
+    [self refreshVisibleCellsForBundleIdentifier:nil];
+}
+
+- (void)refreshVisibleCellsForBundleIdentifier:(NSString *)bundleIdentifier {
     NSInteger count = (NSInteger)self.items.count;
     if (count == 0) return;
     for (UICollectionViewCell *cell in self.collectionView.visibleCells) {
@@ -244,6 +248,7 @@ static NSInteger FLEXingWheelRepeatCount(NSInteger itemCount) {
         NSIndexPath *indexPath = [self.collectionView indexPathForCell:cell];
         if (!indexPath) continue;
         FLEXingAppWheelItem *item = self.items[(NSUInteger)(indexPath.item % count)];
+        if (bundleIdentifier && ![item.bundleIdentifier isEqualToString:bundleIdentifier]) continue;
         FLEXingAppWheelCell *appCell = (FLEXingAppWheelCell *)cell;
         appCell.iconView.image = item.icon;
         appCell.nameLabel.text = item.displayName;

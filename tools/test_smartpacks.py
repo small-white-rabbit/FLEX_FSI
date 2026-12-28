@@ -274,11 +274,31 @@ def assert_detail_and_icon_safety() -> None:
           "只能清理本应用图标清单登记的 PNG")
     check("cachedIconForBundleIdentifier:" in home and "requestIconForBundleIdentifier:" in home,
           "首页必须走共享缓存，而非每次单独调用慢图标接口")
-    check("preloadDiskCachedIconsForBundleIdentifiers:orderedBundles side:36.0" in home,
-          "首页首帧前必须预热磁盘图标缓存，避免先显示首字再换成图标")
+    check("preloadDiskCachedIconsForBundleIdentifiers:uncachedBundles side:36.0" in home
+          and "if (!self.iconCache[bundleID]) [uncachedBundles addObject:bundleID];" in home
+          and "self.iconCache[bundleIdentifier]\n        ?: [FLEXingAppIconLoader cachedIconForBundleIdentifier:" in home,
+          "首页刷新必须优先保留已显示的真实图标，只预热未保留的 App")
     patch_list = (ROOT / "FLEXingManager/FLEXingPatchListViewController.m").read_text(encoding="utf-8")
-    check("preloadDiskCachedIconsForBundleIdentifiers:ordered side:54.0" in patch_list,
-          "测试台滚轮首帧前必须预热磁盘图标缓存")
+    check("preloadDiskCachedIconsForBundleIdentifiers:uncachedBundles side:54.0" in patch_list
+          and "self.wheelIconCache[bundleID]" in patch_list
+          and "strongSelf.wheelIconCache[bundleID] = icon;" in patch_list
+          and "refreshVisibleCellsForBundleIdentifier:bundleID" in patch_list,
+          "测试台重建必须复用真实图标；新图仅刷新对应 App 的可见项")
+    icon_sync = loader.split("+ (void)synchronizeSelectedApplicationIcons {", 1)[-1].split("\n}\n", 1)[0]
+    icon_finish = loader.split("+ (void)_finishIconRequest:", 1)[-1].split("\n}\n", 1)[0]
+    check("[FLEXingIconRequests removeObjectForKey:bundleID]" not in icon_sync
+          and "if ([FLEXingIconRetainedBundles containsObject:bundleID])" in icon_finish
+          and "callback(image)" in icon_finish,
+          "同步可清理未保留的共享缓存，但不能取消页面请求或让结果复活已清理的缓存")
+    check("image:diskImage fromDisk:YES" in loader
+          and "image:image fromDisk:NO" in loader
+          and "if (!fromDisk) [self _persistSelectedIcon:image" in icon_finish,
+          "异步磁盘命中只回填图标，不重复编码落盘")
+    rule_cell_config = patch_list.rsplit("- (void)_configureRuleCell:", 1)[-1].split("\n}\n", 1)[0]
+    check("cell.accessoryView = toggle;" in rule_cell_config
+          and "cell.accessoryView = nil" not in rule_cell_config
+          and "(BOOL)editing" not in rule_cell_config,
+          "测试台方法规则刷新必须保留普通态开关，不能因左滑的临时编辑态移除整屏开关")
     check("FLEXingIconRenders objectForKey:key" in loader and "FLEXingIconSources objectForKey:bundleID" in loader,
           "磁盘图标预热必须复用共享渲染缓存")
     check("startManagingSelectedApplicationIcons" in app and "if (saved) [FLEXingAppIconLoader synchronizeSelectedApplicationIcons]" in apps,
@@ -315,7 +335,7 @@ def assert_detail_and_icon_safety() -> None:
           and "sscanf" in diag and "mktime" in diag and "FLEXingDiagTraceDateFormatter" not in diag,
           "注入诊断页必须缓存会话、复用 App 名映射并用 C 解析 trace 时间")
 
-    # 生命周期模型：有规则 OR 已选保留；总开关状态不影响规则存在；旧请求不能复活缓存。
+    # 生命周期模型：页面持有的图标与共享缓存分别管理。
     retained = set()
     memory, disk, requests = {}, {}, {}
     seed = 0
@@ -324,7 +344,6 @@ def assert_detail_and_icon_safety() -> None:
         active = set(rule_ids) | set(enabled_ids)
         for bid in retained - active:
             memory.pop(bid, None)
-            requests.pop(bid, None)
         for bid in set(disk) - active:
             disk.pop(bid, None)
         retained = active
@@ -335,23 +354,29 @@ def assert_detail_and_icon_safety() -> None:
         seed += 1
         requests[bid] = seed
         return seed
-    def finish(bid, token):
+    def finish(bid, token, from_disk=False):
         if requests.get(bid) != token:
-            return
+            return None
         requests.pop(bid)
-        memory[bid] = "image"
         if bid in retained:
-            disk[bid] = "png"
+            memory[bid] = "image"
+            if not from_disk:
+                disk[bid] = "png"
+        return "image"
     sync({"tieba"}, {"ithome"})
     token = begin("tieba")
     check(token == begin("tieba"), "同 App 预热与首页请求必须合并")
     finish("tieba", token)
     sync({"tieba"}, set())
     check("tieba" in disk, "取消加载但仍有规则必须保留图标")
+    disk["tieba"] = "existing png"
+    finish("tieba", begin("tieba"), from_disk=True)
+    check(disk["tieba"] == "existing png", "磁盘命中不得覆盖已有 PNG")
     old = begin("tieba")
     sync(set(), set())
-    finish("tieba", old)
-    check("tieba" not in disk and "tieba" not in memory, "取消后旧结果不得恢复图标")
+    check(begin("tieba") == old and finish("tieba", old) == "image",
+          "测试台仍保留入口时可收到清理前发起的图标请求")
+    check("tieba" not in disk and "tieba" not in memory, "页面请求完成不得复活已取消的共享缓存")
     sync(set(), {"tieba"})
     new = begin("tieba")
     finish("tieba", old)

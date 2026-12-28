@@ -494,8 +494,11 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     for (NSString *bundleID in [self.iconLoadTokens.allKeys copy]) {
         if (![orderedBundles containsObject:bundleID]) [self.iconLoadTokens removeObjectForKey:bundleID];
     }
-    // 先同步预热磁盘缓存，首帧直接出图标；未缓存的 App 才退回占位图 + 后台加载。
-    [FLEXingAppIconLoader preloadDiskCachedIconsForBundleIdentifiers:orderedBundles side:36.0];
+    NSMutableArray<NSString *> *uncachedBundles = [NSMutableArray array];
+    for (NSString *bundleID in orderedBundles) {
+        if (!self.iconCache[bundleID]) [uncachedBundles addObject:bundleID];
+    }
+    [FLEXingAppIconLoader preloadDiskCachedIconsForBundleIdentifiers:uncachedBundles side:36.0];
     [FLEXingAppIconLoader synchronizeSelectedApplicationIcons];
     for (NSString *bundleID in orderedBundles) [self _startIconLoadForBundleIdentifier:bundleID];
     self.ruleCountsByBundle = counts;
@@ -656,7 +659,7 @@ static NSArray<NSString *> *FLEXingHomeOrderedBundles(NSArray<NSString *> *candi
     }
     if (self.iconLoadTokens[bundleIdentifier]) return placeholder;
     [self _startIconLoadForBundleIdentifier:bundleIdentifier];
-    return placeholder;
+    return self.iconCache[bundleIdentifier] ?: placeholder;
 }
 
 /// 刷新指定应用当前可见的 cell 图标（不整表 reloadData，避免重置滚动位置）。

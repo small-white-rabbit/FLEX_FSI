@@ -37,6 +37,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)selectItemAtIndex:(NSInteger)index animated:(BOOL)animated;
 /// 仅刷新当前可见 cell 的图标/名称（用于异步图标加载、规则刷新），不重建布局。
 - (void)refreshVisibleCells;
+- (void)refreshVisibleCellsForBundleIdentifier:(nullable NSString *)bundleIdentifier;
 
 @end
 

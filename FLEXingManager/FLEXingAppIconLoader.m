@@ -275,8 +275,7 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
     if (bundleIdentifiers.count == 0 || side <= 0 || !isfinite(side)) return;
 
     // 只读本地小 PNG（通常几 KB），一次性填进渲染缓存，随后 cellForRow 直接命中内存。
-    // 只写 FLEXingIconRenders 不写 FLEXingIconSources：sources 仍代表「本次进程从系统取到的新图」，
-    // 避免 synchronize 误把磁盘已有图标再编码落盘一遍。
+    // 此处只填目标尺寸的渲染缓存；异步读取才会回填可供不同尺寸共用的源图。
     for (NSString *bundleID in bundleIdentifiers) {
         if (![bundleID isKindOfClass:NSString.class] || bundleID.length == 0) continue;
         // key 必须与 cachedIconForBundleIdentifier:side: 完全一致，否则无法命中渲染缓存。
@@ -314,16 +313,18 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
     });
 }
 
-+ (void)_finishIconRequest:(NSString *)bundleID token:(NSUInteger)token image:(UIImage *)image {
++ (void)_finishIconRequest:(NSString *)bundleID token:(NSUInteger)token image:(UIImage *)image fromDisk:(BOOL)fromDisk {
     NSMutableDictionary *request = FLEXingIconRequests[bundleID];
     if (!request || [request[@"token"] unsignedIntegerValue] != token) return;
     NSArray *callbacks = [request[@"callbacks"] copy];
     [FLEXingIconRequests removeObjectForKey:bundleID];
     if (image) {
         [FLEXingIconFailures removeObjectForKey:bundleID];
-        [FLEXingIconSources setObject:image forKey:bundleID cost:(NSUInteger)(image.size.width * image.size.height * image.scale * image.scale * 4)];
-        if (!FLEXingIconRenderKeys[bundleID]) FLEXingIconRenderKeys[bundleID] = [NSMutableSet set];
-        [self _persistSelectedIcon:image bundleIdentifier:bundleID];
+        if ([FLEXingIconRetainedBundles containsObject:bundleID]) {
+            [FLEXingIconSources setObject:image forKey:bundleID cost:(NSUInteger)(image.size.width * image.size.height * image.scale * image.scale * 4)];
+            if (!FLEXingIconRenderKeys[bundleID]) FLEXingIconRenderKeys[bundleID] = [NSMutableSet set];
+            if (!fromDisk) [self _persistSelectedIcon:image bundleIdentifier:bundleID];
+        }
     } else {
         FLEXingIconFailures[bundleID] = @(CFAbsoluteTimeGetCurrent());
     }
@@ -348,7 +349,11 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
         return;
     }
     void (^callback)(UIImage *) = ^(UIImage *image) {
-        if (completion) completion(image ? [self cachedIconForBundleIdentifier:bundleIdentifier side:side] : nil);
+        if (!completion) return;
+        if (!image) { completion(nil); return; }
+        UIImage *rendered = [FLEXingIconRetainedBundles containsObject:bundleIdentifier]
+            ? [self cachedIconForBundleIdentifier:bundleIdentifier side:side] : nil;
+        completion(rendered ?: FLEXingRoundedIcon(image, side));
     };
     NSMutableDictionary *existing = FLEXingIconRequests[bundleIdentifier];
     if (existing) {
@@ -364,7 +369,7 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
             UIImage *diskImage = [UIImage imageWithContentsOfFile:FLEXingIconDiskPath(bundleIdentifier)];
             if (diskImage) diskImage = FLEXingRoundedIcon(diskImage, 72.0); // 后台解码，主线程只取已就绪图片。
             if (diskImage) {
-                dispatch_async(dispatch_get_main_queue(), ^{ [self _finishIconRequest:bundleIdentifier token:token image:diskImage]; });
+                dispatch_async(dispatch_get_main_queue(), ^{ [self _finishIconRequest:bundleIdentifier token:token image:diskImage fromDisk:YES]; });
                 return;
             }
             [FLEXingIconSystemQueue addOperationWithBlock:^{
@@ -376,7 +381,7 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
                     } @catch (NSException *exception) {
                         NSLog(@"[FlexPatch] 图标读取失败 %@: %@", bundleIdentifier, exception.reason);
                     }
-                    dispatch_async(dispatch_get_main_queue(), ^{ [self _finishIconRequest:bundleIdentifier token:token image:image]; });
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self _finishIconRequest:bundleIdentifier token:token image:image fromDisk:NO]; });
                 }
             }];
         }
@@ -437,20 +442,12 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
         NSSet<NSString *> *active = retained.copy;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != FLEXingIconSyncGeneration) return;
-            NSMutableSet<NSString *> *added = [active mutableCopy];
-            [added minusSet:FLEXingIconRetainedBundles];
             NSMutableSet<NSString *> *removed = [FLEXingIconRetainedBundles mutableCopy];
             [removed addObjectsFromArray:FLEXingIconRenderKeys.allKeys];
-            [removed addObjectsFromArray:FLEXingIconRequests.allKeys];
             [removed minusSet:active];
             FLEXingIconRetainedBundles = active;
-            for (NSString *bundleID in removed) {
-                FLEXingRemoveIconMemory(bundleID);
-                // 使旧任务失效，并回调 nil 解除页面的 loading 标记。
-                NSArray *callbacks = [FLEXingIconRequests[bundleID][@"callbacks"] copy];
-                [FLEXingIconRequests removeObjectForKey:bundleID];
-                for (void (^callback)(UIImage *) in callbacks) callback(nil);
-            }
+            // 持久保留名单缩小时仍让页面请求完成；结果再按最新名单决定是否缓存。
+            for (NSString *bundleID in removed) FLEXingRemoveIconMemory(bundleID);
             dispatch_async(FLEXingIconDiskQueue, ^{
                 NSMutableDictionary *manifest = FLEXingIconDiskManifest();
                 for (NSString *bundleID in [manifest.allKeys copy]) {
@@ -464,10 +461,6 @@ static void FLEXingIconConfigurationChanged(CFNotificationCenterRef center, void
             });
             // 启动、添加规则、选择加载时主动预热；不等到该行进入屏幕才开始取图。
             for (NSString *bundleID in active) {
-                // 先前可能在测试台只读到内存，此次刚被选择时也要补落盘。
-                if ([added containsObject:bundleID]) {
-                    [self _persistSelectedIcon:[FLEXingIconSources objectForKey:bundleID] bundleIdentifier:bundleID];
-                }
                 [self requestIconForBundleIdentifier:bundleID bundlePath:nil side:36.0 completion:nil];
             }
         });

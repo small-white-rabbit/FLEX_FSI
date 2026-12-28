@@ -289,7 +289,7 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *appNames;
 /// bundleID → 已安装应用信息（图标路径、真实名称）。
 @property (nonatomic, copy) NSDictionary<NSString *, FLEXingAppInfo *> *appInfoByBundle;
-/// 图标缓存，避免每次重建滚轮都重新读取。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *wheelIconCache;
 /// 占位图缓存，避免每次刷新都在主线程重绘首字图标。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *placeholderIconCache;
 /// 正在后台加载的 bundleID，防止重复发起图标 IO。
@@ -436,9 +436,7 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 - (void)_removeSavedRuleBisectionForBundleID:(NSString *)bundleID;
 - (NSUInteger)_enabledNonPinnedRuleCountForBundleID:(NSString *)bundleID;
 - (void)presentResumePromptForBundleID:(NSString *)bundleID saved:(NSDictionary *)saved;
-- (void)_configureRuleCell:(FLEXingRuleDisplayCell *)cell
-                     rule:(FLEXingRule *)rule
-                  editing:(BOOL)editing;
+- (void)_configureRuleCell:(FLEXingRuleDisplayCell *)cell rule:(FLEXingRule *)rule;
 - (void)restoreScrollOffset:(CGPoint)offset;
 /// 切到指定 App 但保留当前关键词：用于「搜索命中在其它 App」时的跳转。
 - (void)switchToBundleKeepingQuery:(NSString *)bundleID;
@@ -470,6 +468,7 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
 
     self.title = @"测试台";
     self.view.backgroundColor = FLEXingDSColorBackground();
+    self.wheelIconCache = [NSMutableDictionary dictionary];
     self.placeholderIconCache = [NSMutableDictionary dictionary];
     self.loadingIconBundleIDs = [NSMutableSet set];
     self.sessionRetainedBundleIDs = [NSMutableSet set];
@@ -660,7 +659,7 @@ static NSString * const kFLEXingBisectPhaseManual = @"manual";
         return;
     }
     [self.tableView setEditing:NO animated:YES];
-    // 就地恢复可见规则行的开关与配色（编辑态下新建的行没有开关），不整表重建。
+    // 就地同步可见规则行的开关状态与配色，不整表重建。
     [self reloadVisibleRuleRows];
 
     self.navigationItem.rightBarButtonItems = @[
@@ -1583,8 +1582,14 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (bundleID.length > 0 && ![ordered containsObject:bundleID]) [ordered addObject:bundleID];
     }
 
-    // 滚轮首帧同样先预热磁盘缓存，避免已有图标仍先显示首字占位图。
-    [FLEXingAppIconLoader preloadDiskCachedIconsForBundleIdentifiers:ordered side:54.0];
+    for (NSString *bundleID in self.wheelIconCache.allKeys) {
+        if (![candidates containsObject:bundleID]) [self.wheelIconCache removeObjectForKey:bundleID];
+    }
+    NSMutableArray<NSString *> *uncachedBundles = [NSMutableArray array];
+    for (NSString *bundleID in ordered) {
+        if (!self.wheelIconCache[bundleID]) [uncachedBundles addObject:bundleID];
+    }
+    [FLEXingAppIconLoader preloadDiskCachedIconsForBundleIdentifiers:uncachedBundles side:54.0];
 
     NSMutableArray<FLEXingAppWheelItem *> *items = [NSMutableArray arrayWithCapacity:ordered.count];
     for (NSString *bundleID in ordered) {
@@ -1627,8 +1632,12 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 /// 滚轮用的圆角图标：先立即返回占位图，真实图标后台加载，完成后只刷新可见 cell。
 /// 避免首屏 / Tab 切换时同步读 .app 图标卡主线程。
 - (UIImage *)wheelIconForBundle:(NSString *)bundleID displayName:(NSString *)name {
-    UIImage *cached = [FLEXingAppIconLoader cachedIconForBundleIdentifier:bundleID side:54.0];
-    if (cached) return cached;
+    UIImage *cached = self.wheelIconCache[bundleID]
+        ?: [FLEXingAppIconLoader cachedIconForBundleIdentifier:bundleID side:54.0];
+    if (cached) {
+        self.wheelIconCache[bundleID] = cached;
+        return cached;
+    }
 
     UIImage *placeholder = self.placeholderIconCache[bundleID];
     if (!placeholder) {
@@ -1640,6 +1649,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
 
     [self.loadingIconBundleIDs addObject:bundleID];
+    __block UIImage *resolvedIcon = nil;
     NSString *bundlePath = self.appInfoByBundle[bundleID].bundlePath;
     __weak typeof(self) weakSelf = self;
     [FLEXingAppIconLoader requestIconForBundleIdentifier:bundleID bundlePath:bundlePath
@@ -1648,13 +1658,17 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             if (!strongSelf) return;
             [strongSelf.loadingIconBundleIDs removeObject:bundleID];
             if (!icon) return;
+            resolvedIcon = icon;
             for (FLEXingAppWheelItem *item in strongSelf.wheelItems) {
-                if ([item.bundleIdentifier isEqualToString:bundleID]) item.icon = icon;
+                if (![item.bundleIdentifier isEqualToString:bundleID]) continue;
+                strongSelf.wheelIconCache[bundleID] = icon;
+                item.icon = icon;
+                [strongSelf.appWheel refreshVisibleCellsForBundleIdentifier:bundleID];
+                break;
             }
-            // 局部刷新可见 cell，不 reloadData、不重置 offset。
-            [strongSelf.appWheel refreshVisibleCells];
     }];
-    return placeholder;
+    if (resolvedIcon) self.wheelIconCache[bundleID] = resolvedIcon;
+    return resolvedIcon ?: placeholder;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -1792,9 +1806,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         if (!group) continue;
         NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey];
         if (ip.row < 0 || ip.row >= (NSInteger)rules.count) continue;
-        [self _configureRuleCell:(FLEXingRuleDisplayCell *)cell
-                            rule:rules[(NSUInteger)ip.row]
-                         editing:self.tableView.isEditing];
+        [self _configureRuleCell:(FLEXingRuleDisplayCell *)cell rule:rules[(NSUInteger)ip.row]];
     }
 }
 
@@ -3554,15 +3566,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<FLEXingRule *> *rules = group[FLEXingRulesKey] ?: @[];
     if (indexPath.row < 0 || indexPath.row >= (NSInteger)rules.count) return cell;
     FLEXingRule *rule = rules[(NSUInteger)indexPath.row];
-    [self _configureRuleCell:cell rule:rule editing:tableView.isEditing];
+    [self _configureRuleCell:cell rule:rule];
     return cell;
 }
 
 /// 统一配置一行规则（cellForRow 与拨开关 / 命中统计刷新时的就地重配共用）。
 /// 就地重配不重建 cell，第二行跑马灯动画不会重来，避免整页抖动。
-- (void)_configureRuleCell:(FLEXingRuleDisplayCell *)cell
-                     rule:(FLEXingRule *)rule
-                   editing:(BOOL)editing {
+- (void)_configureRuleCell:(FLEXingRuleDisplayCell *)cell rule:(FLEXingRule *)rule {
     NSString *className = rule.className ?: @"?";
     // 有具体 selector 时显示「类名.selector」；没有则退回类名。
     NSString *target = (rule.layer == FLEXingRuleLayerL1 && rule.selector.length > 0)
@@ -3633,26 +3643,15 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     cell.actionLabel.textColor = failed ? UIColor.systemRedColor
         : (waiting ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor);
 
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    if (editing) {
-        // 编辑（多选）模式下隐藏开关，让 checkmark 有地方显示
-        cell.accessoryView = nil;
-        return;
+    // 始终保留普通态附件，由 UIKit 切换编辑态；左滑期间刷新也不拆掉开关。
+    FLEXingRuleSwitch *toggle = (FLEXingRuleSwitch *)cell.accessoryView;
+    if (!toggle) {
+        toggle = [[FLEXingRuleSwitch alloc] init];
+        [toggle addTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
     }
-    // 复用已有开关，就地重配时不替换控件，避免开关状态动画被打断。
-    FLEXingRuleSwitch *toggle =
-        [cell.accessoryView isKindOfClass:FLEXingRuleSwitch.class]
-            ? (FLEXingRuleSwitch *)cell.accessoryView
-            : [[FLEXingRuleSwitch alloc] init];
-    [toggle removeTarget:self action:@selector(ruleSwitchChanged:)
-        forControlEvents:UIControlEventValueChanged];
     toggle.ruleUUID = rule.ruleUUID;
     toggle.on = rule.enabled;
-    // 批量态曾把开关隐藏/禁用，退出后要恢复可交互。
-    toggle.hidden = NO;
-    toggle.userInteractionEnabled = YES;
-    [toggle addTarget:self action:@selector(ruleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView = toggle;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
