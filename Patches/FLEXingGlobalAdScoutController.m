@@ -5745,6 +5745,7 @@ static BOOL FLEXingRuleMatchesSuggestion(FLEXingRule *existing, FLEXingRule *rul
 @property (nonatomic) BOOL hasMethodRule;
 /// 当前界面未出现的静态类（从运行时类表推断），没有可即时操作的视图。
 @property (nonatomic) BOOL isStatic;
+@property (nonatomic) BOOL nameOnly;
 /// 运行时协议 / 成员指纹确认的开屏广告宿主容器（如 BS_AppGuideView）。
 /// 宿主整页隐藏比拦 SDK 子视图方法更彻底：广告和残留启动图会一起消失。
 @property (nonatomic) BOOL isLaunchHost;
@@ -7056,6 +7057,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
 /// 已验证的开屏宿主沿用现有推荐策略。随后为阶段 5 准备视图打分候选。
 - (void)_scanStageStaticClasses {
     NSMutableArray<FLEXingGlobalAdGroup *> *staticGroups = [NSMutableArray array];
+    NSMutableArray<FLEXingGlobalAdGroup *> *nameOnlyGroups = [NSMutableArray array];
     NSMutableSet<NSString *> *liveNames = [self.scanLiveClassNames mutableCopy] ?: [NSMutableSet set];
     // 同一个开屏族的静态类只保留一个代表（XHLaunchAd 优于 XHLaunchAdCache / Download…），
     // 否则「潜在广告类」分区仍会被同一实例的十几个层类占满。
@@ -7085,7 +7087,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         BOOL adClassToken = FLEXingScoutClassNameHasExplicitAdMarker(className) || fromPackProfile;
         // 启动流程类（SNBLaunchModule / SNBStartupTool / LaunchRulesEngine…）不是广告，
         // 只凭 "Launch / Startup / Boot" 命名进清单会把「启动广告」撑成几十条。
-        // 类名只用于预筛；通过后还要检查与类名独立的运行时证据。
+        // 类名只用于预筛；无独立运行时证据时最多展示为只读线索。
         NSString *staticLower = className.lowercaseString;
         BOOL splashToken = [staticLower containsString:@"splash"] ||
                            [staticLower containsString:@"openscreen"] ||
@@ -7096,11 +7098,16 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
             if (!adClassToken && !splashToken && !launchMeta) continue;
         }
         NSString *metadataEvidence = nil;
+        BOOL nameOnly = NO;
         if (!fromPackProfile && !launchMeta) {
             metadataEvidence = FLEXingScoutStaticAdMetadataEvidence(NSClassFromString(className));
-            if (!metadataEvidence.length) continue;
+            nameOnly = !metadataEvidence.length && nameOnlyGroups.count < 40 && adClassToken &&
+                       FLEXingScoutNameLooksLikeStaticAdMetadata(className) &&
+                       [FLEXingAdControlHeuristics isNonNoiseControlSelector:className] &&
+                       !FLEXingScoutClassNameIsBusinessPositive(className);
+            if (!metadataEvidence.length && !nameOnly) continue;
         }
-        if (launchToken) {
+        if (launchToken && !nameOnly) {
             NSString *family = [FLEXingAdControlHeuristics classNameFamilyKey:className];
             if (family.length > 0) {
                 if ([staticLaunchFamilies containsObject:family]) continue;
@@ -7111,6 +7118,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         group.className = className;
         group.sdkName = [FLEXingAdSDKPresets sdkNameForClassName:className];
         group.isStatic = YES;
+        group.nameOnly = nameOnly;
         group.isLaunchHost = launchMeta;
         group.adType = ([packLaunchClassSet containsObject:className]) ? FLEXingAdTypeLaunch
                     : (launchMeta ? FLEXingAdTypeLaunch : FLEXingScoutClassAdType(className));
@@ -7124,12 +7132,13 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         group.score = launchMeta ? 88
                     : ((fromPackProfile && confirmedMethods >= 2) ? MIN(84, [elementAssess[@"score"] integerValue])
                     : (fromPackProfile ? 68
-                    : ((launchToken && adClassToken) ? 65 : (launchToken ? 62 : 60))));
+                    : (nameOnly ? 45 : ((launchToken && adClassToken) ? 65 : (launchToken ? 62 : 60)))));
         group.tier = launchMeta ? FLEXingScoutTierRecommend
                    : (group.score >= 60 ? FLEXingScoutTierSuspect : FLEXingScoutTierObserve);
         group.action = launchMeta ? FLEXingScoutActionSkipControl
                                   : FLEXingScoutActionPersistentHide;
         NSMutableArray<NSString *> *reasons = [NSMutableArray array];
+        if (nameOnly) [reasons addObject:@"待确认：仅有明确广告类名，暂无运行时佐证，不参与清扫"];
         if (launchMeta) {
             [reasons addObject:[NSString stringWithFormat:
                 @"运行时协议 / 成员报文命中开屏广告宿主：%@", FLEXingScoutLaunchAdMetadataEvidence(className)]];
@@ -7162,8 +7171,12 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
             if (launchHostGroups.count < 3) [launchHostGroups addObject:group];
             continue;
         }
-        [staticGroups addObject:group];
-        if (staticGroups.count >= 220) break;
+        if (nameOnly) {
+            [nameOnlyGroups addObject:group];
+        } else {
+            [staticGroups addObject:group];
+            if (staticGroups.count >= 220) break;
+        }
     }
     // 启动广告潜在类再收一层：多 SDK 聚合 App 会同时带 GDT / CSJ / 百度 / 聚合 SDK
     // 的十几个开屏类，按家族去重后仍有十几条。一个开屏真正只需要 1~3 个关键点，
@@ -7221,6 +7234,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
                                                         launchStatics.count - (NSUInteger)kept)];
     }
     [launchStatics addObjectsFromArray:otherStatics];
+    [launchStatics addObjectsFromArray:nameOnlyGroups];
     staticGroups = launchStatics;
 
     self.staticGroups = [staticGroups sortedArrayUsingComparator:
@@ -8401,6 +8415,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
     NSArray<FLEXingGlobalAdGroup *> *list = isStatic ? self.staticGroups : self.groups;
     if (indexPath.row < 0 || indexPath.row >= (NSInteger)list.count) return NO;
     FLEXingGlobalAdGroup *group = list[(NSUInteger)indexPath.row];
+    if (isStatic && group.nameOnly) return NO;
     // 类级规则已存在（启用中或仅停用）：清扫一律跳过，不覆盖、不重新启用。
     if (group.hasExistingRule || group.hasDisabledRule) return NO;
     if (group.action == FLEXingScoutActionTemporary ||
@@ -8652,7 +8667,7 @@ static NSString *FLEXingScoutExternalIntelLine(NSInteger *outPresent) {
         : (group.hasDisabledRule ? @"已加入规则（已停用） · " : @"")));
     [lines addObject:[NSString stringWithFormat:@"%@%@ · %ld 分 · %@ · %lu 个视图",
                       added, FLEXingScoutTierName(group.tier), (long)group.score,
-                      FLEXingScoutActionName(group.action, [self _adSkipFallbackEnabled]),
+                      group.nameOnly ? @"仅供查看" : FLEXingScoutActionName(group.action, [self _adSkipFallbackEnabled]),
                       (unsigned long)group.views.count]];
     if (!isStatic && group.screenCoverage > 0) {
         [lines addObject:[NSString stringWithFormat:@"屏幕占比约 %.0f%%",
@@ -9298,7 +9313,7 @@ static BOOL FLEXingScoutFieldsTruthyAd(NSArray *fields) {
     NSInteger persistentCount = 0, collapseCount = 0, skipCount = 0;
     NSInteger temporaryCount = 0, dataLayerCount = 0, preciseCount = 0;
     for (NSIndexPath *indexPath in selected) {
-        if ([self _isEvidenceSection:indexPath.section]) continue;   // 证据分区只读，不参与清扫
+        if (![self _canSelectRowAtIndexPath:indexPath]) continue;
         if ([self _isMethodSection:indexPath.section]) {
             FLEXingGlobalAdMethodGroup *group = self.methodGroups[indexPath.row];
             [methodGroups addObject:group];

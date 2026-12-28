@@ -13,6 +13,7 @@
 /// 2. 导航栏下滑关闭当前弹窗（含 pageSheet / formSheet，避免 sheet 多档位时
 ///    下滑只是收成小卡片而不是关掉）。
 @interface FLEXingNavigationController : UINavigationController
+@property (nonatomic) BOOL disablesNavigationBarDismissSwipe;
 @end
 
 @interface FLEXingToolbarNavigationController : FLEXingNavigationController

@@ -2545,9 +2545,12 @@ def main() -> int:
     check('import "FLEXingAdIntelligenceEngine.h"' in report_m and
           "enhanceMethodCandidates:merged" in report_m and "forView:view" in report_m and
           "assessKeyElementForClassName" in report_m, "SmartReport 未接入推理候选与关键元素标注")
+    infer_m = (ROOT / "Patches/FLEXingAdIntelligenceEngine.m").read_text(encoding="utf-8")
     check("eligibleSelector:" in report_m and "controlEvidenceClasses" in report_m and
-          "forSmartCenter:YES" in report_m,
-          "智能方法候选须在截断前用元素证据筛选，环境数据候选须单独准入")
+          "forSmartCenter:YES" in report_m and "candidate.requiresManualReview" in report_m and
+          "a.requiresManualReview != b.requiresManualReview" in report_m and
+          "a.requiresManualReview != b.requiresManualReview" in infer_m,
+          "智能方法须保留明确广告语义的待确认候选，且在两次截断前优先保留有证据的方法")
     check('hasDirectProfile' in report_m and 'FLEXingSmartHasLocalEvidence' in report_m and
           '|| [assess[@"hasProfile"] boolValue]' not in report_m and
           'node.hasRule || node.sdkName.length' not in report_m,
@@ -2557,6 +2560,13 @@ def main() -> int:
           "RuleBridge 未支持 SkipAdInsertion 或 Object nil 兜底")
     center_m = (ROOT / "Patches/FLEXingSmartCenterController.m").read_text(encoding="utf-8")
     check("inferenceConfidence" in center_m and "拦截广告插入" in center_m, "SmartCenter 未展示推理置信度与新动作")
+    nav_m = (ROOT / "Shared/FLEXingNavigationController.m").read_text(encoding="utf-8")
+    check("nav.disablesNavigationBarDismissSwipe = YES;" in bridge_m and
+          "if (self.navigationBarDismissSwipe || self.disablesNavigationBarDismissSwipe) return;" in nav_m,
+          "智能识别中心须独立禁用自定义标题栏下滑，不影响系统关闭手势")
+    check('candidate.requiresManualReview ? @"待确认"' in center_m and
+          '!c.requiresManualReview && c.inferenceConfidence >= 88.0' in bridge_m,
+          "待确认方法须显示提示，且不得自动勾选")
     pvc_m = (ROOT / "FLEXingManager/FLEXingPackViewController.m").read_text(encoding="utf-8")
     check("isInferencePack = (intel.count > 0)" in pvc_m and "isInferencePack ? @" in pvc_m,
           "PackViewController 导入预览应以是否带 intelligence 决定自动开启推理")
@@ -2937,10 +2947,11 @@ def main() -> int:
         check(not ads_metadata_name(name), f"ADS 潜在类误认成员/协议证据：{name}")
 
     static_stage = scout_m.split("- (void)_scanStageStaticClasses {", 1)[1]
-    gate = "if (!metadataEvidence.length) continue;"
+    gate = "if (!metadataEvidence.length && !nameOnly) continue;"
     check("if (!fromPackProfile && !launchMeta)" in static_stage and
-          0 <= static_stage.find(gate) < static_stage.find("[staticLaunchFamilies addObject:family]"),
-          "ADS 潜在类仍允许纯类名入列，或在验证前占用家族名额")
+          0 <= static_stage.find(gate) < static_stage.find("[staticLaunchFamilies addObject:family]") and
+          "group.nameOnly = nameOnly;" in static_stage and "if (isStatic && group.nameOnly) return NO;" in scout_m,
+          "ADS 明确广告类名须能进入潜在类，但无运行时佐证的类不可勾选清扫")
 
     check("FLEXingMotionAdShield" in ms_h and
           "classNameLooksLikeMotionAd:" in ms_h and

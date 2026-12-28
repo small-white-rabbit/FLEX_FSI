@@ -53,7 +53,7 @@
 #pragma mark - 导航栏下滑关闭弹窗
 
 - (void)installNavigationBarDismissSwipeIfNeeded {
-    if (self.navigationBarDismissSwipe) return;
+    if (self.navigationBarDismissSwipe || self.disablesNavigationBarDismissSwipe) return;
     if (!self.presentingViewController) return;
 
     UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc]

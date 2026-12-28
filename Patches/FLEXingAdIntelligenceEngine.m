@@ -2152,7 +2152,7 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
     for (FLEXingMethodCandidate *old in existing ?: @[]) {
         NSString *key = [NSString stringWithFormat:@"%d|%@|%@", old.isClassMethod ? 1 : 0, old.className ?: @"", old.selector ?: @""];
         FLEXingMethodCandidate *inf = inferredByKey[key];
-        if (inf && old.suggestedAction == FLEXingRuleActionFilterAdItems &&
+        if (inf && !old.requiresManualReview && old.suggestedAction == FLEXingRuleActionFilterAdItems &&
             inf.suggestedAction != FLEXingRuleActionFilterAdItems) {
             [consumedInferredKeys addObject:key];
             inf = nil;
@@ -2179,6 +2179,7 @@ static void FLEXingSmartCollectViewHierarchyClasses(UIView *view, FLEXingInferen
     }
 
     [merged sortUsingComparator:^NSComparisonResult(FLEXingMethodCandidate *a, FLEXingMethodCandidate *b) {
+        if (a.requiresManualReview != b.requiresManualReview) return a.requiresManualReview ? NSOrderedDescending : NSOrderedAscending;
         BOOL strongA = a.inferenceConfidence > 0 || a.suggestedAction == FLEXingRuleActionFilterAdItems;
         BOOL strongB = b.inferenceConfidence > 0 || b.suggestedAction == FLEXingRuleActionFilterAdItems;
         if (strongA != strongB) return strongA ? NSOrderedAscending : NSOrderedDescending;

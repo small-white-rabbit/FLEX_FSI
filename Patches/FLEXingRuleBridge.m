@@ -669,7 +669,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         NSInteger autoPicked = 0;
         for (NSInteger row = 0; row < (NSInteger)self.candidates.count && autoPicked < 6; row++) {
             FLEXingMethodCandidate *c = self.candidates[(NSUInteger)row];
-            if (c.inferenceConfidence >= 88.0 && !c.hasRule) {
+            if (!c.requiresManualReview && c.inferenceConfidence >= 88.0 && !c.hasRule) {
                 [self.tableView selectRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]
                                             animated:NO
                                       scrollPosition:UITableViewScrollPositionNone];
@@ -800,9 +800,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
 
     FLEXingMethodCandidate *candidate = self.candidates[(NSUInteger)indexPath.row];
-    NSString *badge = candidate.inferenceConfidence > 0
+    NSString *badge = candidate.requiresManualReview ? @"待确认" : (candidate.inferenceConfidence > 0
         ? [NSString stringWithFormat:@"🧠置信 %d%%", (int)lrint(candidate.inferenceConfidence)]
-        : (candidate.score >= 70 ? @"🔴" : (candidate.score >= 40 ? @"🟠" : @"⚪"));
+        : (candidate.score >= 70 ? @"🔴" : (candidate.score >= 40 ? @"🟠" : @"⚪")));
     NSString *ruleTag = candidate.hasRule
         ? (candidate.ruleEnabled ? @"  ✅已添加" : @"  ⚠️已停用")
         : @"";
@@ -832,8 +832,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     } else {
         suggestion = @"建议：跳过调用";
     }
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@",
-                                 suggestion, candidate.reasonText, candidate.ownerClassName];
+    cell.detailTextLabel.text = candidate.requiresManualReview
+        ? [NSString stringWithFormat:@"待确认 · 暂无运行时佐证 · %@", candidate.ownerClassName]
+        : [NSString stringWithFormat:@"%@ · %@ · %@", suggestion, candidate.reasonText, candidate.ownerClassName];
     return cell;
 }
 
@@ -869,7 +870,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 单个方法允许用户改主意：建议是置 0 还是跳过调用。
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:candidate.selector
-                         message:candidate.reasonText
+                         message:candidate.requiresManualReview
+                                 ? @"待确认：仅有广告方法命名线索，暂无运行时佐证。"
+                                 : candidate.reasonText
                   preferredStyle:UIAlertControllerStyleActionSheet];
 
     void (^onConfirm)(NSArray<FLEXingMethodCandidate *> *) = self.onConfirm;
@@ -877,7 +880,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     BOOL boolReturn = [candidate.returnTypeName isEqualToString:@"BOOL"];
 
     if (candidate.suggestedAction == FLEXingRuleActionFilterAdItems) {
-        [sheet addAction:[UIAlertAction actionWithTitle:@"过滤广告条目（推荐）"
+        [sheet addAction:[UIAlertAction actionWithTitle:candidate.requiresManualReview ? @"过滤广告条目" : @"过滤广告条目（推荐）"
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction *action) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -1293,7 +1296,8 @@ static NSString *FLEXingBatchActionTitle(FLEXingRuleAction action) {
         }
     };
 
-    UINavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:center];
+    FLEXingNavigationController *nav = [[FLEXingNavigationController alloc] initWithRootViewController:center];
+    nav.disablesNavigationBarDismissSwipe = YES;
     nav.modalPresentationStyle = UIModalPresentationFormSheet;
     [self _presentSafely:nav onHost:host];
 }

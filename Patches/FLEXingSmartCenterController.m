@@ -861,9 +861,9 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     }
 
     FLEXingMethodCandidate *candidate = candidates[(NSUInteger)row];
-    NSString *badge = candidate.inferenceConfidence > 0
+    NSString *badge = candidate.requiresManualReview ? @"待确认" : (candidate.inferenceConfidence > 0
         ? [NSString stringWithFormat:@"🧠%d", (int)lrint(candidate.inferenceConfidence)]
-        : (candidate.score >= 70 ? @"🔴" : (candidate.score >= 40 ? @"🟠" : @"⚪"));
+        : (candidate.score >= 70 ? @"🔴" : (candidate.score >= 40 ? @"🟠" : @"⚪")));
     NSString *ruleTag = candidate.hasRule
         ? (candidate.ruleEnabled ? @"  ✅已添加" : @"  ⚠️已停用")
         : @"";
@@ -873,7 +873,7 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
                            candidate.selector, ruleTag];
     cell.textLabel.textColor = candidate.hasRule ? UIColor.secondaryLabelColor : UIColor.labelColor;
 
-    NSString *suggestion = [self _suggestionTextForCandidate:candidate];
+    NSString *suggestion = candidate.requiresManualReview ? @"尚无运行时佐证，不作为推荐" : [self _suggestionTextForCandidate:candidate];
     NSString *groupTag = candidate.groupTitle.length > 0
         ? [NSString stringWithFormat:@"[%@] ", candidate.groupTitle] : @"";
     NSString *element = candidate.bindingText.length > 0 ? candidate.bindingText : @"选中元素自身";
@@ -884,7 +884,7 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
         @"元素：%@ · 用途：%@\n控制力：%@ · %@\n%@%@ · %@",
         element, effect, control, suggestion, groupTag,
         candidate.ownerClassName ?: candidate.className,
-        candidate.reasonText ?: @""];
+        candidate.requiresManualReview ? @"命中广告方法名" : (candidate.reasonText ?: @"")];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 }
 
@@ -1257,7 +1257,9 @@ typedef NS_ENUM(NSInteger, FLEXingSmartCenterSection) {
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:[NSString stringWithFormat:@"%@%@",
                                   candidate.isClassMethod ? @"+" : @"-", candidate.selector]
-                         message:candidate.reasonText
+                         message:candidate.requiresManualReview
+                                 ? @"待确认：仅有广告方法命名线索，暂无运行时佐证。"
+                                 : candidate.reasonText
                   preferredStyle:UIAlertControllerStyleActionSheet];
 
     __weak typeof(self) weakSelf = self;

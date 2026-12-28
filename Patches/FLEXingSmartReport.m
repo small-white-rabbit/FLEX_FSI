@@ -341,11 +341,14 @@ static BOOL FLEXingSmartFieldsTruthyAd(NSArray *fields);
     }
 
     NSArray<FLEXingMethodCandidate *> *methods =
-        [FLEXingMethodAnalyzer rankCandidatesForView:view maxSuperclassDepth:5 maxCount:120
-                                   eligibleSelector:^BOOL(NSString *className, NSString *selector) {
-            return [controlEvidenceClasses containsObject:className] &&
-                   [FLEXingAdControlHeuristics isExplicitSmartControlSelector:selector];
+        [FLEXingMethodAnalyzer rankCandidatesForView:view maxSuperclassDepth:5 maxCount:NSIntegerMax
+                                   eligibleSelector:^BOOL(__unused NSString *className, NSString *selector) {
+            return [FLEXingAdControlHeuristics isExplicitSmartControlSelector:selector];
         }];
+    for (FLEXingMethodCandidate *candidate in methods) {
+        candidate.requiresManualReview = ![controlEvidenceClasses containsObject:candidate.className] ||
+            candidate.suggestedAction == FLEXingRuleActionFilterAdItems;
+    }
     NSMutableArray<FLEXingMethodCandidate *> *merged = [methods mutableCopy];
 
     // 信息流广告的关键控制点往往不在选中视图的类链上，而在：
@@ -367,7 +370,8 @@ static BOOL FLEXingSmartFieldsTruthyAd(NSArray *fields);
         if (!index) {
             candidateIndices[key] = @(merged.count);
             [merged addObject:candidate];
-        } else if (candidate.suggestedAction == FLEXingRuleActionFilterAdItems) {
+        } else if (!candidate.requiresManualReview &&
+                   (candidate.suggestedAction == FLEXingRuleActionFilterAdItems || merged[index.unsignedIntegerValue].requiresManualReview)) {
             merged[index.unsignedIntegerValue] = candidate;
         }
     }
@@ -424,6 +428,7 @@ static BOOL FLEXingSmartFieldsTruthyAd(NSArray *fields);
 
     [merged sortUsingComparator:^NSComparisonResult(FLEXingMethodCandidate *a,
                                                     FLEXingMethodCandidate *b) {
+        if (a.requiresManualReview != b.requiresManualReview) return a.requiresManualReview ? NSOrderedDescending : NSOrderedAscending;
         BOOL strongA = a.inferenceConfidence > 0 || a.suggestedAction == FLEXingRuleActionFilterAdItems;
         BOOL strongB = b.inferenceConfidence > 0 || b.suggestedAction == FLEXingRuleActionFilterAdItems;
         if (strongA != strongB) return strongA ? NSOrderedAscending : NSOrderedDescending;
@@ -445,7 +450,7 @@ static BOOL FLEXingSmartFieldsTruthyAd(NSArray *fields);
         if (family.length == 0) family = (candidate.className ?: @"").lowercaseString;
         NSString *dedupeKey = [NSString stringWithFormat:@"%@|%@", family, candidate.effectText ?: @""];
         NSInteger kept = [familyEffectCounts[dedupeKey] integerValue];
-        if (kept >= 2) continue;
+        if (kept >= 2 || deduped.count >= 150) continue;
         familyEffectCounts[dedupeKey] = @(kept + 1);
         [deduped addObject:candidate];
     }
@@ -1249,6 +1254,7 @@ static NSString *FLEXingEnvironmentReturnTypeName(NSString *encoding) {
                       bindingByClass:bindingByClass];
 
     NSMutableArray<FLEXingMethodCandidate *> *result = [NSMutableArray array];
+    NSMutableArray<FLEXingMethodCandidate *> *manualReview = [NSMutableArray array];
     NSMutableSet<NSString *> *seenMethods = [NSMutableSet set];
     for (NSString *host in [observedDataOutlets.allKeys sortedArrayUsingSelector:@selector(compare:)].reverseObjectEnumerator) {
         if (![self _isUsableEnvironmentClass:host]) continue;
@@ -1271,7 +1277,8 @@ static NSString *FLEXingEnvironmentReturnTypeName(NSString *encoding) {
                                [FLEXingAdControlHeuristics isNonNoiseControlSelector:selector];
                     }]];
         }
-        if ([controlEvidenceClasses containsObject:className]) {
+        BOOL hasControlEvidence = [controlEvidenceClasses containsObject:className];
+        if (hasControlEvidence || manualReview.count < 24) {
             [suggestions addObjectsFromArray:
                 [FLEXingAdControlHeuristics suggestionsForClass:cls maxCount:3 forSmartCenter:YES]];
         }
@@ -1309,12 +1316,19 @@ static NSString *FLEXingEnvironmentReturnTypeName(NSString *encoding) {
             candidate.controlText =
                 [FLEXingAdControlHeuristics controlTextForSelector:candidate.selector
                                                       typeEncoding:candidate.typeEncoding];
-            [result addObject:candidate];
-
-            if (result.count >= 80) break;
+            candidate.requiresManualReview = !hasControlEvidence;
+            if (suggestion.action == FLEXingRuleActionFilterAdItems) {
+                candidate.requiresManualReview = ![observedSelectors containsObject:suggestion.selector];
+            }
+            if (candidate.requiresManualReview) {
+                if (manualReview.count < 24) [manualReview addObject:candidate];
+            } else {
+                [result addObject:candidate];
+                if (result.count >= 80) break;
+            }
         }
     }
-    return result;
+    return [result arrayByAddingObjectsFromArray:manualReview];
 }
 
 @end

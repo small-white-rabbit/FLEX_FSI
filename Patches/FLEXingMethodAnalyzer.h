@@ -66,6 +66,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) CGFloat priorityScore;
 /// 扩展包智能推理置信度（0~100；0 表示未经过扩展包推理增强）。
 @property (nonatomic) CGFloat inferenceConfidence;
+@property (nonatomic) BOOL requiresManualReview;
 /// 扩展包推理依据（多证据融合说明，展示在候选理由中）。
 @property (nonatomic, copy, nullable) NSString *packEvidence;
 
