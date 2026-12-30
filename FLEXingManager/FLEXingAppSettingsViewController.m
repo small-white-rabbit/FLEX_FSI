@@ -11,6 +11,7 @@
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingPackManager.h"
 #import "../Shared/FLEXingAppConfig.h"
+#import "../Shared/FLEXingJailbreakProbes.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingRuleDisplayCell.h"
 #import "../Patches/FLEXingRuleEditorController.h"
@@ -461,6 +462,67 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 
 - (void)showAlertWithTitle:(NSString *)title message:(NSString *)message {
     FLEXingShowNotice(title, message);
+}
+
+#pragma mark - 越狱检测屏蔽说明 / 自定义隐藏路径
+
+- (void)showJailbreakShieldSettings {
+    NSUInteger presetPaths = FLEXingJBProbePresetPaths().count;
+    NSUInteger presetSchemes = FLEXingJBProbePresetSchemes().count;
+    NSUInteger presetImages = FLEXingJBProbePresetImageTokens().count;
+    NSUInteger presetKeywords = FLEXingJBProbePresetAlertKeywords().count;
+    NSUInteger customPaths = FLEXingJailbreakShieldCustomPaths().count;
+    NSString *message = [NSString stringWithFormat:
+        @"可选屏蔽，本 App 开关，默认关闭。开启后注入侧在目标 App 启动最早期安装 App 通用的越狱检测屏蔽（不绑定具体 App，按检测面分类维护探针目录）：\n\n"
+        @"① 文件 / 路径探测：NSFileManager（存在性、可读写、删除、目录枚举、属性、文件系统属性、符号链接、创建文件）与 NSURL（可达性、资源值）、NSString / NSData 写入测试，以及 C 层 stat / lstat / access / fopen / opendir / open / openat / readlink / realpath / statfs / syscall 直调，对内置目录的 %lu 条越狱探针路径与词返回不存在或失败（覆盖越狱根与包管理器、越狱工具与 ssh / apt / dpkg 痕迹、注入 / hook 框架、rootless 越狱工具、逆向工具、沙盒写入测试路径）。\n"
+        @"② 越狱 URL Scheme：UIApplication canOpenURL / openURL 对 %lu 个越狱工具 scheme 返回不可打开。\n"
+        @"③ 运行环境：getenv 与 NSProcessInfo.environment 去掉 DYLD_* / JB_* / JBROOT / _MSSafeMode / _SafeMode / ROOTHIDE / ROOTLESS；sysctl / sysctlbyname 清 P_TRACED；statfs(\"/\") 伪装只读；fork / system / popen 返回失败。\n"
+        @"④ 镜像与代理：_dyld_get_image_name 与 objc_copyImageNames 隐藏 %lu 个越狱 / 注入镜像词；CFNetworkCopySystemProxySettings 与 connectionProxyDictionary 返回空代理设置。\n"
+        @"⑤ 风险弹窗：标题或正文命中 %lu 个风险关键词的 UIAlertController / UIAlertView 不弹出。\n\n"
+        @"命中统计会在启动后汇总为 jbshield.hits 写入启动 trace，可在「注入诊断」里看到本次拦截了哪些探针。\n\n"
+        @"该开关独立于规则授权：只开它、不授权去广告 / Hook 规则也能生效，不写常驻规则。关闭后（或目标 App 下次启动 / 热重载）立即还原全部钩子。当前自定义隐藏路径 %lu 条。\n\n"
+        @"边界：不处理服务端风控、设备指纹、强完整性 / 证书校验与硬件级检测；App 自身按方法名 / 类名识别的越狱检测或随机命名方法请用规则补充。",
+        (unsigned long)presetPaths, (unsigned long)presetSchemes,
+        (unsigned long)presetImages, (unsigned long)presetKeywords, (unsigned long)customPaths];
+    __weak typeof(self) weakSelf = self;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"越狱检测屏蔽"
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"自定义隐藏路径…"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        [weakSelf showJailbreakShieldCustomPathsEditor];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showJailbreakShieldCustomPathsEditor {
+    NSArray<NSString *> *custom = FLEXingJailbreakShieldCustomPaths();
+    __weak typeof(self) weakSelf = self;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"自定义隐藏路径"
+                                                                   message:@"补充内置目录没覆盖的越狱探针路径或词，逗号分隔（至少 4 个字符，最多 100 条）。保存后目标 App 下次冷启动（或热重载）生效；清空后保存即恢复仅内置目录。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.text = [custom componentsJoinedByString:@", "];
+        textField.placeholder = @"如 /var/jb, /Applications/Cydia.app, myprobe.dylib";
+        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        NSString *text = alert.textFields.firstObject.text ?: @"";
+        BOOL ok = FLEXingSaveJailbreakShieldCustomPaths(@[text]);
+        NSUInteger saved = FLEXingJailbreakShieldCustomPaths().count;
+        [weakSelf showAlertWithTitle:ok ? @"已保存" : @"保存失败"
+                             message:ok ? [NSString stringWithFormat:@"自定义隐藏路径 %lu 条，目标 App 下次冷启动生效。",
+                                           (unsigned long)saved]
+                                        : @"写入共享配置失败，请检查管理 App 权限。"];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 #pragma mark - 下拉选择
@@ -1371,8 +1433,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         return;
     }
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 5) {
-        [self showAlertWithTitle:@"越狱检测屏蔽"
-                         message:@"可选屏蔽，本 App 开关，默认关闭。\n\n不少带越狱检测的 App 点开即闪退 / 卡在检测页，界面进不去、规则也无从添加。开启后注入侧在目标 App 启动最早期安装屏蔽钩子：文件与路径探测返回不存在、越狱 URL Scheme 判定为不可打开、环境变量去掉 DYLD_* / JB_*、sysctl 清除 P_TRACED、镜像与符号列表隐藏越狱 / 注入组件、越狱命名的检测方法返回「未越狱」、越狱提示弹窗不弹出。\n\n该开关独立于规则授权：只开它、不授权去广告 / Hook 规则也能生效，不写入常驻规则。关闭后（或目标 App 下次启动 / 热重载时）立即还原全部钩子。\n\n边界：不处理服务端风控、设备指纹、强完整性 / 证书校验与硬件级检测。"];
+        [self showJailbreakShieldSettings];
         return;
     }
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 4) {

@@ -3615,6 +3615,8 @@ def main() -> int:
     usage_m = (ROOT / "FLEXingManager/FLEXingUsageViewController.m").read_text(encoding="utf-8")
     injdiag_m = (ROOT / "FLEXingManager/FLEXingInjectionDiagnosticsViewController.m").read_text(encoding="utf-8")
     pack_m = (ROOT / "Shared/FLEXingPackManager.m").read_text(encoding="utf-8")
+    probes_h = (ROOT / "Shared/FLEXingJailbreakProbes.h").read_text(encoding="utf-8")
+    probes_m = (ROOT / "Shared/FLEXingJailbreakProbes.m").read_text(encoding="utf-8")
     check("FLEXingJailbreakShield" in jb_h and
           "- (void)startForBundle:" in jb_h and "- (void)stop;" in jb_h and
           "- (NSDictionary<NSString *, id> *)diagnostics;" in jb_h,
@@ -3677,10 +3679,10 @@ def main() -> int:
                                       "openURL:options:completionHandler:",
                                       "connectionProxyDictionary")),
           "FLEXingJailbreakShield 缺少写入测试 / NSURL 可达性 / openURL / 代理配置等 ObjC 检测入口")
-    check(all(tok in appcfg_m for tok in ("procursus", "trollstore", "palera1n", "checkra1n",
+    check(all(tok in probes_m for tok in ("procursus", "trollstore", "palera1n", "checkra1n",
                                           "frida", "cycript", "substitute", "rocketbootstrap",
                                           "com.ikey.bbot", "/etc/master.passwd")),
-          "AppConfig 内置隐藏路径未覆盖常见 rootless / 越狱工具探针（Dopamine / palera1n / TrollStore / Frida / Cycript 等）")
+          "探针目录内置隐藏路径未覆盖常见 rootless / 越狱工具探针（Dopamine / palera1n / TrollStore / Frida / Cycript 等）")
     # 3.10.51 稳定性重写：不得再 hook ObjC 运行时 / dyld / dlsym / dladdr 等自举热路径，
     # 也不得在启动期做全量类扫描（会触发 Swift 类元数据过早实例化 / 递归 dispatch_once）。
     check(all(bad not in jb_m for bad in ("gOrigObjcGetClass", "gOrigDlsym", "objc_getClassList",
@@ -3692,9 +3694,10 @@ def main() -> int:
     check("__atomic_load_n(&gJBSProxyEmptySettings, __ATOMIC_ACQUIRE)" in jb_m and
           "CFRetain(empty)" in jb_m,
           "代理设置伪装未使用预建空字典 + CFRetain（避免每次调用泄露 CFDictionary）")
-    check("_MSSafeMode" in pack_m and "_SafeMode" in pack_m and
+    check("_MSSafeMode" in probes_m and "_SafeMode" in probes_m and
+          "FLEXingJBProbeEnvShouldHide" in pack_m and
           'strcasestr(path, "reflex")' in pack_m,
-          "C 层 getenv 过滤未覆盖 _MSSafeMode / _SafeMode 或缺少 Reflex 路径豁免")
+          "C 层 getenv 过滤未使用共享环境变量判定或缺少 Reflex 路径豁免")
     # ── 3.10.50/3.10.51 rootless 调用方豁免：改为启动时预计算地址区间表（纯 C，无 dladdr） ──
     check("FLEXingJBCCallerShouldBypassPathHiding" in pack_m and
           "FLEXingJBCCallerShouldBypassPathHiding" in (ROOT / "Shared/FLEXingPackManager.h").read_text(encoding="utf-8") and
@@ -3718,8 +3721,13 @@ def main() -> int:
           "FLEXingRunWhenRuntimeReady" in cfg_m and
           "gFLEXingRuntimeClassScanReady" in cfg_m and
           "dispatch_get_main_queue" in cfg_m and
-          "0.35 * NSEC_PER_SEC" in cfg_m,
-          "FLEXingConfig 缺少启动期类枚举安全门（主队列 runloop 启动 + 0.35s 后才放行）")
+          "UIApplicationDidFinishLaunchingNotification" in cfg_m and
+          "UIApplicationDidBecomeActiveNotification" in cfg_m and
+          'armDelay("fallback+3.0s", 3.0)' in cfg_m and
+          "didFinishLaunching+1.0s" in cfg_m and
+          "FLEXingRuntimeReadyFlush" in cfg_m and
+          'FLEXingTraceLaunch(@"runtime.ready"' in cfg_m,
+          "FLEXingConfig 缺少启动期类枚举安全门（启动完成/激活通知后再静默 1.0s，3.0s 兜底，放行写 runtime.ready）")
     check("FLEXingRunWhenRuntimeReady" in df_m and
           "static void FLEXingDFScheduleScans(void) {\n    // 3.10.52" in df_m and
           "FLEXingRunWhenRuntimeReady" in hider_m and
@@ -3732,6 +3740,72 @@ def main() -> int:
           "FLEXingRunWhenRuntimeReady" in lat_m and
           "if (!FLEXingRuntimeIsReadyForClassScan()) return 0;" in lat_m,
           "启动流程跳过 / 开屏终结器仍在 %ctor 阶段直接 objc_getClassList")
+
+    # ── 3.10.53 越狱检测屏蔽通用化：声明式探针目录 + 命中遥测 + 自定义路径 + 目录枚举过滤 ──
+    check("FLEXingJBProbePresetPaths" in probes_h and "FLEXingJBProbePresetSchemes" in probes_h and
+          "FLEXingJBProbePresetImageTokens" in probes_h and "FLEXingJBProbePresetAlertKeywords" in probes_h and
+          "FLEXingJBProbeEnvShouldHide" in probes_h and "FLEXingJBProbeRecordHit" in probes_h and
+          "FLEXingJBProbeHitSnapshot" in probes_h and "FLEXingJBProbeHitSummary" in probes_h and
+          "FLEXingJBProbePresetPaths" in probes_m and "FLEXingJBProbeRecordHit" in probes_m and
+          "__atomic_fetch_add" in probes_m and "__atomic_compare_exchange_n" in probes_m,
+          "越狱探针目录 / 命中遥测模块接口不完整")
+    check(mk_m.count("Shared/FLEXingJailbreakProbes.m") >= 2,
+          "Makefile 未把 FLEXingJailbreakProbes.m 同时加入 Tweak 与管理 App 编译集")
+    check(all(tok in probes_m for tok in ("procursus", "trollstore", "palera1n", "checkra1n",
+                                          "frida", "cycript", "substitute", "rocketbootstrap",
+                                          "com.ikey.bbot", "/etc/master.passwd",
+                                          "/etc/fstab", "/var/lib/apt", "/Applications/Installous.app",
+                                          "/evasi0n7", "/taurine", "/var/jailbreak.txt",
+                                          "/private/vstb_writable_check")),
+          "探针目录未覆盖常见 rootless / 越狱工具 / 旧越狱产物 / 写入测试探针")
+    check(all(tok in probes_m for tok in ('"SHELL"', "_MSSafeMode", "_SafeMode", "ROOTHIDE", "ROOTLESS",
+                                          "DYLD_", "JB_")),
+          "环境变量探针未覆盖 SHELL / _MSSafeMode / ROOTHIDE 等")
+    check("ifile://" in probes_m and "icy://" in probes_m and "installous://" in probes_m,
+          "URL Scheme 探针未覆盖 ifile / icy / installous")
+    check("FLEXingJBProbePresetPaths()" in appcfg_m and
+          "FLEXingJBProbePresetSchemes()" in appcfg_m and
+          "FLEXingJailbreakShieldCustomPaths" in appcfg_h and
+          "FLEXingSaveJailbreakShieldCustomPaths" in appcfg_h and
+          "JailbreakShieldExtraPaths" in appcfg_m and
+          "FLEXingNormalizeJailbreakShieldPaths" in appcfg_m,
+          "AppConfig 未把隐藏路径 / Scheme 切到声明式探针目录或缺少自定义隐藏路径接口")
+    check(all(tok in jb_m for tok in ("FLEXingJBProbePresetImageTokens", "FLEXingJBProbePresetAlertKeywords",
+                                      "FLEXingJBProbeEnvShouldHide", "FLEXingJBProbeRecordHit",
+                                      "FLEXingJBProbeHitSnapshot", "FLEXingJBProbeHitSummary",
+                                      "FLEXingJBProbeResetHits", "jbshield.hits",
+                                      "FLEXingJBSBuildImageTokenTable")),
+          "FLEXingJailbreakShield 未接入探针目录 / 命中遥测 / jbshield.hits 汇总")
+    check(all(tok in jb_m for tok in ("readdir", "readdir_r", "FLEXingJBSDirEntryNameHidden",
+                                      "FLEXingJBSRelativePathHidden", "FLEXingJBSFilterDirectoryResult",
+                                      "enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:",
+                                      "attributesOfFileSystemForPath:error:", "resourceValuesForKeys:error:",
+                                      "UIAlertView", "system", "popen", "chdir")),
+          "FLEXingJailbreakShield 缺少目录枚举条目过滤 / 新检测面（UIAlertView、system/popen、chdir、NSURL 资源值）")
+    check("FLEXingJBProbeEnvShouldHide" in pack_m and
+          "FLEXingJBProbeRecordHit(FLEXingJBProbeKindPath, path)" in pack_m and
+          "FLEXingJBProbeRecordHit(FLEXingJBProbeKindEnv, name)" in pack_m and
+          "strlen(utf8) < 4" in pack_m,
+          "C 层路径过滤未接入共享环境变量判定 / 命中遥测 / 4 字符自定义探针")
+    check("FLEXingJBSAlertTextShouldSwallow" in jb_m and
+          "FLEXingJBProbePresetAlertKeywords()" in jb_m and
+          "FLEXingJBProbeRecordHit(FLEXingJBProbeKindAlert" in jb_m,
+          "弹窗屏蔽未切到探针目录关键词或缺少命中遥测")
+    check("showJailbreakShieldSettings" in appsettings_m and
+          "showJailbreakShieldCustomPathsEditor" in appsettings_m and
+          "FLEXingSaveJailbreakShieldCustomPaths" in appsettings_m and
+          "FLEXingJBProbePresetPaths" in appsettings_m,
+          "设置页缺少通用化说明或自定义隐藏路径入口")
+    check("jbshield.hits" in injdiag_m and "越狱屏蔽命中" in injdiag_m and
+          "越狱屏蔽命中" in usage_m and "自定义隐藏路径" in usage_m and
+          "Docs/JAILBREAK_SHIELD.md" in usage_m,
+          "注入诊断 / 使用说明未同步命中摘要与自定义路径说明")
+    jailbreak_doc = ROOT / "Docs/JAILBREAK_SHIELD.md"
+    check(jailbreak_doc.exists() and
+          "检测面" in jailbreak_doc.read_text(encoding="utf-8") and
+          "FLEXingJBProbePresetPaths" in jailbreak_doc.read_text(encoding="utf-8") and
+          "jbshield.hits" in jailbreak_doc.read_text(encoding="utf-8"),
+          "缺少越狱检测屏蔽通用化文档（检测面矩阵 / 探针目录 / 命中诊断）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

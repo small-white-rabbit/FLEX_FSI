@@ -159,11 +159,18 @@ NSNumber * _Nullable FLEXingGetJailbreakShieldOverride(NSString *bundleIdentifie
 BOOL FLEXingSaveJailbreakShieldOverride(NSString *bundleIdentifier, BOOL enabled);
 BOOL FLEXingIsJailbreakShieldEnabledForBundle(NSString *bundleIdentifier);
 
-/// 越狱检测屏蔽内置隐藏路径（ObjC 文件探测与 C 层路径过滤共用，不区分大小写子串匹配）。
+/// 越狱检测屏蔽内置 + 自定义隐藏路径（ObjC 文件探测与 C 层路径过滤共用，不区分大小写子串匹配）。
+/// 内置部分来自声明式探针目录 FLEXingJBProbePresetPaths（App 通用），自定义部分追加在后；
 /// 含 FLEXing / libFLEX / reflex 的自身路径在匹配前统一豁免，保证插件自身仍能读到规则与框架。
 NSArray<NSString *> *FLEXingJailbreakShieldHiddenPaths(void);
 /// 越狱检测屏蔽内置隐藏 URL Scheme 前缀（UIApplication canOpenURL: 探测用）。
 NSArray<NSString *> *FLEXingJailbreakShieldHiddenSchemes(void);
+
+/// 用户自定义的隐藏路径 / 词（共享配置键 JailbreakShieldExtraPaths，追加在内置目录之后）。
+/// 已规范化（去空白、逗号 / 分号切分、去重、过滤过短 / 过长与插件自身路径），上限 100 条。
+NSArray<NSString *> *FLEXingJailbreakShieldCustomPaths(void);
+/// 保存自定义隐藏路径；传空数组即清空。目标 App 下次冷启动（或热重载）生效。
+BOOL FLEXingSaveJailbreakShieldCustomPaths(NSArray<NSString *> *paths);
 
 // ─── 写入函数 ──────────────────────────────────────────────────────────────
 

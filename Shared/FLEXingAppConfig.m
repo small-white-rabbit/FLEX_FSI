@@ -9,6 +9,7 @@
 #import "FLEXingAppConfig.h"
 #import "FLEXingConfig.h"
 #import "FLEXingExternalAdLexicon.h"
+#import "FLEXingJailbreakProbes.h"
 
 // plist key 常量（新增字段）
 static NSString * const kPatchesEnabled        = @"PatchesEnabled";
@@ -40,6 +41,8 @@ static NSString * const kPlaceholderHeal        = @"PlaceholderHealEnabled";
 static NSString * const kAdMotionShield         = @"AdMotionShieldEnabled";
 // 越狱检测屏蔽：只有 Applications[bundleID] 级开关。默认 NO（可选屏蔽）。
 static NSString * const kJailbreakShield        = @"JailbreakShieldEnabled";
+// 越狱检测屏蔽的自定义隐藏路径（root 级共享列表，追加在内置探针目录之后）。
+static NSString * const kJailbreakShieldExtraPaths = @"JailbreakShieldExtraPaths";
 static NSString * const FLEXingAdSkipPointsFile =
     @"com.github.devnoname120.flexing.adskippoints.plist";
 
@@ -720,104 +723,65 @@ BOOL FLEXingSaveJailbreakShieldOverride(NSString *bundleIdentifier, BOOL enabled
     return _saveBundleKey(bundleIdentifier, kJailbreakShield, @(enabled));
 }
 
-/// 内置隐藏路径表：覆盖越狱根 / 包管理器目录、越狱工具与 ssh / apt 痕迹、注入与 hook 框架痕迹。
-/// 只放「正常 App 不会访问、越狱检测必查」的高信号路径；像裸的 Dopamine / Serotonin 这类
-/// 会误伤正常资源名的词只保留带 .app 的形态，避免把宿主自己的文件藏掉。
+/// 规范化自定义隐藏路径：去首尾空白、按逗号 / 分号再切分、去重（不区分大小写），过滤
+/// 过短（<4）/ 过长（>160）/ 内部含空白 / 插件自身路径（会被路径豁免，写了也不生效）。
+/// 上限 100 条，避免把 C 过滤表撑大。
+static NSArray<NSString *> *FLEXingNormalizeJailbreakShieldPaths(NSArray *raw) {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSCharacterSet *trim = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSCharacterSet *separators = [NSCharacterSet characterSetWithCharactersInString:@",，;；"];
+    for (id item in raw ?: @[]) {
+        if (![item isKindOfClass:NSString.class]) continue;
+        for (NSString *piece in [(NSString *)item componentsSeparatedByCharactersInSet:separators]) {
+            NSString *s = [piece stringByTrimmingCharactersInSet:trim];
+            if (s.length < 4 || s.length > 160) continue;
+            if ([s rangeOfCharacterFromSet:trim].location != NSNotFound) continue;
+            NSString *lower = s.lowercaseString;
+            if ([lower containsString:@"flexing"] || [lower containsString:@"flexpatch"] ||
+                [lower containsString:@"libflex"] || [lower containsString:@"flex.framework"] ||
+                [lower containsString:@"reflex"]) continue;
+            if ([seen containsObject:lower]) continue;
+            [seen addObject:lower];
+            [out addObject:s];
+            if (out.count >= 100) break;
+        }
+        if (out.count >= 100) break;
+    }
+    return out.copy;
+}
+
+NSArray<NSString *> *FLEXingJailbreakShieldCustomPaths(void) {
+    id value = FLEXingLoadPreferences()[kJailbreakShieldExtraPaths];
+    if (![value isKindOfClass:NSArray.class]) return @[];
+    return FLEXingNormalizeJailbreakShieldPaths((NSArray *)value);
+}
+
+BOOL FLEXingSaveJailbreakShieldCustomPaths(NSArray<NSString *> *paths) {
+    NSArray<NSString *> *clean = FLEXingNormalizeJailbreakShieldPaths(paths ?: @[]);
+    return _saveRootKey(kJailbreakShieldExtraPaths, clean);
+}
+
+/// 内置隐藏路径表来自声明式探针目录（Shared/FLEXingJailbreakProbes.m，App 通用），
+/// 后面追加用户自定义隐藏路径。两处调用方（ObjC 文件钩子与 C 层路径过滤）共用这一份。
 NSArray<NSString *> *FLEXingJailbreakShieldHiddenPaths(void) {
-    static NSArray<NSString *> *paths;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        paths = @[
-            // 越狱根 / 包管理器目录（/var/jb 前缀同时覆盖其下全部子路径）
-            @"/var/jb",
-            @".jbroot",
-            @"/var/binpack",
-            @"/Applications/Cydia.app",
-            @"/Applications/Sileo.app",
-            @"/Applications/Zebra.app",
-            @"/Applications/Filza.app",
-            @"/Applications/Installer.app",
-            @"/Applications/blackra1n.app",
-            @"/Applications/Dopamine.app",
-            @"/Applications/Serotonin.app",
-            // 越狱工具 / ssh / apt 痕迹
-            @"/usr/sbin/sshd",
-            @"/usr/bin/ssh",
-            @"/usr/libexec/ssh-keysign",
-            @"/usr/libexec/sftp-server",
-            @"/bin/bash",
-            @"/etc/apt",
-            @"/etc/ssh",
-            @"/var/lib/dpkg",
-            @"/private/var/lib/dpkg",
-            @"/var/lib/cydia",
-            @"/var/cache/apt",
-            @"/var/log/apt",
-            @"/var/tmp/cydia.log",
-            @"/etc/launchd.conf",
-            @"/etc/rc.d",
-            @"/var/mobile/Library/SBSettings",
-            @"/var/mobile/Library/Preferences/com.saurik.Cydia.plist",
-            @"/var/stash",
-            // 注入 / hook 框架痕迹
-            @"TweakInject",
-            @"MobileSubstrate",
-            @"Substrate.framework",
-            @"SubstrateLoader",
-            @"CydiaSubstrate",
-            @"libhooker",
-            @"libsubstitute",
-            @"libsubstrate",
-            @"ellekit",
-            // rootless / 越狱工具痕迹（与常见检测 App 的探针清单对齐，子串匹配）
-            @"jbroot",
-            @"procursus",
-            @"checkra1n",
-            @"palera1n",
-            @"unc0ver",
-            @"taurine",
-            @"odyssey",
-            @"trollstore",
-            @"trollhelper",
-            // 包管理器 / 注入框架 / 逆向工具（子串匹配，覆盖 /var/jb、/Library、/usr 等前缀）
-            @"cydia",
-            @"sileo",
-            @"zebra",
-            @"filza",
-            @"substrate",
-            @"substitute",
-            @"rocketbootstrap",
-            @"bfdecrypt",
-            @"pspawn",
-            @"sbinject",
-            @"appsdump",
-            @"jailbreakd",
-            @"launchdhooks",
-            @"libjailbreak",
-            @"frida",
-            @"cycript",
-            @"checkproxybypass",
-            // 其他常见探针：系统文件被改 / 越狱应用目录 / 启动项
-            @"/etc/master.passwd",
-            @"/User/Applications",
-            @"/System/Library/LaunchDaemons/com.ikey.bbot.plist",
-        ];
-    });
-    return paths;
+    NSArray<NSString *> *preset = FLEXingJBProbePresetPaths();
+    NSArray<NSString *> *custom = FLEXingJailbreakShieldCustomPaths();
+    if (custom.count == 0) return preset;
+    NSMutableArray<NSString *> *all = [NSMutableArray arrayWithCapacity:preset.count + custom.count];
+    [all addObjectsFromArray:preset];
+    NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:preset.count];
+    for (NSString *item in preset) [seen addObject:item.lowercaseString];
+    for (NSString *item in custom) {
+        if ([seen containsObject:item.lowercaseString]) continue;
+        [seen addObject:item.lowercaseString];
+        [all addObject:item];
+    }
+    return all.copy;
 }
 
 NSArray<NSString *> *FLEXingJailbreakShieldHiddenSchemes(void) {
-    static NSArray<NSString *> *schemes;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        schemes = @[
-            @"cydia://", @"sileo://", @"zbra://", @"zebra://", @"filza://", @"installer://",
-            @"undecimus://", @"unc0ver://", @"checkra1n://", @"taurine://", @"dopamine://",
-            @"odyssey://", @"jailbreak://", @"activator://", @"newterm://", @"mobileterminal://",
-            @"procursus://", @"palera1n://", @"frida://", @"cycript://", @"trollstore://",
-        ];
-    });
-    return schemes;
+    return FLEXingJBProbePresetSchemes();
 }
 
 // ─── 可读描述 ─────────────────────────────────────────────────────────────────

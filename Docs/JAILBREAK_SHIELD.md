@@ -1,0 +1,163 @@
+# 越狱检测屏蔽（JailbreakShield）通用化说明
+
+> 版本基线：3.10.53（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
+> 3.10.53 收敛为「声明式探针目录 + 命中遥测 + 自定义隐藏路径 + 目录枚举过滤」的 App 通用实现）。
+> 本文只描述机制、维护方式与边界，不针对任何具体 App 写死行为。
+
+---
+
+## 1. 定位与原则
+
+`FLEXingJailbreakShield` 是一个**单 App 开关**（共享偏好键 `JailbreakShieldEnabled`，默认关闭）：
+
+- 打开后，仅对该 App 按需武装一套进程内屏蔽钩子；关闭 / 撤销授权 / 热重载即还原（`stop`）。
+- 与「去广告 / Hook 规则授权」解耦：带越狱检测的 App 常常一进就闪退、规则无从添加，所以只要开关打开，
+  即使未启用 FLEX、未授权规则，`%ctor` 也会进入 `FLEXingRuleInstaller` 最早期把屏蔽钩子武装起来。
+- 屏蔽目标不是某个 App 的某条检测，而是**一整类常见检测面**：越狱路径探测、敏感文件读取 / 写入测试、
+  目录枚举、环境变量、URL Scheme、镜像（dyld）枚举、调试 / 沙盒行为、代理 / VPN 设置、风险提示弹窗。
+- 自身路径永远豁免（`flexing` / `flexpatch` / `libflex` / `flex.framework` / `reflex`），避免把工具自己的
+  配置、规则与 libFLEX 也藏掉。
+
+---
+
+## 2. 模块分工
+
+| 文件 | 职责 |
+| --- | --- |
+| `Shared/FLEXingJailbreakProbes.h/.m` | **声明式探针目录**（路径 / URL Scheme / 镜像词 / 弹窗关键词 / 环境变量前缀与精确名）+ 纯 C 命中遥测（原子计数 + 首次样本，无分配、不碰 ObjC） |
+| `Shared/FLEXingAppConfig.h/.m` | 单 App 开关、内置隐藏路径（`FLEXingJBProbePresetPaths` + 自定义路径）、隐藏 Scheme（`FLEXingJBProbePresetSchemes`）、自定义路径规范化与持久化（共享键 `JailbreakShieldExtraPaths`） |
+| `Shared/FLEXingPackManager.m` | C 层路径过滤（`stat`/`lstat`/`stat64`/`lstat64`/`access`/`fopen`/`opendir`/`getenv`）与过滤表发布；`shieldOn` 时并入内置 + 自定义隐藏路径；调用方豁免区间表 `gJBCExemptRanges` |
+| `Patches/FLEXingJailbreakShield.h/.m` | 开关门禁、ObjC 钩子安装 / 还原、C 层附加钩子（`open`/`openat`/`faccessat`/`fstatat`/`readlink`/`realpath`/`statfs`/`syscall`/`fork`/`system`/`popen`/`readdir`/`readdir_r`/`chdir`/`sysctl`/`sysctlbyname`/`_dyld_get_image_name`/`objc_copyImageNames`/`CFNetworkCopySystemProxySettings`）、目录枚举过滤、弹窗吞没、命中汇总写 trace |
+| `Shared/FLEXingConfig.h/.m` | 启动 trace（`ctor.reached`、`jbshield.start`、`jbshield.hits`、`runtime.ready`）、进程内崩溃堆栈记录、**启动期类枚举安全门** `FLEXingRuntimeIsReadyForClassScan` / `FLEXingRunWhenRuntimeReady` |
+| `FLEXingManager/FLEXingAppSettingsViewController.m` | 单 App 设置页的「越狱检测屏蔽」开关、通用化说明弹窗、自定义隐藏路径编辑入口 |
+| `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m` | 注入诊断页展示最近一条 `jbshield.hits` 摘要（「越狱屏蔽命中」） |
+| `FLEXingManager/FLEXingUsageViewController.m` | 使用说明第十节「越狱检测屏蔽」 |
+
+---
+
+## 3. 检测面矩阵
+
+「命中遥测」列对应 `FLEXingJBProbeKind`，写入 `FLEXingJBProbeHitSnapshot()` / `FLEXingJBProbeHitSummary()`。
+
+| 检测面 | 常见检测手段 | 屏蔽方式 | 落点 | 命中遥测 |
+| --- | --- | --- | --- | --- |
+| 越狱路径探测 | `stat` / `lstat` / `stat64` / `lstat64` / `access` / `fopen` / `opendir` / `getenv` 探测 `/var/jb`、`/Applications/Cydia.app` 等 | 过滤表命中即返回 `ENOENT` / `NULL` | `Shared/FLEXingPackManager.m` `FLEXingJBCShouldHidePath` | `path` |
+| 直接文件 API | `open` / `openat` / `faccessat` / `fstatat` / `readlink` / `realpath` / `chdir` / `syscall(SYS_stat…)` | 命中路径返回 `ENOENT` / `-1` / `NULL` | `Patches/FLEXingJailbreakShield.m` C 钩子 | `path` |
+| 目录枚举 | `readdir` / `readdir_r` 或 `NSFileManager` 枚举 `/Applications`、`/var/lib` 找 `cydia` / `sileo` / `dpkg` | 目录项名过滤（整词 / 前缀 / 专有词子串），跳过命中条目 | `FLEXingJBSReaddir`、`FLEXingJBSReaddirR`、`FLEXingJBSFilterDirectoryResult` | `path` |
+| ObjC 文件 API | `NSFileManager` 存在性 / 可读可写可执行 / 目录枚举 / 属性 / 符号链接目标；`NSURL` 可达性 / 资源值；`NSString` / `NSData` 写入 | 隐藏路径：`fileExists` 返回 `NO`、枚举返回 `nil` 或过滤后数组、属性查询写 `NSFileReadNoSuchFileError` | `FLEXingJBSInstallObjCHooksLocked` | `path` |
+| 写入测试 | 往 `/private/jailbreak.txt`、`/private/vstb_writable_check`、`/private/masbog.txt` 等写文件成功即判越狱 | 写入路径命中隐藏表即失败（返回 `NO` / 抛错） | 同上 + C 层过滤表 | `path` |
+| 环境变量 | `getenv` / `NSProcessInfo.environment` 检查 `DYLD_INSERT_LIBRARIES`、`JB_*`、`_MSSafeMode`、`SHELL` 等 | 统一走 `FLEXingJBProbeEnvShouldHide`：前缀 `DYLD_` / `JB_` + 精确名 `JBROOT`、`_MSSafeMode`、`_SafeMode`、`ROOTHIDE`、`ROOTLESS`、`SHELL` | `FLEXingHookedGetenv`、`NSProcessInfo -environment` 钩子 | `env` |
+| URL Scheme | `canOpenURL:` / `openURL:` 探测 `cydia://`、`sileo://`、`filza://`、`ifile://`、`activator://` 等 | 命中隐藏 Scheme 返回 `NO`，`openURL:options:completionHandler:` 吞掉并回调 `NO` | `UIApplication` 钩子 + `FLEXingJailbreakShieldHiddenSchemes` | `scheme` |
+| dyld / ObjC 镜像枚举 | `_dyld_get_image_name`、`objc_copyImageNames` 查找越狱 dylib | 命中镜像词返回同名占位系统库（Foundation）或从列表过滤；**不改索引 / 计数** | `FLEXingJBSDyldGetImageName`、`FLEXingJBSCopyImageNames` | `image` |
+| 调试 / 沙盒行为 | `sysctl` 查 `P_TRACED`、`statfs("/")` 看根分区可写、`fork()` | 清掉 `P_TRACED`；根分区补 `MNT_RDONLY`；`fork` 返回 `EPERM` | `FLEXingJBSSysctl`、`FLEXingJBSStatfs`、`FLEXingJBSFork` | `runtime` |
+| 命令执行探测 | `system` / `popen` 执行 `ls /bin/bash` 等 | 一律按失败返回（`-1` / `NULL`，`EPERM`） | `FLEXingJBSSystem`、`FLEXingJBSPopen` | `runtime` |
+| 代理 / VPN 检测 | `CFNetworkCopySystemProxySettings`、`NSURLSessionConfiguration.connectionProxyDictionary` | 返回预建空 CFDictionary（`CFRetain` 所有权正确）/ `nil` | `FLEXingJBSCopySystemProxySettings`、`connectionProxyDictionary` 钩子 | `proxy` |
+| 风险提示弹窗 | `UIAlertController` / `UIAlertView` 提示「设备风险 / 越狱 / 非正版 / VPN / 抓包 / Frida…」 | 关键词命中即吞掉 `presentViewController:` / `-show`，不展示 | `FLEXingJBSAlertShouldSwallow`、`FLEXingJBSCAlertViewText` | `alert` |
+
+---
+
+## 4. 探针目录（`Shared/FLEXingJailbreakProbes.m`）
+
+所有「认什么算越狱痕迹」的数据都是**编译期静态表**，ObjC 侧返回静态 `NSArray`，C 热路径使用文件内静态 C 表，
+不创建任何 ObjC 对象。
+
+| 接口 | 内容 | 消费方 |
+| --- | --- | --- |
+| `FLEXingJBProbePresetPaths()` | 隐藏路径 / 路径子串：越狱根与包管理器、旧越狱产物（evasi0n / pangu / taig / taurine / xcon 等）、沙盒写入测试路径、注入 / hook 框架痕迹、rootless / 越狱工具词、逆向工具词 | `FLEXingJailbreakShieldHiddenPaths()` → `PackRuntime` 过滤表 + `FLEXingJailbreakShield` 内置路径表 |
+| `FLEXingJBProbePresetSchemes()` | `cydia://`、`sileo://`、`filza://`、`activator://`、`ifile://`、`icy://`、`installous://` 等 | `FLEXingJailbreakShieldHiddenSchemes()` |
+| `FLEXingJBProbePresetImageTokens()` | 镜像路径隐藏词（`/var/jb`、`.jbroot`、`tweakinject`、`substrate`、`ellekit`、`flexing`、`libflex`、`roothide`、`libkrw` 等） | `FLEXingJBSBuildImageTokenTable()` → `FLEXingJBSCImageHidden` |
+| `FLEXingJBProbePresetAlertKeywords()` | 弹窗关键词（越狱 / 设备风险 / 非正版 / 破解版 / 代理检测 / vpn / 抓包 / 模拟器 / frida / 注入 / root / hook / 多开 / 分身 等） | `FLEXingJBSAlertTextShouldSwallow` |
+| `FLEXingJBProbePresetEnvPrefixes()` / `FLEXingJBProbePresetEnvNames()` | 环境变量前缀 `DYLD_` / `JB_`，精确名 `JBROOT`、`_MSSafeMode`、`_SafeMode`、`ROOTHIDE`、`ROOTLESS`、`SHELL` | `FLEXingJBProbeEnvShouldHide`（ObjC 与 C 共用同一判定） |
+| `FLEXingJBProbeRecordHit` / `FLEXingJBProbeResetHits` / `FLEXingJBProbeHitSnapshot` / `FLEXingJBProbeHitSummary` | 命中遥测：每类一个槽（原子计数 + 首次样本 CAS 写入 160 字节） | 全部钩子 + `diagnostics` + 启动 trace |
+
+维护约定：
+
+- **新增一个路径探针**：直接加进 `FLEXingJBProbePresetPaths()`；带 `/` 的写法按子串匹配整条路径，专有词（如 `roothide`、
+  `ellekit`）也按不区分大小写子串匹配。系统运行时 / rootless 加载器调用方由 `FLEXingJBCCallerShouldBypassPathHiding`
+  的预计算地址区间表豁免，不需要在表里排除。
+- **新增一个环境变量**：同时改 `FLEXingJBProbePresetEnvNames()` 与文件内 `kFLEXingJBProbeEnvNames[]`（两处保持同步）。
+- **新增一个目录项过滤词**：改 `FLEXingJBSDirEntryNameHidden` 的 `prefixOnly`（要求整词或 `.` / `-` / `_` 前缀，
+  如 `apt`、`dpkg`、`xcon`）或 `substrings`（专有词不区分大小写子串）。
+- **不要**把通用英文单词（如 `phone`、`test`）加进 `substrings`，否则会把宿主 App 自己的正常文件从目录枚举里藏掉。
+- 探针表由 `pthread_once` 在首次武装时构建成 C 字符串表（`FLEXingJBSBuildPathTable` / `FLEXingJBSBuildImageTokenTable`），
+  钩子热路径只读原子计数与静态表。
+
+### 自定义隐藏路径（`JailbreakShieldExtraPaths`）
+
+- 设置页路径：FLEXing 管理 App → 应用设置 → 越狱检测屏蔽 →「自定义隐藏路径…」。
+- 共享偏好键：`JailbreakShieldExtraPaths`（字符串数组，随 `_saveRootKey` 持久化）。
+- 规范化 `FLEXingNormalizeJailbreakShieldPaths`：按逗号 / 分号拆分、去首尾空白、长度 4–160 字符、过滤
+  `flexing` / `flexpatch` / `libflex` / `flex.framework` / `reflex` 自身路径、去重、上限 100 条。
+- 生效范围：`FLEXingJailbreakShieldHiddenPaths()` = 内置探针目录 + 自定义路径；被 `PackRuntime` 过滤表与
+  `FLEXingJailbreakShield` 内置路径表共同使用。C 层过滤表对单条探针的最短长度要求为 4（允许如 `dpkg` 的短探针）。
+
+---
+
+## 5. 命中遥测与诊断（`jbshield.hits`）
+
+- 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
+  `__atomic_compare_exchange_n` 抢到「首次样本」后 `memcpy`，**不分配内存、不调用 ObjC、不加锁**。
+- 汇总时机（`FLEXingJBSScheduleHitReport`，经 `FLEXingRunWhenRuntimeReady` 延迟到启动完成之后注册）：
+  - 运行时安全门放行后 4.0s 在主队列快照一次；
+  - `UIApplicationDidEnterBackgroundNotification`；
+  - `UIApplicationWillTerminateNotification`。
+- 摘要格式（`FLEXingJBProbeHitSummary`）：
+
+  ```
+  total=37 path=31(/var/jb) env=4(DYLD_INSERT_LIBRARIES) image=2(...) proxy=0 alert=0 runtime=0 scheme=0
+  ```
+
+  同一份摘要不重复写；写入的 trace 事件名为 `jbshield.hits`，detail 末尾附触发原因 `(4s)` / `(background)` / `(terminate)`。
+- 注入诊断页读取最近一条 `jbshield.hits`，在越狱检测屏蔽状态段下方展示「越狱屏蔽命中：…」。
+- 进程内诊断字典（`-[FLEXingJailbreakShield diagnostics]`）包含 `enabled`、`bundle`、`hooks`、
+  `cPathFilterActive`、`hits`（按 kind 的 `{count, sample}`）与 `hitSummary`。
+- 启动 trace 相关事件：`jbshield.start`（`bundle=… objcHooks=N cPathFilter=YES/NO`）、`jbshield.c-hooks`
+  （`MSHookFunction` 不可用时降级为仅 ObjC 钩子）、`jbshield.alert.swallowed`、`jbshield.stop`、`jbshield.hits`。
+
+---
+
+## 6. 稳定性原则（为什么这样写）
+
+1. **不 hook 自举热路径**：不再 hook ObjC 运行时（`objc_getClass` / `objc_lookUpClass` / `class_getImageName`）、
+   `dlsym`、`dladdr`、`dlopen`、`posix_spawn` 等；不在类查找钩子里调用 ObjC / `dispatch_once`（`+initialize` 期间会递归
+   `dispatch_once` 崩溃）；不做启动期全量类扫描。
+2. **C 钩子内纯 C**：`FLEXingJBSOpen` / `stat` 系列 / `readdir` 等钩子只做原子读标志、静态表子串比较、
+   原子计数与 `memcpy`，不创建 ObjC 对象、不分配内存、不加锁。
+3. **调用方豁免用预计算地址区间表**：`FLEXingJBCCallerShouldBypassPathHiding` 只查启动时构建的
+   `gJBCExemptRanges`（rootless 加载器 / 注入框架 / 系统运行时 / 自身镜像），不在热路径 `dladdr`。
+4. **启动期类枚举安全门**：`%ctor` / dyld 初始化器阶段不允许任何全量类枚举。`FLEXingRunWhenRuntimeReady` 把
+   扫描排到「`UIApplicationDidFinishLaunchingNotification` 或 `UIApplicationDidBecomeActiveNotification` 之后再静默 1.0s」
+   执行（非 UIKit 进程或通知已错过时，主队列 runloop 启动 3.0s 后兜底），放行时写一条 `runtime.ready` trace。
+   原因：大型 Swift App 启动后 1s 左右仍有后台线程实例化 Swift 类元数据，此时 `objc_getClassList` 会与 Swift 运行时
+   竞争并崩在随机地址（EXC_BAD_ACCESS / SIGBUS）。
+5. **命中汇总只在主队列快照**：C 钩子不碰 `NSString` / `NSMutableString`；快照与 trace 写入只在通知回调 / 延迟块里做。
+
+---
+
+## 7. 边界与已知限制
+
+- 只影响**被注入的宿主 App 进程内**的检测；服务端风控、设备指纹上报后的云端判定、系统级 / 内核级检测不在范围内。
+- 只屏蔽「探测与提示」，不伪造设备状态：例如不会改变 App 自己的完整性校验（代码签名 / 反调试 ptrace 检测等），
+  也不会隐藏 FLEXing 自身以外的第三方注入库的真实行为。
+- 隐藏路径 / 目录项过滤按子串匹配；如某个 App 的正常资源名恰好包含专有探针词（如 `zebra`），该文件也会被隐藏，
+  可把对应词从探针表移除或在自定义路径里规避。
+- 镜像名伪装只替换名字（返回同名系统库占位），不改变 dyld 的镜像索引 / 计数 / header，避免系统框架读到错位镜像。
+- 弹窗关键词过滤仅针对文本包含风险类关键词的 `UIAlertController` / `UIAlertView`，且不吞 FLEXing 自己的弹窗。
+- 开关关闭 / 撤销授权时只还原 ObjC 方法 IMP；C 层 `MSHookFunction` 钩子保留但受 `gJBSActive` 原子标志门禁，
+  过滤表按 `reload` 结果回落为仅扩展包画像。
+
+---
+
+## 8. 相关文件索引
+
+- `Shared/FLEXingJailbreakProbes.h` / `Shared/FLEXingJailbreakProbes.m`
+- `Shared/FLEXingAppConfig.h` / `Shared/FLEXingAppConfig.m`
+- `Shared/FLEXingPackManager.h` / `Shared/FLEXingPackManager.m`
+- `Shared/FLEXingConfig.h` / `Shared/FLEXingConfig.m`
+- `Patches/FLEXingJailbreakShield.h` / `Patches/FLEXingJailbreakShield.m`
+- `Patches/FLEXingRuleInstaller.m`（在 admission 门禁之前 `startForBundle:`）
+- `Tweak.xm`（`currentBundleAllowsJailbreakShield` 门禁）
+- `FLEXingManager/FLEXingAppSettingsViewController.m`
+- `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
+- `FLEXingManager/FLEXingUsageViewController.m`
+- `tools/test_smartpacks.py`（3.10.53 通用化断言组）

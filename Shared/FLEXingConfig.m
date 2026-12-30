@@ -455,9 +455,20 @@ BOOL FLEXingDiagnosticsEnabled(void) {
     return YES;
 }
 
-// ─── 3.10.52 启动期类枚举安全门 ─────────────────────────────────────────────
+// ─── 3.10.52 / 3.10.53 启动期类枚举安全门 ───────────────────────────────────
 // 只能做「原子标志 + 主队列 dispatch」：可能在 %ctor / dyld 初始化器里被调用，
 // 不能阻塞、不能同步等待、不能做任何类枚举。
+//
+// 3.10.52 只在主队列 runloop 启动后再等 0.35s 就放行。实测大型 Swift App
+// （途虎 7.85）在启动后 1s 左右仍有后台线程在实例化 Swift 类元数据
+// （DownloadPackagePlugin 的 JSONDecoder.unbox 等），此时任何 objc_getClassList /
+// objc_copyClassList 都会和 Swift 运行时抢类元数据锁，崩溃点漂移成随机地址
+// （EXC_BAD_ACCESS at 0xeee1 / SIGBUS），因此 3.10.53 改为：
+//   1. 等 App 启动完成（UIApplicationDidFinishLaunchingNotification）或首次激活
+//      （UIApplicationDidBecomeActiveNotification）之后，再静默 1.0s；
+//   2. 通知在注册前已经发过 / 非 UIKit 进程时，主队列 runloop 启动 3.0s 后兜底放行；
+//   3. 放行只发生一次（原子 CAS），随后在放行线程（主队列）里同步 drain 排队的块，
+//      并写一条 runtime.ready trace 方便诊断页确认「扫描到底什么时候才真正开始」。
 static int gFLEXingRuntimeClassScanReady = 0;
 
 // 不用轻量泛型：dispatch_block_t 是块类型，不能作为泛型参数。
@@ -468,25 +479,65 @@ static NSMutableArray *FLEXingRuntimeReadyBlocks(void) {
     return blocks;
 }
 
+static void FLEXingRuntimeReadyFlush(const char *reason) {
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&gFLEXingRuntimeClassScanReady, &expected, 1, NO,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        return; // 另一个触发源已经放行并 drain 过
+    }
+    // 放行时写一条 trace：诊断页里 runtime.ready 之前不应出现任何类扫描副作用。
+    FLEXingTraceLaunch(@"runtime.ready",
+        [NSString stringWithFormat:@"reason=%s elapsed=%.2fs",
+            reason ? reason : "unknown", FLEXingProcessElapsedSinceLaunch()]);
+    NSArray *pending = nil;
+    NSMutableArray *blocks = FLEXingRuntimeReadyBlocks();
+    @synchronized (blocks) {
+        pending = [blocks copy];
+        [blocks removeAllObjects];
+    }
+    for (dispatch_block_t b in pending) b();
+}
+
 BOOL FLEXingRuntimeIsReadyForClassScan(void) {
     if (__atomic_load_n(&gFLEXingRuntimeClassScanReady, __ATOMIC_ACQUIRE)) return YES;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         // %ctor 阶段主线程正跑 dyld 初始化器：投递到主队列的块只会在
-        // UIApplicationMain 进入 runloop 后才执行，从而天然晚于所有初始化器；
-        // 再等 0.35s 让 App 自己的类（尤其 Swift 类元数据）先完成实例化。
+        // UIApplicationMain 进入 runloop 后才执行，从而天然晚于所有初始化器。
         dispatch_async(dispatch_get_main_queue(), ^{
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                __atomic_store_n(&gFLEXingRuntimeClassScanReady, 1, __ATOMIC_RELEASE);
-                NSArray *pending = nil;
-                NSMutableArray *blocks = FLEXingRuntimeReadyBlocks();
-                @synchronized (blocks) {
-                    pending = [blocks copy];
-                    [blocks removeAllObjects];
-                }
-                for (dispatch_block_t b in pending) b();
-            });
+            __block BOOL scheduled = NO;
+            __block id launchObserver = nil;
+            __block id activeObserver = nil;
+            // 延迟放行：同名通知可能先后到达，CAS 保证只放行一次。
+            void (^armDelay)(const char *, NSTimeInterval) =
+                ^(const char *reason, NSTimeInterval delay) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    if (scheduled) return;
+                    scheduled = YES;
+                    FLEXingRuntimeReadyFlush(reason);
+                });
+            };
+            // UIKit 已加载才注册通知：非 UIKit 进程读通知常量常量会触发懒绑定崩溃。
+            if (NSClassFromString(@"UIApplication") != nil) {
+                NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+                launchObserver = [center addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                     object:nil
+                                                      queue:NSOperationQueue.mainQueue
+                                                 usingBlock:^(__unused NSNotification *note) {
+                    armDelay("didFinishLaunching+1.0s", 1.0);
+                }];
+                activeObserver = [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                     object:nil
+                                                      queue:NSOperationQueue.mainQueue
+                                                 usingBlock:^(__unused NSNotification *note) {
+                    armDelay("didBecomeActive+1.0s", 1.0);
+                }];
+            }
+            // 兜底：通知在注册前已经发过（或非 UIKit 进程）时，runloop 启动 3.0s 后放行。
+            armDelay("fallback+3.0s", 3.0);
+            (void)launchObserver;
+            (void)activeObserver;
         });
     });
     return NO;

@@ -523,12 +523,21 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
     if ([session[@"status"] isEqualToString:@"jbshield"]) {
         [out appendString:@"越狱检测屏蔽：已开启（仅屏蔽检测，未加载规则）\n"];
     }
+    NSArray<NSDictionary *> *events = [session[@"events"] isKindOfClass:NSArray.class] ? session[@"events"] : @[];
+    NSString *jbshieldHitLine = nil;
+    for (NSDictionary *event in events) {
+        if ([event[@"event"] isEqualToString:@"jbshield.hits"]) {
+            jbshieldHitLine = event[@"detail"] ?: @"";
+        }
+    }
+    if (jbshieldHitLine.length > 0) {
+        [out appendFormat:@"越狱屏蔽命中：%@\n", jbshieldHitLine];
+    }
     if ([session[@"partial"] boolValue]) {
         [out appendString:@"注意：本次 trace 曾被裁剪，部分步骤可能缺失。\n"];
     }
 
     [out appendString:@"\n── 本次启动步骤 ──\n"];
-    NSArray<NSDictionary *> *events = [session[@"events"] isKindOfClass:NSArray.class] ? session[@"events"] : @[];
     NSDictionary *firstEvent = events.firstObject;
     NSDate *firstDate = [firstEvent[@"date"] isKindOfClass:NSDate.class] ? firstEvent[@"date"] : date;
     for (NSDictionary *event in events) {

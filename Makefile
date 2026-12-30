@@ -38,6 +38,7 @@ TWEAK_NAME = FLEXing
 $(TWEAK_NAME)_GENERATOR = internal
 $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Shared/FLEXingAppConfig.m \
+	Shared/FLEXingJailbreakProbes.m \
 	Shared/FLEXingNavigationController.m \
 	Shared/FLEXingPathSearch.m \
 	Shared/FLEXingNoticePanel.m \
@@ -156,6 +157,7 @@ FLEXingManager_FILES = \
 	Shared/FLEXingNetworkRuleStore.m \
 	Shared/FLEXingConfig.m \
 	Shared/FLEXingAppConfig.m \
+	Shared/FLEXingJailbreakProbes.m \
 	Shared/FLEXingNavigationController.m \
 	Shared/FLEXingPathSearch.m \
 	Shared/FLEXingAppEnumerator.m \

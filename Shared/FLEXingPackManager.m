@@ -7,6 +7,7 @@
 #import "FLEXingBuiltInPackData.h"
 #import "FLEXingConfig.h"
 #import "FLEXingAppConfig.h"
+#import "FLEXingJailbreakProbes.h"
 #import "FLEXingNetworkRuleStore.h"
 #import "FLEXingNetworkRuleModel.h"
 #import "../Patches/FLEXingRuleModel.h"
@@ -2074,6 +2075,7 @@ static int FLEXingJBCShouldHidePath(const char *path, void *caller) {
         if (table->items[i] && strcasestr(path, table->items[i]) != NULL) {
             // 只在真正命中隐藏路径时才判调用方，热路径绝大多数调用不付这个开销。
             if (FLEXingJBCCallerShouldBypassPathHiding(caller)) return 0;
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindPath, path);
             return 1;
         }
     }
@@ -2110,10 +2112,10 @@ static DIR *FLEXingHookedOpendir(const char *path) {
 }
 static char *FLEXingHookedGetenv(const char *name) {
     FLEXingJBCFilterTable *table = __atomic_load_n(&gJBCFilterTable, __ATOMIC_ACQUIRE);
-    if (table && table->enabled && name &&
-        (strncmp(name, "DYLD_", 5) == 0 || strncasecmp(name, "JB_", 3) == 0 ||
-         strcasecmp(name, "JBROOT") == 0 || strcasecmp(name, "_MSSafeMode") == 0 ||
-         strcasecmp(name, "_SafeMode") == 0)) return NULL;
+    if (table && table->enabled && name && FLEXingJBProbeEnvShouldHide(name)) {
+        FLEXingJBProbeRecordHit(FLEXingJBProbeKindEnv, name);
+        return NULL;
+    }
     return origGetenvFn ? origGetenvFn(name) : NULL;
 }
 
@@ -2158,7 +2160,8 @@ static void FLEXingPublishJBCFilter(NSArray<NSString *> *paths, BOOL enabled) {
         for (NSString *s in paths) {
             if (written >= (int)count) break;
             const char *utf8 = s.UTF8String;
-            if (!utf8 || strlen(utf8) < 5) continue;
+            // 下限 4：允许用户自定义如 dpkg 的 4 字符探针（内置最短为 zebra / sileo / frida 5 字符）。
+            if (!utf8 || strlen(utf8) < 4) continue;
             next->items[written] = strdup(utf8);
             if (next->items[written]) written++;
         }
