@@ -3617,6 +3617,7 @@ def main() -> int:
     pack_m = (ROOT / "Shared/FLEXingPackManager.m").read_text(encoding="utf-8")
     probes_h = (ROOT / "Shared/FLEXingJailbreakProbes.h").read_text(encoding="utf-8")
     probes_m = (ROOT / "Shared/FLEXingJailbreakProbes.m").read_text(encoding="utf-8")
+    netfilter_m = (ROOT / "Patches/FLEXingNetworkFilterRuntime.m").read_text(encoding="utf-8")
     check("FLEXingJailbreakShield" in jb_h and
           "- (void)startForBundle:" in jb_h and "- (void)stop;" in jb_h and
           "- (NSDictionary<NSString *, id> *)diagnostics;" in jb_h,
@@ -3686,7 +3687,7 @@ def main() -> int:
     # 3.10.51 稳定性重写：不得再 hook ObjC 运行时 / dyld / dlsym / dladdr 等自举热路径，
     # 也不得在启动期做全量类扫描（会触发 Swift 类元数据过早实例化 / 递归 dispatch_once）。
     check(all(bad not in jb_m for bad in ("gOrigObjcGetClass", "gOrigDlsym", "objc_getClassList",
-                                          "FLEXingJBSDladdr", "gOrigClassGetImageName",
+                                          "gOrigClassGetImageName",
                                           "gOrigDlopen", "FLEXingJBSUIApplicationMain",
                                           "FLEXingJBSSelectorLooksLikeProxyCheck",
                                           "FLEXingJBSClassNameLooksLikeJailbreakDetector")),
@@ -3813,6 +3814,59 @@ def main() -> int:
           "FLEXingJBProbePresetPaths" in jailbreak_doc.read_text(encoding="utf-8") and
           "jbshield.hits" in jailbreak_doc.read_text(encoding="utf-8"),
           "缺少越狱检测屏蔽通用化文档（检测面矩阵 / 探针目录 / 命中诊断）")
+
+    # ── 3.10.54：符号解析兜底（加固进程里 dlsym 取不到 MSHookFunction）+ 命中即时 trace + .jbroot 目录项过滤 ──
+    check("FLEXingFindSymbolInLoadedImages" in cfg_h and
+          "FLEXingResolveMSHookFunction" in cfg_h and
+          "FLEXingResolveSymbol" in cfg_h and
+          "FLEXingFindSymbolInLoadedImages" in cfg_m and
+          "FLEXingResolveMSHookFunction" in cfg_m and
+          "FLEXingResolveSymbol" in cfg_m and
+          "FLEXingSymbolInMachOImage" in cfg_m and
+          "MH_DYLIB_IN_CACHE" in cfg_m and
+          "__LINKEDIT" in cfg_m and
+          "nlist_64" in cfg_m and
+          "libsubstrate.dylib" in cfg_m and
+          "FLEXING_ROOT_PATH_NS" in cfg_m,
+          "FLEXingConfig 缺少不依赖 dlsym 的符号解析兜底（已加载镜像符号表 / jbroot dlopen 注入库）")
+    check("FLEXingResolveMSHookFunction" in jb_m and
+          "FLEXingResolveSymbol(" in jb_m and
+          "FLEXingResolveMSHookFunction" in pack_m and
+          "FLEXingResolveSymbol(" in pack_m and
+          "FLEXingResolveMSHookFunction" in netfilter_m and
+          'dlsym(RTLD_DEFAULT, "MSHookFunction")' not in jb_m and
+          'dlsym(RTLD_DEFAULT, "MSHookFunction")' not in pack_m and
+          'dlsym(RTLD_DEFAULT, "MSHookFunction")' not in netfilter_m,
+          "C 层钩子安装仍直接 dlsym(MSHookFunction)（途虎等加固进程取不到会退化成 ObjC hooks only）")
+    check("FLEXingJSDladdr" not in jb_m and
+          "FLEXingJBSDladdr" in jb_m and
+          "FLEXingJBSCImageHidden(info->dli_fname)" in jb_m and
+          "FLEXING_JBS_HOOK_C(\"dladdr\"" in jb_m,
+          "缺少 dladdr 反篡改屏蔽（dladdr(IMP) 会暴露 FLEXing / substrate 镜像）")
+    check('"jbroot"' in jb_m and
+          '"dopamine"' in jb_m and
+          '"serotonin"' in jb_m and
+          '"unc0ver"' in jb_m and
+          '"checkra1n"' in jb_m and
+          '"palera1n"' in jb_m and
+          '"taurine"' in jb_m and
+          '"odyssey"' in jb_m,
+          "目录项过滤缺少 .jbroot-* / 旧越狱工具名（roothide 会向 App 暴露 .jbroot 目录）")
+    check("jbshield.hit" in jb_m and
+          "FLEXingJBSLogHotHit" in jb_m and
+          'FLEXingJBSLogHotHit(@"path", path)' in jb_m and
+          'FLEXingJBSLogHotHit(@"dir", name)' in jb_m and
+          'FLEXingJBSLogHotHit(@"env", name)' in jb_m and
+          'FLEXingJBSLogHotHit(@"scheme", absolute)' in jb_m and
+          'FLEXingJBSLogHotHit(@"proxy"' in jb_m and
+          'FLEXingJBSLogHotHit(@"alert"' in jb_m,
+          "越狱屏蔽命中缺少即时 jbshield.hit trace（加固 App 启动即崩时看不到 4s 快照）")
+    check("FLEXingJBSSanitizeProcessEnvironment" in jb_m and
+          'unsetenv("DYLD_INSERT_LIBRARIES")' not in jb_m and
+          '"DYLD_INSERT_LIBRARIES"' in jb_m and
+          "unsetenv(kNames[i])" in jb_m and
+          "FLEXingJBSSanitizeProcessEnvironment();" in jb_m,
+          "越狱屏蔽未在武装时脱敏 DYLD_INSERT_LIBRARIES（C getenv 钩子不可用时的兜底）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

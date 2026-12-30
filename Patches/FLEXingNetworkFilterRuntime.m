@@ -237,10 +237,10 @@ static void FLEXingInstallDNSHookIfNeeded(void) {
     [FLEXingRuntimeLock() unlock];
     if (already) return;
 
-    // 使用 dlsym 动态查找 MSHookFunction：即使某些越狱环境缺少该符号也不会导致 dylib 加载失败。
+    // 3.10.54：加固进程里全局 dlsym 可能取不到 MSHookFunction，走统一解析器兜底。
     typedef void (*FLEXingMSHookFunctionFn)(void *, void *, void **);
-    void *msHook = dlsym(RTLD_DEFAULT, "MSHookFunction");
-    void *symbol = dlsym(RTLD_DEFAULT, "getaddrinfo");
+    void *msHook = FLEXingResolveMSHookFunction();
+    void *symbol = FLEXingResolveSymbol("getaddrinfo");
     if (!symbol || !msHook) {
         // 不标记已安装：符号暂时不可用时后续 reload 还会重试，不能一次失败就永久放弃 DNS 层。
         FLEXingTraceLaunch(@"netfilter.dns.hook", @"skipped (symbol missing)");
@@ -250,7 +250,7 @@ static void FLEXingInstallDNSHookIfNeeded(void) {
     gDNSHookInstalled = YES;
     [FLEXingRuntimeLock() unlock];
     ((FLEXingMSHookFunctionFn)msHook)(symbol, (void *)FLEXingHookedGetAddrInfo, (void **)&gOrigGetAddrInfo);
-    void *gethostbynameSymbol = dlsym(RTLD_DEFAULT, "gethostbyname");
+    void *gethostbynameSymbol = FLEXingResolveSymbol("gethostbyname");
     if (gethostbynameSymbol) {
         ((FLEXingMSHookFunctionFn)msHook)(gethostbynameSymbol, (void *)FLEXingHookedGetHostByName,
                                           (void **)&gOrigGetHostByName);

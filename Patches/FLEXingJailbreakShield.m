@@ -102,6 +102,31 @@ static void FLEXingJBSBuildPathTable(void) {
     pthread_once(&gJBSPathTableOnce, FLEXingJBSBuildPathTableOnce);
 }
 
+// ─── 3.10.54 命中即时 trace ────────────────────────────────────────────────
+// 加固 App（途虎）在启动 0.2~0.5s 就可能直接崩掉，等不到 4s 的 jbshield.hits 快照。
+// ObjC 钩子命中时立刻同步写一行 jbshield.hit（去重、最多 24 条、严格无可重入），
+// 这样即使进程随即闪退，诊断页也能看到崩溃前最后被隐藏的探针（路径 / 目录项 / 环境
+// 变量 / 弹窗），用来判断 App 到底在查什么。C 钩子热路径不调用本函数。
+static NSMutableSet<NSString *> *gJBSHotHitSeen = nil;
+static int gJBSHotHitCount = 0;
+
+static void FLEXingJBSLogHotHit(NSString *kind, NSString * _Nullable sample) {
+    static __thread BOOL inLog = NO;
+    if (inLog || sample.length == 0) return;
+    NSString *line = [NSString stringWithFormat:@"%@:%@", kind ?: @"hit", sample];
+    if (line.length > 160) line = [line substringToIndex:160];
+    @synchronized (FLEXingJailbreakShield.class) {
+        if (!gJBSHotHitSeen) gJBSHotHitSeen = [NSMutableSet set];
+        if (gJBSHotHitCount >= 24) return;
+        if ([gJBSHotHitSeen containsObject:line]) return;
+        [gJBSHotHitSeen addObject:line];
+        gJBSHotHitCount++;
+    }
+    inLog = YES;
+    FLEXingTraceLaunch(@"jbshield.hit", line);
+    inLog = NO;
+}
+
 /// 插件自身路径豁免：FLEXing 的配置 / 规则 / 框架都在 jbroot 下，被藏掉连工具自己都读不到。
 static BOOL FLEXingJBSIsExemptPath(const char *path) {
     if (!path) return YES;
@@ -133,7 +158,11 @@ static int FLEXingJBSCPathHidden(const char *path, void *caller) {
 
 static BOOL FLEXingJBSPathShouldHide(NSString * _Nullable path) {
     if (![path isKindOfClass:NSString.class] || path.length == 0) return NO;
-    return FLEXingJBSCPathHidden(path.UTF8String, NULL) != 0;
+    if (FLEXingJBSCPathHidden(path.UTF8String, NULL) != 0) {
+        FLEXingJBSLogHotHit(@"path", path);
+        return YES;
+    }
+    return NO;
 }
 
 #pragma mark - 目录项名过滤（readdir / NSFileManager 目录枚举共用）
@@ -162,6 +191,11 @@ static int FLEXingJBSDirEntryNameHidden(const char *name, size_t length) {
         "trollstore", "trollhelper", "saurik", "procursus", "roothide", "xinaa15",
         "evasi0n", "pangu", "activator", "rocketbootstrap", "bfdecrypt", "sbinject",
         "appsdump", "launchdhooks", "libkrw", "libkernrw", "basebin",
+        // roothide / rootless 环境泄漏：/var/containers/Bundle/Application 下会出现
+        // .jbroot-<hash> 目录，枚举该目录的设备容易据此判定越狱（3.10.54 途虎）。
+        "jbroot",
+        // 旧越狱工具根目录 / 应用名（目录项专用，不进路径子串表避免误伤）。
+        "dopamine", "serotonin", "unc0ver", "checkra1n", "palera1n", "taurine", "odyssey",
     };
     for (size_t i = 0; i < sizeof(substrings) / sizeof(substrings[0]); i++) {
         if (strcasestr(buffer, substrings[i]) != NULL) return 1;
@@ -200,6 +234,7 @@ static id FLEXingJBSFilterDirectoryResult(id _Nullable result, BOOL isURLArray) 
             name = (NSString *)item;
         }
         if (name.length > 0 && FLEXingJBSRelativePathHidden(name.UTF8String)) {
+            FLEXingJBSLogHotHit(@"dir", name);
             if (!filtered) filtered = [NSMutableArray arrayWithCapacity:array.count];
             continue;
         }
@@ -215,6 +250,7 @@ static BOOL FLEXingJBSSchemeShouldHide(NSURL * _Nullable url) {
     for (NSString *prefix in FLEXingJailbreakShieldHiddenSchemes()) {
         if (absolute.length >= prefix.length && [absolute hasPrefix:prefix.lowercaseString]) {
             FLEXingJBProbeRecordHit(FLEXingJBProbeKindScheme, absolute.UTF8String);
+            FLEXingJBSLogHotHit(@"scheme", absolute);
             return YES;
         }
     }
@@ -281,6 +317,7 @@ typedef FILE *(*FLEXingJBSPopenFn)(const char *, const char *);
 typedef struct dirent *(*FLEXingJBSReaddirFn)(DIR *);
 typedef int (*FLEXingJBSReaddirRFn)(DIR *, struct dirent *, struct dirent **);
 typedef int (*FLEXingJBSChdirFn)(const char *);
+typedef int (*FLEXingJBSDladdrFn)(const void *, Dl_info *);
 
 static BOOL gJBSCHooksInstalled = NO;
 static FLEXingJBSOpenFn gOrigOpen = NULL;
@@ -302,6 +339,7 @@ static FLEXingJBSPopenFn gOrigPopen = NULL;
 static FLEXingJBSReaddirFn gOrigReaddir = NULL;
 static FLEXingJBSReaddirRFn gOrigReaddirR = NULL;
 static FLEXingJBSChdirFn gOrigChdir = NULL;
+static FLEXingJBSDladdrFn gOrigDladdr = NULL;
 static CFDictionaryRef gJBSProxyEmptySettings = NULL;
 
 // ── open / openat：越狱路径直接 ENOENT ──────────────────────────────────────
@@ -559,6 +597,18 @@ static int FLEXingJBSChdir(const char *path) {
     return gOrigChdir ? gOrigChdir(path) : -1;
 }
 
+// ── dladdr：反调试 / 反篡改常用 dladdr(IMP) 看实现落在哪个 dylib；命中隐藏镜像词
+// 一律返回 0（无符号信息），避免暴露 FLEXing / substrate 注入。 ──
+static int FLEXingJBSDladdr(const void *addr, Dl_info *info) {
+    if (!gOrigDladdr) return 0;
+    int rc = gOrigDladdr(addr, info);
+    if (rc && info && info->dli_fname && FLEXingJBSCImageHidden(info->dli_fname)) {
+        FLEXingJBProbeRecordHit(FLEXingJBProbeKindImage, info->dli_fname);
+        return 0;
+    }
+    return rc;
+}
+
 // ── 代理 / VPN 环境伪装：CFNetworkCopySystemProxySettings 返回空设置（预建空字典，纯 CF） ──
 static CFDictionaryRef FLEXingJBSCopySystemProxySettings(void) {
     if (FLEXingJBSIsActive()) {
@@ -573,7 +623,6 @@ static CFDictionaryRef FLEXingJBSCopySystemProxySettings(void) {
 
 static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     if (gJBSCHooksInstalled) return;
-    gJBSCHooksInstalled = YES;
 
     if (!gJBSProxyEmptySettings) {
         gJBSProxyEmptySettings = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
@@ -581,53 +630,51 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
                                                     &kCFTypeDictionaryValueCallBacks);
     }
 
-    // 零越狱库依赖：与 PackRuntime 一样从进程里取 MSHookFunction，取不到就只保留 ObjC 钩子。
-    void *msHook = dlsym(RTLD_DEFAULT, "MSHookFunction");
+    // 零越狱库依赖：3.10.54 起经 FLEXingResolveMSHookFunction 兜底解析（dlsym →
+    // 已加载镜像符号表 → dlopen jbroot / rootless 注入库）。途虎等加固进程里全局
+    // dlsym 取不到 MSHookFunction，旧逻辑会直接退化为「ObjC hooks only」，C 层
+    // stat/access/open/getenv 路径隐藏全部失效。
+    void *msHook = FLEXingResolveMSHookFunction();
     if (!msHook) {
         FLEXingTraceLaunch(@"jbshield.c-hooks", @"MSHookFunction unavailable; ObjC hooks only");
-        return;
+        return; // 不置 gJBSCHooksInstalled：后续 reload / 重新武装还会重试
     }
+    gJBSCHooksInstalled = YES;
     FLEXingJBSMSHookFunctionFn hookFn = (FLEXingJBSMSHookFunctionFn)msHook;
     void *sym = NULL;
+    int hooked = 0;
 
-    sym = dlsym(RTLD_DEFAULT, "open");
-    if (sym) hookFn(sym, (void *)FLEXingJBSOpen, (void **)&gOrigOpen);
-    sym = dlsym(RTLD_DEFAULT, "openat");
-    if (sym) hookFn(sym, (void *)FLEXingJBSOpenat, (void **)&gOrigOpenat);
-    sym = dlsym(RTLD_DEFAULT, "sysctl");
-    if (sym) hookFn(sym, (void *)FLEXingJBSSysctl, (void **)&gOrigSysctl);
-    sym = dlsym(RTLD_DEFAULT, "sysctlbyname");
-    if (sym) hookFn(sym, (void *)FLEXingJBSSysctlbyname, (void **)&gOrigSysctlbyname);
-    sym = dlsym(RTLD_DEFAULT, "_dyld_get_image_name");
-    if (sym) hookFn(sym, (void *)FLEXingJBSDyldGetImageName, (void **)&gOrigDyldGetImageName);
-    sym = dlsym(RTLD_DEFAULT, "objc_copyImageNames");
-    if (sym) hookFn(sym, (void *)FLEXingJBSCopyImageNames, (void **)&gOrigCopyImageNames);
-    sym = dlsym(RTLD_DEFAULT, "faccessat");
-    if (sym) hookFn(sym, (void *)FLEXingJBSFaccessat, (void **)&gOrigFaccessat);
-    sym = dlsym(RTLD_DEFAULT, "fstatat");
-    if (sym) hookFn(sym, (void *)FLEXingJBSFstatat, (void **)&gOrigFstatat);
-    sym = dlsym(RTLD_DEFAULT, "readlink");
-    if (sym) hookFn(sym, (void *)FLEXingJBSReadlink, (void **)&gOrigReadlink);
-    sym = dlsym(RTLD_DEFAULT, "realpath");
-    if (sym) hookFn(sym, (void *)FLEXingJBSRealpath, (void **)&gOrigRealpath);
-    sym = dlsym(RTLD_DEFAULT, "statfs");
-    if (sym) hookFn(sym, (void *)FLEXingJBSStatfs, (void **)&gOrigStatfs);
-    sym = dlsym(RTLD_DEFAULT, "syscall");
-    if (sym) hookFn(sym, (void *)FLEXingJBSSyscall, (void **)&gOrigSyscall);
-    sym = dlsym(RTLD_DEFAULT, "fork");
-    if (sym) hookFn(sym, (void *)FLEXingJBSFork, (void **)&gOrigFork);
-    sym = dlsym(RTLD_DEFAULT, "CFNetworkCopySystemProxySettings");
-    if (sym) hookFn(sym, (void *)FLEXingJBSCopySystemProxySettings, (void **)&gOrigCopySystemProxySettings);
-    sym = dlsym(RTLD_DEFAULT, "system");
-    if (sym) hookFn(sym, (void *)FLEXingJBSSystem, (void **)&gOrigSystem);
-    sym = dlsym(RTLD_DEFAULT, "popen");
-    if (sym) hookFn(sym, (void *)FLEXingJBSPopen, (void **)&gOrigPopen);
-    sym = dlsym(RTLD_DEFAULT, "readdir");
-    if (sym) hookFn(sym, (void *)FLEXingJBSReaddir, (void **)&gOrigReaddir);
-    sym = dlsym(RTLD_DEFAULT, "readdir_r");
-    if (sym) hookFn(sym, (void *)FLEXingJBSReaddirR, (void **)&gOrigReaddirR);
-    sym = dlsym(RTLD_DEFAULT, "chdir");
-    if (sym) hookFn(sym, (void *)FLEXingJBSChdir, (void **)&gOrigChdir);
+#define FLEXING_JBS_HOOK_C(symbolName, replacementFn, origVar) \
+    do { \
+        sym = FLEXingResolveSymbol(symbolName); \
+        if (sym) { hookFn(sym, (void *)(replacementFn), (void **)&(origVar)); hooked++; } \
+    } while (0)
+
+    FLEXING_JBS_HOOK_C("open", FLEXingJBSOpen, gOrigOpen);
+    FLEXING_JBS_HOOK_C("openat", FLEXingJBSOpenat, gOrigOpenat);
+    FLEXING_JBS_HOOK_C("sysctl", FLEXingJBSSysctl, gOrigSysctl);
+    FLEXING_JBS_HOOK_C("sysctlbyname", FLEXingJBSSysctlbyname, gOrigSysctlbyname);
+    FLEXING_JBS_HOOK_C("_dyld_get_image_name", FLEXingJBSDyldGetImageName, gOrigDyldGetImageName);
+    FLEXING_JBS_HOOK_C("objc_copyImageNames", FLEXingJBSCopyImageNames, gOrigCopyImageNames);
+    FLEXING_JBS_HOOK_C("faccessat", FLEXingJBSFaccessat, gOrigFaccessat);
+    FLEXING_JBS_HOOK_C("fstatat", FLEXingJBSFstatat, gOrigFstatat);
+    FLEXING_JBS_HOOK_C("readlink", FLEXingJBSReadlink, gOrigReadlink);
+    FLEXING_JBS_HOOK_C("realpath", FLEXingJBSRealpath, gOrigRealpath);
+    FLEXING_JBS_HOOK_C("statfs", FLEXingJBSStatfs, gOrigStatfs);
+    FLEXING_JBS_HOOK_C("syscall", FLEXingJBSSyscall, gOrigSyscall);
+    FLEXING_JBS_HOOK_C("fork", FLEXingJBSFork, gOrigFork);
+    FLEXING_JBS_HOOK_C("CFNetworkCopySystemProxySettings", FLEXingJBSCopySystemProxySettings,
+                       gOrigCopySystemProxySettings);
+    FLEXING_JBS_HOOK_C("system", FLEXingJBSSystem, gOrigSystem);
+    FLEXING_JBS_HOOK_C("popen", FLEXingJBSPopen, gOrigPopen);
+    FLEXING_JBS_HOOK_C("readdir", FLEXingJBSReaddir, gOrigReaddir);
+    FLEXING_JBS_HOOK_C("readdir_r", FLEXingJBSReaddirR, gOrigReaddirR);
+    FLEXING_JBS_HOOK_C("chdir", FLEXingJBSChdir, gOrigChdir);
+    FLEXING_JBS_HOOK_C("dladdr", FLEXingJBSDladdr, gOrigDladdr);
+#undef FLEXING_JBS_HOOK_C
+
+    FLEXingTraceLaunch(@"jbshield.c-hooks",
+        [NSString stringWithFormat:@"MSHookFunction resolved; installed=%d", hooked]);
 }
 
 #pragma mark - 显式 ObjC 钩子：文件 / Scheme / 环境 / 弹窗
@@ -1048,6 +1095,7 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
         replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) {
             if (FLEXingJBSIsActive()) {
                 FLEXingJBProbeRecordHit(FLEXingJBProbeKindProxy, "NSURLSessionConfiguration.connectionProxyDictionary");
+                FLEXingJBSLogHotHit(@"proxy", @"NSURLSessionConfiguration.connectionProxyDictionary");
                 return nil;
             }
             return ((id (*)(id, SEL))gJBSOrigConnectionProxyDictionary)(selfObj, sel);
@@ -1116,6 +1164,7 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
                 NSString *name = (NSString *)key;
                 if (FLEXingJBProbeEnvShouldHide(name.UTF8String)) {
                     FLEXingJBProbeRecordHit(FLEXingJBProbeKindEnv, name.UTF8String);
+                    FLEXingJBSLogHotHit(@"env", name);
                     continue;
                 }
                 filtered[name] = dictionary[key];
@@ -1137,6 +1186,8 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
                                                     __unsafe_unretained id completion) {
             if (FLEXingJBSIsActive() && FLEXingJBSAlertShouldSwallow(selfObj, presented)) {
                 FLEXingJBProbeRecordHit(FLEXingJBProbeKindAlert, "UIAlertController");
+                NSString *alertTitle = [(UIAlertController *)presented title];
+                FLEXingJBSLogHotHit(@"alert", alertTitle ?: @"UIAlertController");
                 FLEXingTraceLaunch(@"jbshield.alert.swallowed", @"jailbreak alert suppressed");
                 return;
             }
@@ -1224,6 +1275,22 @@ static void FLEXingJBSScheduleHitReport(void) {
     });
 }
 
+// ─── 3.10.54 进程环境脱敏（C 钩子不可用时的兜底）─────────────────────────────
+// roothide 注入后 App 的 environ 里会带 DYLD_INSERT_LIBRARIES=.../systemhook-*.dylib；
+// 越狱检测最常见的一行就是 getenv("DYLD_INSERT_LIBRARIES")。MSHookFunction 取不到时
+// getenv C 钩子装不上，这里在 %ctor 阶段（App main 之前）直接从 environ 抹掉注入变量，
+// 让 getenv / NSProcessInfo.environment 都看不到；dyld 已按启动时环境完成加载，删除
+// 不会卸载已注入的库。不碰 JBROOT 等 roothide 运行时自身依赖的变量。
+static void FLEXingJBSSanitizeProcessEnvironment(void) {
+    static const char * const kNames[] = {
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_PRINT_LIBRARIES",
+    };
+    for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++) {
+        if (getenv(kNames[i])) unsetenv(kNames[i]);
+    }
+}
+
 #pragma mark - 对外接口
 
 @implementation FLEXingJailbreakShield
@@ -1260,6 +1327,10 @@ static void FLEXingJBSScheduleHitReport(void) {
         needInstall = YES;
         // 每次冷启动首次武装清零命中统计，诊断里的 jbshield.hits 只反映本次启动。
         FLEXingJBProbeResetHits();
+        @synchronized (FLEXingJailbreakShield.class) {
+            [gJBSHotHitSeen removeAllObjects];
+            gJBSHotHitCount = 0;
+        }
     }
     if (needInstall) {
         FLEXingJBSInstallObjCHooksLocked();
@@ -1267,6 +1338,7 @@ static void FLEXingJBSScheduleHitReport(void) {
     [gJBSLock unlock];
 
     if (needInstall) {
+        FLEXingJBSSanitizeProcessEnvironment();
         FLEXingJBSInstallExtraCHooksIfNeeded();
         FLEXingJBSScheduleHitReport();
     }

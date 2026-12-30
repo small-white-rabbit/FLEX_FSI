@@ -2125,13 +2125,15 @@ static void FLEXingInstallJBCFilterHooksIfNeeded(void) {
     if (gJBCHooksInstalled) { [gJBCHookInstallLock unlock]; return; }
 
     typedef void (*MSHookFunctionFn)(void *, void *, void **);
-    void *msHook = dlsym(RTLD_DEFAULT, "MSHookFunction");
-    void *statSym = dlsym(RTLD_DEFAULT, "stat");
-    void *lstatSym = dlsym(RTLD_DEFAULT, "lstat");
-    void *accessSym = dlsym(RTLD_DEFAULT, "access");
-    void *fopenSym = dlsym(RTLD_DEFAULT, "fopen");
-    void *opendirSym = dlsym(RTLD_DEFAULT, "opendir");
-    void *getenvSym = dlsym(RTLD_DEFAULT, "getenv");
+    // 3.10.54：加固进程里 dlsym(RTLD_DEFAULT,"MSHookFunction") 可能取不到（注入库未进
+    // 全局作用域 / dlsym 被宿主拦截），走统一解析器：已加载镜像符号表 → dlopen 注入库。
+    void *msHook = FLEXingResolveMSHookFunction();
+    void *statSym = FLEXingResolveSymbol("stat");
+    void *lstatSym = FLEXingResolveSymbol("lstat");
+    void *accessSym = FLEXingResolveSymbol("access");
+    void *fopenSym = FLEXingResolveSymbol("fopen");
+    void *opendirSym = FLEXingResolveSymbol("opendir");
+    void *getenvSym = FLEXingResolveSymbol("getenv");
     if (msHook && statSym && lstatSym && accessSym && fopenSym && opendirSym && getenvSym) {
         gJBCHooksInstalled = YES;
         MSHookFunctionFn hookFn = (MSHookFunctionFn)msHook;
@@ -2141,8 +2143,8 @@ static void FLEXingInstallJBCFilterHooksIfNeeded(void) {
         hookFn(fopenSym, (void *)FLEXingHookedFopen, (void **)&origFopenFn);
         hookFn(opendirSym, (void *)FLEXingHookedOpendir, (void **)&origOpendirFn);
         hookFn(getenvSym, (void *)FLEXingHookedGetenv, (void **)&origGetenvFn);
-        void *stat64 = dlsym(RTLD_DEFAULT, "stat$INODE64");
-        void *lstat64 = dlsym(RTLD_DEFAULT, "lstat$INODE64");
+        void *stat64 = FLEXingResolveSymbol("stat$INODE64");
+        void *lstat64 = FLEXingResolveSymbol("lstat$INODE64");
         if (stat64) hookFn(stat64, (void *)FLEXingHookedStat64, (void **)&origStat64Fn);
         if (lstat64) hookFn(lstat64, (void *)FLEXingHookedLstat64, (void **)&origLstat64Fn);
     }

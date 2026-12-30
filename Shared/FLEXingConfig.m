@@ -19,6 +19,10 @@
 #import <signal.h>
 #import <dlfcn.h>
 #import <stdint.h>
+#import <strings.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
+#import <mach-o/nlist.h>
 
 // ─── 进程启动计时（冷启动窗口判定）──────────────────────────────────────────
 // 2026-12-07 血泪：NSProcessInfo.systemUptime 是「设备开机时长」，不是进程启动
@@ -562,6 +566,134 @@ void FLEXingRunWhenRuntimeReady(dispatch_block_t block) {
         [blocks addObject:copied];
     }
     (void)FLEXingRuntimeIsReadyForClassScan();
+}
+
+#pragma mark - 3.10.54 符号解析兜底（不依赖 dlsym 的 MSHookFunction 定位）
+
+// 在单个镜像的 nlist_64 符号表里找导出符号。只处理非共享缓存镜像：
+// 共享缓存镜像（MH_DYLIB_IN_CACHE）的符号表在缓存的独立 subcache 里，进程地址空间
+// 内没有映射，按 load command 里的 symoff/stroff 去读会直接段错误。
+static void *FLEXingSymbolInMachOImage(const struct mach_header_64 *header,
+                                       intptr_t slide,
+                                       const char *symbol) {
+    if (!header || !symbol || header->magic != MH_MAGIC_64) return NULL;
+    if (header->flags & MH_DYLIB_IN_CACHE) return NULL;
+    const struct load_command *cmd = (const struct load_command *)((const uint8_t *)header + sizeof(struct mach_header_64));
+    const struct symtab_command *symtab = NULL;
+    const struct segment_command_64 *linkedit = NULL;
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        if (cmd->cmdsize < sizeof(struct load_command)) break;
+        if (cmd->cmd == LC_SYMTAB) {
+            symtab = (const struct symtab_command *)cmd;
+        } else if (cmd->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmd;
+            if (strcmp(seg->segname, "__LINKEDIT") == 0) linkedit = seg;
+        }
+        cmd = (const struct load_command *)((const uint8_t *)cmd + cmd->cmdsize);
+    }
+    if (!symtab || !linkedit || symtab->nsyms == 0 || symtab->strsize == 0) return NULL;
+    // 文件偏移 → 运行时地址：linkedit 运行时起点 = vmaddr + slide，减去 fileoff 即映射基址。
+    uintptr_t linkeditBase = (uintptr_t)(linkedit->vmaddr + (uint64_t)slide) - (uintptr_t)linkedit->fileoff;
+    if (linkeditBase == 0) return NULL;
+    const struct nlist_64 *symbols = (const struct nlist_64 *)(linkeditBase + symtab->symoff);
+    const char *strtab = (const char *)(linkeditBase + symtab->stroff);
+    for (uint32_t i = 0; i < symtab->nsyms; i++) {
+        const struct nlist_64 *entry = &symbols[i];
+        uint32_t strx = entry->n_un.n_strx;
+        if (strx == 0 || strx >= symtab->strsize) continue;
+        if ((entry->n_type & N_TYPE) == N_UNDF) continue;
+        if (entry->n_value == 0) continue;
+        const char *name = strtab + strx;
+        // Mach-O 符号表带前导下划线（_MSHookFunction），调用方给的是 dlsym 形态。
+        if (strcmp(name, symbol) == 0) {
+            return (void *)(entry->n_value + (uint64_t)slide);
+        }
+        if (name[0] == '_' && strcmp(name + 1, symbol) == 0) {
+            return (void *)(entry->n_value + (uint64_t)slide);
+        }
+    }
+    return NULL;
+}
+
+void *FLEXingFindSymbolInLoadedImages(const char *symbolName) {
+    if (!symbolName || !symbolName[0]) return NULL;
+    uint32_t count = _dyld_image_count();
+    if (count == 0) return NULL;
+    // 两轮：先扫描注入 / hook 相关镜像（体积小、命中率高），再扫描其余镜像。
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < count; i++) {
+            const char *imageName = _dyld_get_image_name(i);
+            if (!imageName) continue;
+            BOOL preferred = strcasestr(imageName, "substrate") || strcasestr(imageName, "substitute") ||
+                             strcasestr(imageName, "ellekit") || strcasestr(imageName, "hooker") ||
+                             strcasestr(imageName, "tweakinject") || strcasestr(imageName, "roothide") ||
+                             strcasestr(imageName, "systemhook");
+            if (pass == 0 && !preferred) continue;
+            if (pass == 1 && preferred) continue; // 第一轮已经查过
+            const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(i);
+            intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+            void *found = FLEXingSymbolInMachOImage(header, slide, symbolName);
+            if (found) return found;
+        }
+    }
+    return NULL;
+}
+
+void *FLEXingResolveMSHookFunction(void) {
+    static void *cached = NULL;
+    void *existing = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+    if (existing) return existing;
+
+    void *symbol = dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (!symbol) symbol = FLEXingFindSymbolInLoadedImages("MSHookFunction");
+    if (!symbol) {
+        // 注入库存在磁盘上但还没进本进程全局作用域（Tuhu 这类加固进程常见）：
+        // 显式 dlopen 各主流越狱运行时的 libsubstrate 等价库。
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+#ifndef FLEXING_MANAGER_APP
+        [paths addObject:FLEXING_ROOT_PATH_NS(@"/usr/lib/libsubstrate.dylib")];
+        [paths addObject:FLEXING_ROOT_PATH_NS(@"/usr/lib/libsubstitute.dylib")];
+        [paths addObject:FLEXING_ROOT_PATH_NS(@"/usr/lib/libellekit.dylib")];
+        [paths addObject:FLEXING_ROOT_PATH_NS(@"/usr/lib/libhooker.dylib")];
+        [paths addObject:FLEXING_ROOT_PATH_NS(@"/usr/lib/libellekit/libsubstrate.dylib")];
+        [paths addObject:FLEXING_ROOT_PATH_NS(@"/usr/lib/ellekit/libsubstrate.dylib")];
+#endif
+        [paths addObjectsFromArray:@[
+            @"/var/jb/usr/lib/libsubstrate.dylib",
+            @"/var/jb/usr/lib/libsubstitute.dylib",
+            @"/var/jb/usr/lib/libellekit.dylib",
+            @"/usr/lib/libsubstrate.dylib",
+            @"/usr/lib/libsubstitute.dylib",
+            @"/usr/lib/libellekit.dylib",
+            @"/usr/lib/libhooker.dylib",
+        ]];
+        for (NSString *path in paths) {
+            const char *fsPath = path.fileSystemRepresentation;
+            if (!fsPath || !fsPath[0]) continue;
+            void *handle = dlopen(fsPath, RTLD_NOW | RTLD_LOCAL);
+            if (!handle) continue;
+            void *resolved = dlsym(handle, "MSHookFunction");
+            if (resolved) { symbol = resolved; break; }
+        }
+    }
+    if (symbol) __atomic_store_n(&cached, symbol, __ATOMIC_RELEASE);
+    return symbol;
+}
+
+void *FLEXingResolveSymbol(const char *symbolName) {
+    if (!symbolName || !symbolName[0]) return NULL;
+    void *symbol = dlsym(RTLD_DEFAULT, symbolName);
+    if (symbol) return symbol;
+    symbol = FLEXingFindSymbolInLoadedImages(symbolName);
+    if (symbol) return symbol;
+    // libSystem 是共享缓存库，符号表不在进程内；用它的句柄再查一次。
+    static void *libSystem = NULL;
+    if (!libSystem) libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_LOCAL);
+    if (libSystem) {
+        symbol = dlsym(libSystem, symbolName);
+        if (symbol) return symbol;
+    }
+    return NULL;
 }
 
 void FLEXingTraceLaunch(NSString *event, NSString *detail) {

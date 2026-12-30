@@ -98,6 +98,18 @@ BOOL FLEXingDiagnosticsEnabled(void);
 BOOL FLEXingRuntimeIsReadyForClassScan(void);
 /// 在类枚举安全门放行后于主队列执行 block；已放行时异步到主队列执行。
 void FLEXingRunWhenRuntimeReady(dispatch_block_t block);
+/// 3.10.54：不依赖 dlsym 的符号定位兜底。先 dlsym(RTLD_DEFAULT)，失败后扫描已加载
+/// 的非共享缓存 Mach-O 镜像（nlist_64 符号表）查找导出符号（自动兼容前导下划线）。
+/// 途虎等加固进程里 dlsym 可能被拦截或注入库尚未注册到全局作用域，导致原本的 C 层
+/// 路径隐藏（stat/access/open/getenv 等）整体退化成「ObjC hooks only」。
+void * _Nullable FLEXingFindSymbolInLoadedImages(const char *symbolName);
+/// 解析 MSHookFunction：dlsym → 已加载镜像符号表 → 从 jbroot / rootless 路径 dlopen
+/// 注入库（libsubstrate / libsubstitute / libellekit / libhooker）后再 dlsym。
+/// 成功结果会被缓存；失败不缓存，后续 reload 仍可重试。
+void * _Nullable FLEXingResolveMSHookFunction(void);
+/// 解析任意 C 符号（stat / access / open / getenv 等）：dlsym → 已加载镜像符号表 →
+/// libSystem 句柄 dlsym。加固进程里全局 dlsym 可能被宿主拦截，逐级兜底。
+void * _Nullable FLEXingResolveSymbol(const char *symbolName);
 /// 诊断页专用：逐条列出 trace 候选路径的「存在 / 可写 / errno」。
 /// 让「一条 trace 都没写成功」与「tweak 根本没注入」两种情况能被区分开。
 NSString *FLEXingLaunchTraceWriteTestReport(void);

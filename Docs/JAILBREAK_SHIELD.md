@@ -1,7 +1,8 @@
 # 越狱检测屏蔽（JailbreakShield）通用化说明
 
-> 版本基线：3.10.53（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
-> 3.10.53 收敛为「声明式探针目录 + 命中遥测 + 自定义隐藏路径 + 目录枚举过滤」的 App 通用实现）。
+> 版本基线：3.10.54（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
+> 3.10.53 收敛为「声明式探针目录 + 命中遥测 + 自定义隐藏路径 + 目录枚举过滤」的 App 通用实现，
+> 3.10.54 补加固进程的符号解析兜底、`.jbroot` 目录项过滤、环境脱敏与命中即时 trace）。
 > 本文只描述机制、维护方式与边界，不针对任何具体 App 写死行为。
 
 ---
@@ -93,6 +94,31 @@
 
 ---
 
+## 4.1 加固进程适配（3.10.54）
+
+`Tuhu` 等带加固（`JMCodeProtectKit`）的 App 在 trace 里表现为
+`jbshield.c-hooks  MSHookFunction unavailable; ObjC hooks only`：进程内没有可被
+`dlsym(RTLD_DEFAULT, "MSHookFunction")` 取到的注入库，C 层 `stat / access / open /
+getenv / _dyld_get_image_name` 路径与镜像隐藏全部失效，只剩 ObjC 钩子。3.10.54 的处理：
+
+1. **符号解析兜底**：`FLEXingResolveMSHookFunction` 依次 `dlsym(RTLD_DEFAULT)` → 扫描已加载的
+   非共享缓存 Mach-O 镜像（`_dyld_image_count` + `nlist_64`，跳过 `MH_DYLIB_IN_CACHE`，兼容前导
+   下划线 `_MSHookFunction`）→ 从 `jbroot()` 与 `/var/jb`、`/usr/lib` 常见路径 `dlopen`
+   `libsubstrate.dylib` / `libsubstitute.dylib` / `libellekit.dylib` / `libhooker.dylib`。
+   成功结果缓存，失败**不**缓存，后续 `reload` 仍可重试。`FLEXingResolveSymbol` 对 `stat` / `access` /
+   `open` / `getenv` 等 C 符号做同样兜底（最后落到 `libSystem.B.dylib` 句柄）。
+2. **`dladdr` 屏蔽**：C 钩子补 `dladdr`，`dladdr(IMP)` 命中隐藏镜像词（含 `flexing` / `libflex` /
+   `substrate` / `ellekit` / `.jbroot` 等）时返回 0，避免反篡改通过 IMP 归属判断注入。
+3. **`.jbroot-*` 目录项**：roothide 会在 `/var/containers/Bundle/Application` 下暴露
+   `.jbroot-<hash>` 目录；目录项过滤补 `jbroot` 与 dopamine / serotonin / unc0ver / checkra1n /
+   palera1n / taurine / odyssey，`readdir` 与 `NSFileManager` 枚举数组都会跳过。
+4. **环境脱敏**：`startForBundle:` 武装时把 `DYLD_INSERT_LIBRARIES` / `DYLD_PRINT_LIBRARIES`
+   从 `environ` 抹掉（`%ctor` 阶段、App `main` 之前），即使 C `getenv` 钩子没装上，最经典的
+   `getenv("DYLD_INSERT_LIBRARIES")` 也取不到；不碰 `JBROOT` 等 roothide 运行时依赖。
+5. **命中即时 trace**：ObjC 钩子每次命中同步写一行 `jbshield.hit`（`path:…` / `dir:…` / `env:…` /
+   `scheme:…` / `proxy:…` / `alert:…`，去重、最多 24 条、带线程局部防重入）。加固 App 启动
+   0.2–0.5s 即崩时，诊断页看到的就是崩溃前最后被隐藏的探针；`jbshield.hits` 4s 快照仍然保留。
+
 ## 5. 命中遥测与诊断（`jbshield.hits`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
@@ -164,4 +190,4 @@
 - `FLEXingManager/FLEXingAppSettingsViewController.m`
 - `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
 - `FLEXingManager/FLEXingUsageViewController.m`
-- `tools/test_smartpacks.py`（3.10.53 通用化断言组）
+- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配断言组）
