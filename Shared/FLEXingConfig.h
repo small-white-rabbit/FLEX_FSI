@@ -90,8 +90,11 @@ BOOL FLEXingDiagnosticsEnabled(void);
 /// 实例化，在 _swift_updateClassMetadataImpl 崩溃；后台队列并发枚举还会与主线程
 /// Foundation / 规则解析竞争，把主线程一并带崩（途虎 7.85 多次 .ips 根因）。
 /// 3.10.53 起不再「runloop 启动 + 0.35s」固定放行：改为等 UIApplicationDidFinishLaunching
-/// 或 UIApplicationDidBecomeActive 通知之后再静默 1.0s，非 UIKit 进程 / 通知已错过时
-/// 在 runloop 启动 3.0s 后兜底放行；放行时写一条 runtime.ready trace。之前一律返回 NO。
+/// 或 UIApplicationDidBecomeActive 通知之后再静默 1.5s，非 UIKit 进程 / 通知已错过时
+/// 在 runloop 启动 4.0s 后兜底放行；放行时写一条 runtime.ready trace。之前一律返回 NO。
+/// 注意：放行后的 block 都在主队列执行，但消费者不得再把全量类枚举 dispatch 到后台
+/// 队列（农行 3.10.52 崩溃栈证明后台 objc_getClassList 会与主线程 Swift 元数据实例化
+/// 并发并在 libobjc 内部崩溃）；所有 objc_getClassList/objc_copyClassList 必须在主线程做。
 BOOL FLEXingRuntimeIsReadyForClassScan(void);
 /// 在类枚举安全门放行后于主队列执行 block；已放行时异步到主队列执行。
 void FLEXingRunWhenRuntimeReady(dispatch_block_t block);

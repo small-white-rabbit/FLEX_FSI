@@ -465,10 +465,16 @@ BOOL FLEXingDiagnosticsEnabled(void) {
 // objc_copyClassList 都会和 Swift 运行时抢类元数据锁，崩溃点漂移成随机地址
 // （EXC_BAD_ACCESS at 0xeee1 / SIGBUS），因此 3.10.53 改为：
 //   1. 等 App 启动完成（UIApplicationDidFinishLaunchingNotification）或首次激活
-//      （UIApplicationDidBecomeActiveNotification）之后，再静默 1.0s；
-//   2. 通知在注册前已经发过 / 非 UIKit 进程时，主队列 runloop 启动 3.0s 后兜底放行；
+//      （UIApplicationDidBecomeActiveNotification）之后，再静默 1.5s；
+//   2. 通知在注册前已经发过 / 非 UIKit 进程时，主队列 runloop 启动 4.0s 后兜底放行；
 //   3. 放行只发生一次（原子 CAS），随后在放行线程（主队列）里同步 drain 排队的块，
 //      并写一条 runtime.ready trace 方便诊断页确认「扫描到底什么时候才真正开始」。
+//   4. 3.10.53 真机结论（农行 MbapMPaaS 3.10.52 崩溃栈）：崩溃在内核返回后是
+//      「dispatch 队列 → FLEXingDFScanAllClasses → libobjc(+0x5df8) → SIGSEGV」，
+//      同刻主线程正在 swift_conformsToProtocol。0.35s 放行并回后台队列扫仍会与主线程
+//      Swift 类元数据实例化并发。因此：消费者拿到的块都在主队列执行，且任何
+//      objc_getClassList / objc_copyClassList 都必须在主线程同步做，禁止再 dispatch
+//      到后台队列（数据过滤 / 兜底隐藏已改）。
 static int gFLEXingRuntimeClassScanReady = 0;
 
 // 不用轻量泛型：dispatch_block_t 是块类型，不能作为泛型参数。
@@ -525,17 +531,17 @@ BOOL FLEXingRuntimeIsReadyForClassScan(void) {
                                                      object:nil
                                                       queue:NSOperationQueue.mainQueue
                                                  usingBlock:^(__unused NSNotification *note) {
-                    armDelay("didFinishLaunching+1.0s", 1.0);
+                    armDelay("didFinishLaunching+1.5s", 1.5);
                 }];
                 activeObserver = [center addObserverForName:UIApplicationDidBecomeActiveNotification
                                                      object:nil
                                                       queue:NSOperationQueue.mainQueue
                                                  usingBlock:^(__unused NSNotification *note) {
-                    armDelay("didBecomeActive+1.0s", 1.0);
+                    armDelay("didBecomeActive+1.5s", 1.5);
                 }];
             }
-            // 兜底：通知在注册前已经发过（或非 UIKit 进程）时，runloop 启动 3.0s 后放行。
-            armDelay("fallback+3.0s", 3.0);
+            // 兜底：通知在注册前已经发过（或非 UIKit 进程）时，runloop 启动 4.0s 后放行。
+            armDelay("fallback+4.0s", 4.0);
             (void)launchObserver;
             (void)activeObserver;
         });

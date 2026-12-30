@@ -40,7 +40,6 @@ static BOOL gFeedAdInstalled;
 static BOOL gFeedAdEnabled;
 static NSString *gFeedAdBundleID;
 static dispatch_once_t gFeedAdOnce;
-static dispatch_queue_t gFeedAdScanQueue;
 
 /// 沿父类链找记录：钩子可能装在族根上，实例却是它的子类。
 static FLEXingFeedAdHookRecord *FLEXingFeedAdRecordForClass(Class cls) {
@@ -218,7 +217,7 @@ static void FLEXingFeedAdSweepAllWindows(void) {
 
 #pragma mark - 安装
 
-/// 在后台队列上挑类，主线程装钩子。
+/// 3.10.53 起在主队列上挑类并装钩子（全量类枚举不再下沉到后台线程）。
 static NSArray<NSString *> *FLEXingFeedAdCollectClassNames(void) {
     int capacity = objc_getClassList(NULL, 0);
     if (capacity <= 0) return @[];
@@ -346,8 +345,6 @@ static NSArray<NSString *> *FLEXingFeedAdCollectClassNames(void) {
         gFeedAdRecords = [NSMutableDictionary dictionary];
         gFeedAdLock = [NSLock new];
         gFeedAdHitLog = [NSMutableArray array];
-        gFeedAdScanQueue = dispatch_queue_create(
-            "com.flexpatch.feedad.scan", DISPATCH_QUEUE_SERIAL);
     });
 
     // 记忆按 App 存，重复启动时也要更新（用户可能先开别的 App 再切回来）。
@@ -377,31 +374,30 @@ static NSArray<NSString *> *FLEXingFeedAdCollectClassNames(void) {
     }
 
     NSString *bundleID = bundleIdentifier ?: @"";
-    // 3.10.52：冷启动时这里触发于 %ctor，直接后台 objc_getClassList 会让 Swift 类元数据
-    // 在 dyld 初始化器阶段过早实例化而崩溃（与数据过滤同源），统一走运行时安全门。
+    // 3.10.52：这里触发于 %ctor，直接后台 objc_getClassList 会让 Swift 类元数据在 dyld
+    // 初始化器阶段过早实例化而崩溃（与数据过滤同源），统一走运行时安全门。
+    // 3.10.53：安全门放行块就在主队列执行，类名枚举留在主线程同步做完，不再派到
+    // 后台队列——后台 objc_getClassList 与主线程 Swift 元数据实例化并发会在 libobjc
+    // 内部崩溃（农行 3.10.52 崩溃栈，同时刻主线程在 swift_conformsToProtocol）。
     FLEXingRunWhenRuntimeReady(^{
-      dispatch_async(gFeedAdScanQueue, ^{
         if (!gFeedAdEnabled) return;
         NSArray<NSString *> *names = FLEXingFeedAdCollectClassNames();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!gFeedAdEnabled) return;
-            NSInteger installed = 0;
-            for (NSString *name in names) {
-                if ([self _installHookForClassName:name]) installed++;
-            }
-            NSLog(@"[FlexPatch] 信息流广告兜底隐藏：%@ 接管 %ld/%lu 个广告视图类",
-                  bundleID, (long)installed, (unsigned long)names.count);
-            // 首屏 + 信息流刚加载完的广告：补扫三次，之后不再打扰（零常驻开销）。
-            FLEXingFeedAdSweepAllWindows();
-            for (NSNumber *delay in @[@1.0, @3.0, @6.0]) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                             (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    FLEXingFeedAdSweepAllWindows();
-                });
-            }
-        });
-      });
+        if (!gFeedAdEnabled) return;
+        NSInteger installed = 0;
+        for (NSString *name in names) {
+            if ([self _installHookForClassName:name]) installed++;
+        }
+        NSLog(@"[FlexPatch] 信息流广告兜底隐藏：%@ 接管 %ld/%lu 个广告视图类",
+              bundleID, (long)installed, (unsigned long)names.count);
+        // 首屏 + 信息流刚加载完的广告：补扫三次，之后不再打扰（零常驻开销）。
+        FLEXingFeedAdSweepAllWindows();
+        for (NSNumber *delay in @[@1.0, @3.0, @6.0]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (gFeedAdEnabled) FLEXingFeedAdSweepAllWindows();
+            });
+        }
     });
 }
 

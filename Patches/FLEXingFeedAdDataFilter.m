@@ -764,18 +764,20 @@ static void FLEXingDFScheduleScans(void) {
     // 3.10.52：冷启动时 startForBundle: 在 %ctor（dyld 初始化器阶段）被调用，此时直接
     // 在后台队列 objc_getClassList 会迫使 Swift 类元数据过早实例化，在
     // _swift_updateClassMetadataImpl 崩溃，并把正在解析规则 JSON 的主线程一并带崩
-    // （途虎 7.85 的 .ips 栈）。统一推迟到运行时安全门放行之后（主队列 runloop 已开始
-    // 且 App 自身类元数据已实例化），再放回后台队列扫描。
+    // （途虎 7.85 的 .ips 栈）。统一推迟到运行时安全门放行之后。
+    // 3.10.53：放行后也不能回后台队列。农行 3.10.52 的进程内崩溃栈是
+    // 「dispatch 队列 → FLEXingDFScanAllClasses → libobjc → SIGSEGV」，同时刻主线程
+    // 正在实例化 / 校验 Swift 类元数据；把全量类枚举放到主队列，与主线程类加载严格
+    // 串行，不再有跨线程抢运行时状态的问题。重扫次数也收紧到 2 次，降低主线程停顿。
     FLEXingRunWhenRuntimeReady(^{
-        if (!gDFEnabled) return;
-        dispatch_async(gDFQueue, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
             if (gDFEnabled) FLEXingDFScanAllClasses();
         });
-        // 有些 dataSource / adapter 类在首屏数据回来后才加载，补扫几次（零常驻开销）。
-        for (NSNumber *delay in @[@1.0, @3.0, @7.0]) {
+        // 有些 dataSource / adapter 类在首屏数据回来后才加载，补扫两次（零常驻开销）。
+        for (NSNumber *delay in @[@2.0, @6.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                           gDFQueue, ^{
+                           dispatch_get_main_queue(), ^{
                 if (gDFEnabled) FLEXingDFScanAllClasses();
             });
         }

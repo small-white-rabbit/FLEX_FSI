@@ -3723,17 +3723,24 @@ def main() -> int:
           "dispatch_get_main_queue" in cfg_m and
           "UIApplicationDidFinishLaunchingNotification" in cfg_m and
           "UIApplicationDidBecomeActiveNotification" in cfg_m and
-          'armDelay("fallback+3.0s", 3.0)' in cfg_m and
-          "didFinishLaunching+1.0s" in cfg_m and
+          'armDelay("fallback+4.0s", 4.0)' in cfg_m and
+          'armDelay("didFinishLaunching+1.5s", 1.5)' in cfg_m and
+          'armDelay("didBecomeActive+1.5s", 1.5)' in cfg_m and
+          "0.35 * NS_PER_SEC" not in cfg_m and
+          "if (scheduled) return;" in cfg_m and
           "FLEXingRuntimeReadyFlush" in cfg_m and
           'FLEXingTraceLaunch(@"runtime.ready"' in cfg_m,
-          "FLEXingConfig 缺少启动期类枚举安全门（启动完成/激活通知后再静默 1.0s，3.0s 兜底，放行写 runtime.ready）")
+          "FLEXingConfig 缺少启动期类枚举安全门（启动完成/激活通知后再静默 1.5s，4.0s 兜底，放行写 runtime.ready）")
     check("FLEXingRunWhenRuntimeReady" in df_m and
           "static void FLEXingDFScheduleScans(void) {\n    // 3.10.52" in df_m and
+          "dispatch_async(dispatch_get_main_queue(), ^{\n            if (gDFEnabled) FLEXingDFScanAllClasses();" in df_m and
+          "@[@2.0, @6.0]" in df_m and
+          "dispatch_async(gDFQueue, ^{\n            if (gDFEnabled) FLEXingDFScanAllClasses();" not in df_m and
           "FLEXingRunWhenRuntimeReady" in hider_m and
-          "dispatch_async(gFeedAdScanQueue" in hider_m and
-          "FLEXingRunWhenRuntimeReady" in hider_m,
-          "启动期扫描（数据过滤 / 信息流兜底隐藏）未经运行时安全门直接派发后台类枚举")
+          "NSArray<NSString *> *names = FLEXingFeedAdCollectClassNames();" in hider_m and
+          "dispatch_async(gFeedAdScanQueue" not in hider_m and
+          "gFeedAdScanQueue" not in hider_m,
+          "启动期扫描（数据过滤 / 信息流兜底隐藏）仍把全量类枚举派到后台队列（须在主线程与 Swift 元数据实例化串行）")
     check("FLEXingRuntimeIsReadyForClassScan()" in lfs_m and
           "FLEXingRunWhenRuntimeReady" in lfs_m and
           "FLEXingRuntimeIsReadyForClassScan()" in lat_m and

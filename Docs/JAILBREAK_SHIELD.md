@@ -126,8 +126,12 @@
 3. **调用方豁免用预计算地址区间表**：`FLEXingJBCCallerShouldBypassPathHiding` 只查启动时构建的
    `gJBCExemptRanges`（rootless 加载器 / 注入框架 / 系统运行时 / 自身镜像），不在热路径 `dladdr`。
 4. **启动期类枚举安全门**：`%ctor` / dyld 初始化器阶段不允许任何全量类枚举。`FLEXingRunWhenRuntimeReady` 把
-   扫描排到「`UIApplicationDidFinishLaunchingNotification` 或 `UIApplicationDidBecomeActiveNotification` 之后再静默 1.0s」
-   执行（非 UIKit 进程或通知已错过时，主队列 runloop 启动 3.0s 后兜底），放行时写一条 `runtime.ready` trace。
+   扫描排到「`UIApplicationDidFinishLaunchingNotification` 或 `UIApplicationDidBecomeActiveNotification` 之后再静默 1.5s」
+   执行（非 UIKit 进程或通知已错过时，主队列 runloop 启动 4.0s 后兜底），放行时写一条 `runtime.ready` trace。
+   **放行后的全量类枚举也必须在主线程同步执行**（数据过滤、信息流兜底隐藏已改）：3.10.52 在放行后仍把
+   `objc_getClassList` 派到后台队列，与主线程 Swift 类元数据实例化并发，农行 `MbapMPaaS`（`dispatch 队列 →
+   FLEXingDFScanAllClasses → libobjc → SIGSEGV`）与途虎 7.85（主线程 `swift_getObjCClassMetadata`）都在启动约
+   0.5–1s 崩溃；主队列串行后不存在跨线程抢运行时状态的问题。
    原因：大型 Swift App 启动后 1s 左右仍有后台线程实例化 Swift 类元数据，此时 `objc_getClassList` 会与 Swift 运行时
    竞争并崩在随机地址（EXC_BAD_ACCESS / SIGBUS）。
 5. **命中汇总只在主队列快照**：C 钩子不碰 `NSString` / `NSMutableString`；快照与 trace 写入只在通知回调 / 延迟块里做。
