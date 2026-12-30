@@ -38,7 +38,7 @@
       $SUDO apt-get update -y
       $SUDO apt-get install -y --no-install-recommends \
         ca-certificates curl git make perl xz-utils dpkg-dev fakeroot \
-        python3 file
+        rsync python3 file
       # L1ghtmann 的 clang 11 工具链在 Ubuntu 上依赖 ncurses5 兼容库；
       # 新版仓库里该包可能已移除，装不上不阻断（真缺会在工具链自检处报错）。
       $SUDO apt-get install -y --no-install-recommends libtinfo5 || echo "WARNING: libtinfo5 unavailable"
