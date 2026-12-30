@@ -18,6 +18,7 @@
 #import <strings.h>
 #import <stdlib.h>
 #import <stdarg.h>
+#import <stdint.h>
 #import <stdio.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -40,6 +41,9 @@
 
 #ifndef P_TRACED
 #define P_TRACED 0x00080000
+#endif
+#ifndef KERN_PROCARGS2
+#define KERN_PROCARGS2 49
 #endif
 
 #pragma mark - 状态与钩子记录
@@ -321,6 +325,7 @@ typedef int (*FLEXingJBSDladdrFn)(const void *, Dl_info *);
 typedef const void *(*FLEXingJBSDyldGetImageHeaderFn)(uint32_t);
 typedef int (*FLEXingJBSPhdrCallbackFn)(void *, size_t, void *);
 typedef int (*FLEXingJBSIteratePhdrFn)(FLEXingJBSPhdrCallbackFn, void *);
+typedef intptr_t (*FLEXingJBSDyldGetImageSlideFn)(uint32_t);
 typedef char ***(*FLEXingJBSNSGetEnvironFn)(void);
 typedef int (*FLEXingJBSScandirFn)(const char *, struct dirent ***,
                                    int (*)(const struct dirent *),
@@ -348,10 +353,12 @@ static FLEXingJBSReaddirRFn gOrigReaddirR = NULL;
 static FLEXingJBSChdirFn gOrigChdir = NULL;
 static FLEXingJBSDladdrFn gOrigDladdr = NULL;
 static FLEXingJBSDyldGetImageHeaderFn gOrigDyldGetImageHeader = NULL;
+static FLEXingJBSDyldGetImageSlideFn gOrigDyldGetImageSlide = NULL;
 static FLEXingJBSIteratePhdrFn gOrigIteratePhdr = NULL;
 static FLEXingJBSNSGetEnvironFn gOrigNSGetEnviron = NULL;
 static FLEXingJBSScandirFn gOrigScandir = NULL;
 static const void *gJBSBenignImageHeader = NULL;
+static intptr_t gJBSBenignImageSlide = 0;
 static char **gJBSFilteredEnviron = NULL;
 static __thread FLEXingJBSPhdrCallbackFn gJBSPhdrCbStack[4];
 static __thread int gJBSPhdrCbDepth = 0;
@@ -400,13 +407,48 @@ static void FLEXingJBSClearTracedFlag(void *buffer, size_t *oldlenp) {
     }
 }
 
+// kern.procargs2 返回「argc + exec_path + argv + env」的原始字符串块，绕过 getenv /
+// environ 直接暴露 JBROOT / DYLD_* 等注入痕迹。把其中探针环境项整项覆写为不含 '=' 的
+// 填充串（解析方按 '=' 识别环境项，缺 '=' 的条目会被忽略）。
+static void FLEXingJBSScrubProcArgs(size_t length, void *buffer) {
+    if (!buffer || length < sizeof(int) + 1) return;
+    char *bytes = (char *)buffer;
+    size_t pos = sizeof(int);
+    while (pos < length) {
+        size_t start = pos;
+        while (pos < length && bytes[pos] != '\0') pos++;
+        size_t entryLength = pos - start;
+        if (entryLength > 1) {
+            size_t probeLimit = entryLength < 127 ? entryLength : 127;
+            const char *eq = (const char *)memchr(bytes + start, '=', probeLimit);
+            if (eq) {
+                size_t nameLength = (size_t)(eq - (bytes + start));
+                if (nameLength > 0 && nameLength < 127) {
+                    char name[128];
+                    memcpy(name, bytes + start, nameLength);
+                    name[nameLength] = '\0';
+                    if (FLEXingJBProbeEnvShouldHide(name)) {
+                        memset(bytes + start, 'x', entryLength);
+                    }
+                }
+            }
+        }
+        pos++;
+    }
+}
+
 static int FLEXingJBSSysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp,
                             void *newp, size_t newlen) {
     int result = gOrigSysctl ? gOrigSysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
-    if (result == 0 && oldp && oldlenp && name && namelen >= 3 &&
-        FLEXingJBSIsActive() && name[0] == CTL_KERN && name[1] == KERN_PROC) {
-        FLEXingJBSClearTracedFlag(oldp, oldlenp);
-        FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctl:kern.proc");
+    if (result == 0 && oldp && oldlenp && name && namelen >= 3 && FLEXingJBSIsActive() &&
+        name[0] == CTL_KERN) {
+        if (name[1] == KERN_PROC) {
+            FLEXingJBSClearTracedFlag(oldp, oldlenp);
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctl:kern.proc");
+        } else if (name[1] == KERN_PROCARGS2) {
+            FLEXingJBSScrubProcArgs(*oldlenp, oldp);
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctl:kern.procargs2");
+        }
     }
     return result;
 }
@@ -414,10 +456,14 @@ static int FLEXingJBSSysctl(int *name, u_int namelen, void *oldp, size_t *oldlen
 static int FLEXingJBSSysctlbyname(const char *name, void *oldp, size_t *oldlenp,
                                   void *newp, size_t newlen) {
     int result = gOrigSysctlbyname ? gOrigSysctlbyname(name, oldp, oldlenp, newp, newlen) : -1;
-    if (result == 0 && oldp && oldlenp && name && FLEXingJBSIsActive() &&
-        strncmp(name, "kern.proc", 9) == 0) {
-        FLEXingJBSClearTracedFlag(oldp, oldlenp);
-        FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctlbyname:kern.proc");
+    if (result == 0 && oldp && oldlenp && name && FLEXingJBSIsActive()) {
+        if (strcasecmp(name, "kern.procargs2") == 0) {
+            FLEXingJBSScrubProcArgs(*oldlenp, oldp);
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctlbyname:kern.procargs2");
+        } else if (strncmp(name, "kern.proc", 9) == 0) {
+            FLEXingJBSClearTracedFlag(oldp, oldlenp);
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctlbyname:kern.proc");
+        }
     }
     return result;
 }
@@ -436,17 +482,46 @@ static const char *FLEXingJBSDyldGetImageName(uint32_t index) {
 // _dyld_get_image_header：隐藏镜像的 header 替换成无害系统镜像（Foundation / libobjc），
 // 防止加固 SDK 直接解析内存 Mach-O 的 LC_ID_DYLIB 拿到注入库安装名，绕过
 // _dyld_get_image_name 的名字伪装。
+// 3.10.56：只对宿主 App 自身代码（/Bundle/Application/）调用方替换；系统库（libunwind /
+// backtrace / dyld 内部）调用必须拿到真实 header + slide —— 3.10.55 对全局替换后，信号
+// 处理器里的 backtrace() 用「Foundation 的 header + FLEXing 的 slide」校验 FDE 失败，
+// 崩溃栈又退回 0 帧（crash.signal 后只剩 crash.probe）。
+static int FLEXingJBSCallerIsAppCode(void *caller) {
+    if (!caller || !gOrigDladdr) return 0;
+    Dl_info callerInfo;
+    if (gOrigDladdr(caller, &callerInfo) && callerInfo.dli_fname) {
+        return strstr(callerInfo.dli_fname, "/Bundle/Application/") != NULL;
+    }
+    return 0;
+}
+
 static const void *FLEXingJBSDyldGetImageHeader(uint32_t index) {
     if (!gOrigDyldGetImageHeader) return NULL;
     const void *header = gOrigDyldGetImageHeader(index);
     if (!header || !FLEXingJBSIsActive()) return header;
+    if (!FLEXingJBSCallerIsAppCode(__builtin_return_address(0))) return header;
     const char *name = gOrigDyldGetImageName ? gOrigDyldGetImageName(index) : NULL;
     if (name && FLEXingJBSCImageHidden(name)) {
-        FLEXingJBProbeRecordHit(FLEXingJBProbeKindImage, name);
         const void *benign = __atomic_load_n(&gJBSBenignImageHeader, __ATOMIC_ACQUIRE);
         return benign ? benign : header;
     }
     return header;
+}
+
+// _dyld_get_image_vmaddr_slide：与 header 伪装成对使用——header 已换成无害镜像时返回该镜像
+// 自己的 slide，避免加固 SDK 用「Foundation header + jbroot 镜像 slide」算出越界地址。
+// 同样只对 App 自身调用方生效，系统库拿真实的 header + slide 做展开 / 符号化。
+static intptr_t FLEXingJBSDyldGetImageSlide(uint32_t index) {
+    if (!gOrigDyldGetImageSlide) return 0;
+    intptr_t slide = gOrigDyldGetImageSlide(index);
+    if (!FLEXingJBSIsActive() || !gOrigDyldGetImageHeader) return slide;
+    if (!FLEXingJBSCallerIsAppCode(__builtin_return_address(0))) return slide;
+    const char *name = gOrigDyldGetImageName ? gOrigDyldGetImageName(index) : NULL;
+    if (name && FLEXingJBSCImageHidden(name) &&
+        __atomic_load_n(&gJBSBenignImageHeader, __ATOMIC_ACQUIRE) != NULL) {
+        return __atomic_load_n(&gJBSBenignImageSlide, __ATOMIC_ACQUIRE);
+    }
+    return slide;
 }
 
 // dl_iterate_phdr：回调里跳过隐藏镜像（dlpi_name 会直接暴露 .jbroot / systemhook /
@@ -748,11 +823,15 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXingJBSMSHookFunctionFn hookFn = (FLEXingJBSMSHookFunctionFn)msHook;
     void *sym = NULL;
     int hooked = 0;
+    // 3.10.56：把解析 / 安装失败的符号名写进 trace（3.10.55 途虎 installed=23/24，但看不出
+    // 缺的是哪一个；_NSGetEnviron / scandir 这类补洞钩子缺一个都会让 App 直接读到原始环境）。
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
 
 #define FLEXING_JBS_HOOK_C(symbolName, replacementFn, origVar) \
     do { \
         sym = FLEXingResolveSymbol(symbolName); \
         if (sym) { hookFn(sym, (void *)(replacementFn), (void **)&(origVar)); hooked++; } \
+        else { [missing addObject:@(symbolName)]; } \
     } while (0)
 
     // 先在原函数未被 patch 前挑一个无害系统镜像头（供 _dyld_get_image_header 替换用）。
@@ -763,6 +842,8 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
         FLEXingJBSCountFn countFn = (FLEXingJBSCountFn)FLEXingResolveSymbol("_dyld_image_count");
         FLEXingJBSNameFn nameFn = (FLEXingJBSNameFn)FLEXingResolveSymbol("_dyld_get_image_name");
         FLEXingJBSHeaderFn headerFn = (FLEXingJBSHeaderFn)FLEXingResolveSymbol("_dyld_get_image_header");
+        FLEXingJBSDyldGetImageSlideFn slideFn =
+            (FLEXingJBSDyldGetImageSlideFn)FLEXingResolveSymbol("_dyld_get_image_vmaddr_slide");
         if (countFn && nameFn && headerFn) {
             uint32_t total = countFn();
             for (uint32_t i = 1; i < total; i++) {
@@ -772,6 +853,8 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
                     strcasestr(name, "libobjc.A.dylib") ||
                     strcasestr(name, "Foundation")) {
                     if (!FLEXingJBSCImageHidden(name)) {
+                        __atomic_store_n(&gJBSBenignImageSlide,
+                                         slideFn ? slideFn(i) : 0, __ATOMIC_RELEASE);
                         __atomic_store_n(&gJBSBenignImageHeader, headerFn(i), __ATOMIC_RELEASE);
                         break;
                     }
@@ -802,13 +885,15 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXING_JBS_HOOK_C("chdir", FLEXingJBSChdir, gOrigChdir);
     FLEXING_JBS_HOOK_C("dladdr", FLEXingJBSDladdr, gOrigDladdr);
     FLEXING_JBS_HOOK_C("_dyld_get_image_header", FLEXingJBSDyldGetImageHeader, gOrigDyldGetImageHeader);
+    FLEXING_JBS_HOOK_C("_dyld_get_image_vmaddr_slide", FLEXingJBSDyldGetImageSlide, gOrigDyldGetImageSlide);
     FLEXING_JBS_HOOK_C("dl_iterate_phdr", FLEXingJBSIteratePhdr, gOrigIteratePhdr);
     FLEXING_JBS_HOOK_C("_NSGetEnviron", FLEXingJBSNSGetEnviron, gOrigNSGetEnviron);
     FLEXING_JBS_HOOK_C("scandir", FLEXingJBSScandir, gOrigScandir);
 #undef FLEXING_JBS_HOOK_C
 
     FLEXingTraceLaunch(@"jbshield.c-hooks",
-        [NSString stringWithFormat:@"MSHookFunction resolved; installed=%d", hooked]);
+        [NSString stringWithFormat:@"MSHookFunction resolved; installed=%d missing=%@",
+            hooked, missing.count ? [missing componentsJoinedByString:@","] : @"none"]);
 }
 
 #pragma mark - 显式 ObjC 钩子：文件 / Scheme / 环境 / 弹窗
@@ -1417,11 +1502,12 @@ static void FLEXingJBSScheduleHitReport(void) {
 // 不会卸载已注入的库。不碰 JBROOT 等 roothide 运行时自身依赖的变量。
 extern char **environ;
 
-// 3.10.55：直接遍历 environ 找名字（不再用 getenv —— 3.10.54 里 getenv 钩子已经把
-// DYLD_* 返回 NULL，导致 if (getenv(...)) 恒假、unsetenv 从未执行）。除 JBROOT 外，
-// 所有探针环境变量（DYLD_* / JB_* / SHELL / ROOTHIDE / ROOTLESS / _MSSafeMode…）从
-// 进程环境里物理抹掉；JBROOT 留给 roothide 的 jbroot() 运行时，但 _NSGetEnviron 的
-// 过滤快照同样不暴露它。
+// 3.10.56：连 JBROOT 一起物理抹掉。3.10.55 的途虎 crash.probe 显示 App 枚举完镜像后
+// 竟然直接去探 `.jbroot-<hash>/usr/lib/TweakInject/OSAnalytics.plist` 与 `.thebootstrapped`
+// —— 这个 jbroot 哈希只有从环境里读到 JBROOT 或其原始 environ（绕开 _NSGetEnviron 钩子，
+// 直接读 environ 符号）才拿得到。JBROOT 留在物理环境里就是活的泄露源；getenv 钩子自
+// 3.10.54 起本来就对 JBROOT 返回 NULL，roothide 的 jbroot() 在 dyld 加载期已缓存好根路径，
+// 运行期物理删除不再影响它。
 static void FLEXingJBSSanitizeProcessEnvironment(void) {
     if (!environ) return;
     char names[32][128];
@@ -1435,7 +1521,6 @@ static void FLEXingJBSSanitizeProcessEnvironment(void) {
         char name[128];
         memcpy(name, entry, length);
         name[length] = '\0';
-        if (strcasecmp(name, "JBROOT") == 0) continue;
         if (!FLEXingJBProbeEnvShouldHide(name)) continue;
         snprintf(names[count], sizeof(names[count]), "%s", name);
         count++;

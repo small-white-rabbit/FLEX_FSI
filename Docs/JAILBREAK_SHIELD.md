@@ -1,10 +1,12 @@
 # 越狱检测屏蔽（JailbreakShield）通用化说明
 
-> 版本基线：3.10.55（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
+> 版本基线：3.10.56（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
 > 3.10.53 收敛为「声明式探针目录 + 命中遥测 + 自定义隐藏路径 + 目录枚举过滤」的 App 通用实现，
 > 3.10.54 补加固进程的符号解析兜底、`.jbroot` 目录项过滤、环境脱敏与命中即时 trace，
 > 3.10.55 补崩溃现场命中环形缓冲 `crash.probe`、`_dyld_get_image_header` / `dl_iterate_phdr` /
-> `_NSGetEnviron` / `scandir` 钩子，并修复 `dladdr` 系统调用方误伤导致崩溃栈为空、环境脱敏从未执行）。
+> `_NSGetEnviron` / `scandir` 钩子，并修复 `dladdr` 系统调用方误伤导致崩溃栈为空、环境脱敏从未执行，
+> 3.10.56 把 `JBROOT` 一并物理脱敏、清理 `kern.procargs2` 原始环境块、镜像 header/slide 改为成对且仅对
+> App 调用方伪装（恢复崩溃栈帧）、`jbshield.c-hooks` 列出缺失符号名）。
 > 本文只描述机制、维护方式与边界，不针对任何具体 App 写死行为。
 
 ---
@@ -155,6 +157,37 @@ getenv / _dyld_get_image_name` 路径与镜像隐藏全部失效，只剩 ObjC �
    `FLEXing.dylib`（隐藏镜像）→ 整条栈返回 0 帧。3.10.55 只对调用方位于
    `/Bundle/Application/`（App 自身代码）的 `dladdr` 隐藏，系统库内部调用返回真实结果。
 
+## 4.3 3.10.56：JBROOT 物理脱敏、镜像 header/slide 成对伪装与崩溃栈恢复
+
+3.10.55 的途虎 `crash.probe`（最近 48 条，按时间顺序）给出了完整检测序列：
+`image:` 8 个隐藏镜像 → `env:DYLD_IMAGE_SUFFIX` / `proxy:…` / `env:DYLD_INSERT_LIBRARIES` →
+`path:…/.jbroot-<hash>/usr/lib/TweakInject/{OSAnalytics,Polyfills,Speedster,lockdown2}.plist`、
+`path:…/.thebootstrapped` → `runtime:sysctl:kern.proc` → `crash.signal SIGBUS`（仍无栈帧）。
+两条结论：① App 拿到了精确的 jbroot 哈希，来源只可能是物理进程环境里残留的 `JBROOT`（直接读
+`environ` 符号，或通过 `kern.procargs2` 读原始环境块，都绕过了 `getenv` 与 `_NSGetEnviron` 钩子）；
+② 3.10.55 全局替换 `_dyld_get_image_header` 后，信号处理器里的 `backtrace()` 用「Foundation 的
+header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3.10.56 改动：
+
+1. **`JBROOT` 物理脱敏**：`FLEXingJBSSanitizeProcessEnvironment` 不再跳过 `JBROOT`，与 `DYLD_*` / `JB_*` /
+   `ROOTHIDE` / `SHELL` 一样 `unsetenv`。`getenv` 钩子自 3.10.54 起本来就对 `JBROOT` 返回 `NULL`，
+   roothide 的 `jbroot()` 在 dyld 加载期已缓存根路径，运行期物理删除不影响它。
+2. **`kern.procargs2` 清理**：`sysctl` / `sysctlbyname` 钩子在 `CTL_KERN` + `KERN_PROCARGS2`（或以
+   `kern.procargs2` 名称查询）时调用 `FLEXingJBSScrubProcArgs`：按 NUL 切分返回的原始字符串块，
+   把名字命中 `FLEXingJBProbeEnvShouldHide` 的环境项整项覆写为不含 `=` 的 `x` 填充串，并记
+   `runtime:sysctl:kern.procargs2` 命中。`kern.proc` 的 `P_TRACED` 清理保持原样且只对 `kern.proc*` 生效。
+3. **镜像 header / slide 成对伪装且限定 App 调用方**：
+   - `FLEXingJBSDyldGetImageHeader` 只在调用方位于 `/Bundle/Application/`（`FLEXingJBSCallerIsAppCode`，
+     用 `gOrigDladdr` 判定）时对隐藏镜像返回无害镜像头；系统库（libunwind / backtrace / dyld 内部）
+     拿真实 header。
+   - 新增 `_dyld_get_image_vmaddr_slide` 钩子 `FLEXingJBSDyldGetImageSlide`：与 header 同一调用方判定，
+     隐藏镜像返回该无害镜像自己的 slide（`gJBSBenignImageSlide`，选无害镜像时一并记录），避免加固 SDK
+     用「Foundation header + jbroot 镜像 slide」算出越界地址或触发读崩溃。
+   - header / slide 钩子不再记探针命中样本（`_dyld_get_image_name` 钩子已经记过同一批镜像），避免一次
+     枚举把 48 条 `crash.probe` 环形缓冲冲掉。
+4. **缺失符号可观测**：`FLEXING_JBS_HOOK_C` 解析失败时把符号名放进 `missing` 数组，
+   `jbshield.c-hooks` 输出 `installed=N missing=a,b`（全成功为 `missing=none`），用于定位加固进程里
+   究竟是哪个补洞钩子没装上（3.10.55 途虎只有 `installed=23`，20+ 个符号无从判断缺谁）。
+
 ## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
@@ -207,7 +240,9 @@ getenv / _dyld_get_image_name` 路径与镜像隐藏全部失效，只剩 ObjC �
   也不会隐藏 FLEXing 自身以外的第三方注入库的真实行为。
 - 隐藏路径 / 目录项过滤按子串匹配；如某个 App 的正常资源名恰好包含专有探针词（如 `zebra`），该文件也会被隐藏，
   可把对应词从探针表移除或在自定义路径里规避。
-- 镜像名伪装只替换名字（返回同名系统库占位），不改变 dyld 的镜像索引 / 计数 / header，避免系统框架读到错位镜像。
+- 镜像名伪装只替换名字（返回同名系统库占位），不改变 dyld 的镜像索引 / 计数；App 自身调用
+  `_dyld_get_image_header` / `_dyld_get_image_vmaddr_slide` 时隐藏镜像成对返回无害系统镜像的 header 与
+  slide，系统库（libunwind / backtrace / dyld 内部）仍拿真实值，避免误伤栈展开与符号化。
 - 弹窗关键词过滤仅针对文本包含风险类关键词的 `UIAlertController` / `UIAlertView`，且不吞 FLEXing 自己的弹窗。
 - 开关关闭 / 撤销授权时只还原 ObjC 方法 IMP；C 层 `MSHookFunction` 钩子保留但受 `gJBSActive` 原子标志门禁，
   过滤表按 `reload` 结果回落为仅扩展包画像。
@@ -226,4 +261,4 @@ getenv / _dyld_get_image_name` 路径与镜像隐藏全部失效，只剩 ObjC �
 - `FLEXingManager/FLEXingAppSettingsViewController.m`
 - `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
 - `FLEXingManager/FLEXingUsageViewController.m`
-- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证断言组）
+- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装断言组）

@@ -3864,11 +3864,11 @@ def main() -> int:
     check("FLEXingJBSSanitizeProcessEnvironment" in jb_m and
           "extern char **environ;" in jb_m and
           "FLEXingJBProbeEnvShouldHide(name)" in jb_m and
-          'strcasecmp(name, "JBROOT") == 0' in jb_m and
+          'strcasecmp(name, "JBROOT") == 0' not in jb_m and
           "unsetenv(names[i])" in jb_m and
           "FLEXingJBSSanitizeProcessEnvironment();" in jb_m and
           "getenv(kNames[i])" not in jb_m,
-          "越狱屏蔽未在武装时遍历 environ 脱敏探针环境变量（3.10.54 用 getenv 判断会被自家 getenv 钩子返回 NULL 导致从未执行）")
+          "越狱屏蔽未在武装时遍历 environ 物理脱敏全部探针环境变量（含 JBROOT；3.10.54 用 getenv 判断会被自家 getenv 钩子返回 NULL 导致从未执行）")
 
     # ── 3.10.55：崩溃现场命中环形缓冲 + 镜像枚举补洞 + 环境直读补洞 ──
     check("FLEXingJBProbeWriteRecentCrashLines" in probes_h and
@@ -3898,6 +3898,26 @@ def main() -> int:
           "if (!appCaller) return rc;" in jb_m and
           "gOrigDladdr(caller, &callerInfo)" in jb_m,
           "dladdr 钩子未对系统库调用方豁免（会破坏 libsystem_c backtrace / 崩溃栈变 0 帧）")
+
+    # ── 3.10.56：JBROOT 物理脱敏 + 镜像 header/slide 成对伪装且仅限 App 调用方 + kern.procargs2 + 缺失符号日志 ──
+    check("FLEXingJBSCallerIsAppCode" in jb_m and
+          "if (!FLEXingJBSCallerIsAppCode(__builtin_return_address(0))) return header;" in jb_m and
+          "gJBSBenignImageSlide" in jb_m and
+          "FLEXingJBSDyldGetImageSlide" in jb_m and
+          'FLEXING_JBS_HOOK_C("_dyld_get_image_vmaddr_slide"' in jb_m and
+          "return __atomic_load_n(&gJBSBenignImageSlide, __ATOMIC_ACQUIRE);" in jb_m,
+          "dyld header/slide 伪装未成对且未限定 App 调用方（3.10.55 全局换 header 会让 libunwind 校验 FDE 失败、崩溃栈 0 帧；只换 header 不换 slide 会算出越界地址）")
+    check("FLEXingJBSScrubProcArgs" in jb_m and
+          "KERN_PROCARGS2" in jb_m and
+          "FLEXingJBSScrubProcArgs(*oldlenp, oldp);" in jb_m and
+          "sysctl:kern.procargs2" in jb_m and
+          "memchr(bytes + start, '=', probeLimit)" in jb_m,
+          "sysctl 钩子未清理 kern.procargs2 原始环境块（可绕过 getenv/environ 直读 JBROOT、DYLD_*）")
+    check('missing=%@",' in jb_m and
+          "[missing addObject:@(symbolName)]" in jb_m and
+          '[missing componentsJoinedByString:@","]' in jb_m and
+          "installed=%d missing=%@",
+          "jbshield.c-hooks 未列出解析失败的符号名（无法定位 23/24 缺的是哪个补洞钩子）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
