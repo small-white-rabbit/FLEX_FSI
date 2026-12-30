@@ -2004,7 +2004,8 @@ static char *FLEXingHookedGetenv(const char *name) {
     FLEXingJBCFilterTable *table = __atomic_load_n(&gJBCFilterTable, __ATOMIC_ACQUIRE);
     if (table && table->enabled && name &&
         (strncmp(name, "DYLD_", 5) == 0 || strncasecmp(name, "JB_", 3) == 0 ||
-         strcasecmp(name, "JBROOT") == 0)) return NULL;
+         strcasecmp(name, "JBROOT") == 0 || strcasecmp(name, "_MSSafeMode") == 0 ||
+         strcasecmp(name, "_SafeMode") == 0)) return NULL;
     return origGetenvFn ? origGetenvFn(name) : NULL;
 }
 

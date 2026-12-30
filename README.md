@@ -7,7 +7,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#环境要求)
-[![Version](https://img.shields.io/badge/version-3.10.47-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.10.48-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -140,7 +140,7 @@ FlexPatch 是面向 iOS 15 及以上越狱设备的插件：**按 App 授权注�
 | 启动广告处理 | 单 App 开关：扩展包 `launchFlow` 流程级跳过（`adGate` / `stageEntry` / `homeTransition` / `completion`）、S0/S1/S2 结束信号层，以及冷启动 10 秒窗口内的备用点击与位置记忆（稳定 / 周期 / 无规律分别处理，打偏坐标不落盘）。 |
 | 信息流广告 | 数据层在建行之前把广告对象剔掉；视图层兜底隐藏规则没采到的样式子类；F6 占位自愈在四条尺寸通道上收回残留行高；广告类族记忆跨 App 公共资料库按父链命中。 |
 | 摇一摇广告 | 单 App 可选屏蔽（默认关闭）：停掉 CoreMotion 启动调用并吞掉摇动手势，不写常驻规则，关闭即还原。 |
-| 越狱检测屏蔽 | 单 App 可选屏蔽（默认关闭，独立于规则授权）：启动最早期屏蔽文件 / 路径探测、越狱 URL Scheme、注入环境变量、`P_TRACED`、越狱镜像与符号、越狱命名检测方法及越狱提示弹窗，不写常驻规则，关闭即还原。 |
+| 越狱检测屏蔽 | 单 App 可选屏蔽（默认关闭，独立于规则授权）：启动最早期屏蔽文件 / 路径 / 写入测试、越狱 URL Scheme 与 openURL、注入与安全模式环境变量、`syscall` 直调 / `statfs` / `fork` / `posix_spawn`、`P_TRACED`、dyld / objc 镜像与 `dladdr` / `dlsym`、越狱命名与随机命名的检测方法、代理 / VPN 检测伪装及风险提示弹窗，不写常驻规则，关闭即还原。 |
 | 智能扩展包 | 内置 `flexing-smart-pack-cn.fxpack`（v2.5.1：580 个先验、27 个模式含 8 条跨 App 复用 `xapp-*`、1,483 条线索、727 个广告类 / 372 个开屏类画像、9 条 launchFlow 模式，0 条静态规则、0 条网络规则、0 按 App 约束）；其 intelligence + knowledge 基线已编译进二进制常驻。 |
 | AI 分析包 | 单个树形 JSON（schema v3）：视图树、类索引、证据融合、列表结构、数据流、生命周期差异、整页广告位、摇一摇广告，外加校验过的规则回导。 |
 | 诊断 | 注入 trace、几 KB 的识别诊断、「命中 ≠ 有效」的规则检查、钩子仲裁登记表、热路径性能预算。 |
@@ -350,11 +350,13 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 
 带越狱检测的 App 往往点开即闪退、界面进不去，规则也无从添加。这里沿用「摇一摇屏蔽」的开关式做法：单 App 开关，默认关闭，配置键 `JailbreakShieldEnabled`，入口在单 App 设置「Hook 与加载 → 越狱检测屏蔽」。它**独立于规则授权**：只开这个开关、不授权去广告 / Hook 规则、不加载 FLEX UI，注入侧也会在 `%ctor` 最早期（admission 门禁之前）武装屏蔽钩子，启动结论记为 `jbshield`。
 
-- **文件与路径**：`NSFileManager` 存在性 / 可读可写 / 目录枚举 / 属性查询 / 符号链接目标，以及 C 层 `open` / `openat`（复用 `FLEXingPackRuntime` 的 `stat` / `lstat` / `access` / `fopen` / `opendir` / `getenv` 过滤表）对内置越狱路径（`/var/jb`、`.jbroot`、Cydia / Sileo / Zebra / Filza、ssh / apt / dpkg 痕迹、注入与 hook 框架痕迹）返回不存在。
-- **环境与运行态**：`getenv` 与 `NSProcessInfo.environment` 去掉 `DYLD_*` / `JB_*` / `JBROOT`；`sysctl` / `sysctlbyname` 清除 `P_TRACED`；`UIApplication -canOpenURL:` 对越狱工具 scheme 返回 NO。
-- **镜像与符号**：`_dyld_image_count` / `_dyld_get_image_name` / `_dyld_get_image_header` / `_dyld_get_image_vmaddr_slide` 隐藏越狱与注入 dylib；`dlsym` 拦截越狱 / hook 符号；`NSClassFromString` / `objc_getClass` / `objc_lookUpClass` / `objc_getClassList` / `objc_copyClassList` 隐藏注入镜像里的类（插件自身调用按调用方地址豁免）。
-- **检测方法与提示弹窗**：App 自身镜像里越狱命名的零参检测方法（`jailbreak` / `prisonbreak` / `cydia` / `isRooted` / `rootedDevice` / `checkRoot` / `dangerousEnv` 等）按返回类型返回 NO / 空容器 / nil / 0；`UIAlertController` 标题或正文含越狱关键词时吞掉 present（FLEXing 自己的弹窗放行）。
-- **边界与还原**：不处理服务端风控、设备指纹、强完整性 / 证书校验与硬件级检测。不写常驻规则；关闭开关 / 热重载即还原全部 ObjC 钩子（C 层钩子保留但 `active=0` 直接透传），`FLEXingPackRuntime stop` 只撤扩展包画像、不会清掉屏蔽开关仍需要的路径表。启动 trace 记录 `jbshield.start` / `jbshield.stop` / `jbshield.c-hooks` / `jbshield.alert.swallowed`，诊断页按 `jbshield` 状态展示「越狱屏蔽」。
+- **文件与路径**：`NSFileManager` 存在性 / 可读可写 / 可删除 / 目录枚举（`contentsOfDirectoryAtPath:`、`contentsOfDirectoryAtURL:`、`subpathsAtPath:`）/ 属性查询 / 符号链接目标 / `createFileAtPath:contents:attributes:`，`NSURL -checkResourceIsReachableAndReturnError:`，`NSString -writeToFile:atomically:encoding:error:` 与 `NSData -writeToFile:options:error:` 写入测试，以及 C 层 `open` / `openat` / `faccessat` / `fstatat` / `readlink` / `realpath` / `dlopen` / `syscall`（`SYS_stat` / `SYS_stat64` / `SYS_lstat` / `SYS_access` / `SYS_open` / `SYS_openat` / `SYS_faccessat` / `SYS_fstatat` 等直调包装）与 `FLEXingPackRuntime` 的 `stat` / `lstat` / `access` / `fopen` / `opendir` / `getenv` 过滤表，对内置越狱路径返回不存在或失败。内置路径覆盖 `/var/jb`、`.jbroot`、Dopamine / palera1n / checkra1n / unc0ver / Taurine / Odyssey、Cydia / Sileo / Zebra / Filza、Substrate / Substitute / ElleKit / libhooker / TweakInject、TrollStore / TrollHelper、Frida / Cycript、ssh / apt / dpkg 痕迹、`/etc/master.passwd`、越狱启动项等；全部子串匹配且不区分大小写。
+- **环境与运行态**：`getenv` 与 `NSProcessInfo.environment` 去掉 `DYLD_*` / `JB_*` / `JBROOT` / `_MSSafeMode` / `_SafeMode`；`sysctl` / `sysctlbyname` 清除 `P_TRACED`；`statfs("/")` 伪装为只读挂载；`fork` 返回失败、`posix_spawn` / `posix_spawnp` 返回 `EPERM`；`UIApplication -canOpenURL:` 对越狱工具 scheme 返回 NO，`-openURL:` / `-openURL:options:completionHandler:` 直接吞掉越狱工具 scheme。
+- **镜像与符号**：`_dyld_image_count` / `_dyld_get_image_name` / `_dyld_get_image_header` / `_dyld_get_image_vmaddr_slide`、`objc_copyImageNames` 隐藏越狱与注入 dylib；`objc_copyClassNamesForImage` / `class_getImageName` 对隐藏镜像返回空；`dladdr` 把注入与越狱镜像伪装成系统库（插件自身调用走原始实现）；`dlsym` 拦截越狱 / hook 符号；`NSClassFromString` / `objc_getClass` / `objc_lookUpClass` / `objc_getClassList` / `objc_copyClassList` 隐藏注入镜像里的类（插件自身调用按调用方地址豁免）。
+- **检测方法**：App 自身镜像里越狱命名的零参检测方法（`jail` / `prison` / `cydia` / `rooted` / `checkRoot` / `rootStatus` / `dangerousEnv` / `dangerousLink` / `dangerousImage` 等，兼容 `isJailbreak`、`phoneIsJailBreak`、`p_checkPrisonBreak`、`jailbreakTools`、`getJailbreakInfos`）按返回类型返回 NO / 空容器 / nil / 0；类名本身像越狱检测器（`JailbreakChecker` 等）时，类里零参 BOOL 方法一并兜底（覆盖随机命名的检测方法）。
+- **代理 / VPN 环境**：`CFNetworkCopySystemProxySettings` 返回空设置、`NSURLSessionConfiguration -connectionProxyDictionary` 返回 nil、`getifaddrs` 摘掉 `utun` / `tun` / `tap` / `ppp` / `ipsec` / `wg` 虚拟网卡；App 自身镜像里 `proxy` / `vpn` 且带 `status` / `check` / `detect` / `alert` / `isProxy` / `hasProxy` 等语义的检测方法返回「未检测到代理」（布尔 / 整数 0，对象返回 `{checked:NO, detail:[], action:0, …}`，`proxyDetectionAndShowAlert` 这类空实现直接不执行）。
+- **提示弹窗**：`UIAlertController` 标题或正文含越狱 / 设备风险 / 代理 / VPN / 模拟器 / 注入等关键词时吞掉 present（FLEXing 自己的弹窗放行）。
+- **边界与还原**：不处理服务端风控、设备指纹、强完整性 / 证书校验、`MSHookFunction` prologue 校验（本模块 C 钩子走 inline hook，符号地址与 `dlsym` 归属仍为系统库，可过 `stat` 归属检查；但专门的 prologue 篡改检测与 inline `svc` 直调无法拦截）与硬件级检测。不写常驻规则；关闭开关 / 热重载即还原全部 ObjC 钩子（C 层钩子保留但 `active=0` 直接透传），`FLEXingPackRuntime stop` 只撤扩展包画像、不会清掉屏蔽开关仍需要的路径表。启动 trace 记录 `jbshield.start` / `jbshield.stop` / `jbshield.c-hooks` / `jbshield.alert.swallowed`，诊断页按 `jbshield` 状态展示「越狱屏蔽」。
 
 ---
 

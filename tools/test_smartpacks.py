@@ -3663,6 +3663,32 @@ def main() -> int:
           "仅开越狱检测屏蔽的启动结论未接入注入诊断（jbshield）")
     check("越狱检测屏蔽" in usage_m and "1 + 6 + 规则 + 1 行" in usage_m,
           "使用说明未同步越狱检测屏蔽开关与单 App 设置行数")
+    check(all(tok in jb_m for tok in ("faccessat", "fstatat", "readlink", "realpath", "statfs",
+                                      "syscall", "fork", "posix_spawn", "dlopen",
+                                      "objc_copyImageNames", "class_getImageName", "dladdr",
+                                      "CFNetworkCopySystemProxySettings", "getifaddrs")),
+          "FLEXingJailbreakShield 缺少常见越狱 / 代理检测入口（syscall 直调、fork/posix_spawn、dlopen、镜像归属、代理/VPN 检测）")
+    check(all(tok in jb_m for tok in ("createFileAtPath:contents:attributes:",
+                                      "checkResourceIsReachableAndReturnError:",
+                                      "writeToFile:atomically:encoding:error:",
+                                      "writeToFile:options:error:",
+                                      "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:",
+                                      "subpathsAtPath:", "isDeletableFileAtPath:",
+                                      "openURL:options:completionHandler:",
+                                      "connectionProxyDictionary")),
+          "FLEXingJailbreakShield 缺少写入测试 / NSURL 可达性 / openURL / 代理配置等 ObjC 检测入口")
+    check(all(tok in appcfg_m for tok in ("procursus", "trollstore", "palera1n", "checkra1n",
+                                          "frida", "cycript", "substitute", "rocketbootstrap",
+                                          "com.ikey.bbot", "/etc/master.passwd")),
+          "AppConfig 内置隐藏路径未覆盖常见 rootless / 越狱工具探针（Dopamine / palera1n / TrollStore / Frida / Cycript 等）")
+    check("FLEXingJBSSelectorLooksLikeProxyCheck" in jb_m and
+          "FLEXingJBSClassNameLooksLikeJailbreakDetector" in jb_m and
+          "FLEXingJBSFakeProxyResult" in jb_m and
+          "FLEXingJBSIsVirtualInterface" in jb_m,
+          "越狱检测屏蔽缺少代理 / VPN 检测伪装、类名检测器兜底或虚拟网卡过滤")
+    check("_MSSafeMode" in pack_m and "_SafeMode" in pack_m and
+          'strcasestr(path, "reflex")' in pack_m,
+          "C 层 getenv 过滤未覆盖 _MSSafeMode / _SafeMode 或缺少 Reflex 路径豁免")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

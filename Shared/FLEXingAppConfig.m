@@ -769,7 +769,38 @@ NSArray<NSString *> *FLEXingJailbreakShieldHiddenPaths(void) {
             @"libsubstitute",
             @"libsubstrate",
             @"ellekit",
+            // rootless / 越狱工具痕迹（与常见检测 App 的探针清单对齐，子串匹配）
+            @"jbroot",
+            @"procursus",
+            @"checkra1n",
+            @"palera1n",
+            @"unc0ver",
+            @"taurine",
+            @"odyssey",
+            @"trollstore",
+            @"trollhelper",
+            // 包管理器 / 注入框架 / 逆向工具（子串匹配，覆盖 /var/jb、/Library、/usr 等前缀）
+            @"cydia",
+            @"sileo",
+            @"zebra",
+            @"filza",
+            @"substrate",
+            @"substitute",
+            @"rocketbootstrap",
+            @"bfdecrypt",
+            @"pspawn",
+            @"sbinject",
+            @"appsdump",
+            @"jailbreakd",
+            @"launchdhooks",
+            @"libjailbreak",
+            @"frida",
+            @"cycript",
             @"checkproxybypass",
+            // 其他常见探针：系统文件被改 / 越狱应用目录 / 启动项
+            @"/etc/master.passwd",
+            @"/User/Applications",
+            @"/System/Library/LaunchDaemons/com.ikey.bbot.plist",
         ];
     });
     return paths;
@@ -783,6 +814,7 @@ NSArray<NSString *> *FLEXingJailbreakShieldHiddenSchemes(void) {
             @"cydia://", @"sileo://", @"zbra://", @"zebra://", @"filza://", @"installer://",
             @"undecimus://", @"unc0ver://", @"checkra1n://", @"taurine://", @"dopamine://",
             @"odyssey://", @"jailbreak://", @"activator://", @"newterm://", @"mobileterminal://",
+            @"procursus://", @"palera1n://", @"frida://", @"cycript://", @"trollstore://",
         ];
     });
     return schemes;

@@ -24,6 +24,13 @@
 #import <pthread.h>
 #import <sys/sysctl.h>
 #import <sys/proc.h>
+#import <sys/stat.h>
+#import <sys/mount.h>
+#import <sys/syscall.h>
+#import <ifaddrs.h>
+#import <limits.h>
+#import <spawn.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import "FLEXingAppConfig.h"
 #import "FLEXingConfig.h"
 #import "FLEXingPackManager.h"
@@ -131,9 +138,12 @@ static BOOL FLEXingJBSSchemeShouldHide(NSURL * _Nullable url) {
 static BOOL FLEXingJBSCImageHidden(const char *path) {
     if (!path || !path[0]) return NO;
     static const char *tokens[] = {
-        "/var/jb", ".jbroot", "tweakinject", "mobilesubstrate", "substrate",
-        "libhooker", "libsubstitute", "ellekit", "cydia", "dopamine", "serotonin",
-        "frida", "flexing", "libflex", "libreflex", "dynamiclibraries",
+        "/var/jb", ".jbroot", "jbroot", "tweakinject", "mobilesubstrate", "substrate",
+        "substitute", "libhooker", "ellekit", "cydia", "sileo", "zebra", "filza",
+        "dopamine", "serotonin", "unc0ver", "checkra1n", "palera1n", "taurine",
+        "odyssey", "procursus", "trollstore", "rocketbootstrap", "bfdecrypt",
+        "sbinject", "pspawn", "cycript", "frida", "libjailbreak", "jailbreakd",
+        "launchdhooks", "flexing", "libflex", "libreflex", "dynamiclibraries",
     };
     for (size_t i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
         if (strcasestr(path, tokens[i]) != NULL) return YES;
@@ -145,9 +155,10 @@ static BOOL FLEXingJBSCImageHidden(const char *path) {
 static BOOL FLEXingJBSSymbolHidden(const char *symbol) {
     if (!symbol || !symbol[0]) return NO;
     static const char *tokens[] = {
-        "mshook", "substrate", "cydia", "ellekit", "libhooker", "libsubstitute",
-        "jailbreak", "frida", "sslkillswitch", "flexmanager", "flexing",
-        "libflex", "flexexplorer", "flexwindow",
+        "mshook", "substrate", "substitute", "cydia", "sileo", "ellekit", "libhooker",
+        "jailbreak", "libjailbreak", "trollstore", "frida", "cycript", "sslkillswitch",
+        "flexmanager", "flexing", "libflex", "flexexplorer", "flexwindow",
+        "rocketbootstrap", "bfdecrypt", "pspawn", "sbinject",
     };
     for (size_t i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
         if (strcasestr(symbol, tokens[i]) != NULL) return YES;
@@ -162,8 +173,9 @@ static BOOL FLEXingJBSNameLooksSuspicious(NSString * _Nullable name) {
     static NSArray<NSString *> *tokens;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        tokens = @[@"jailbreak", @"prisonbreak", @"cydia", @"substrate",
-                   @"tweakinject", @"ellekit", @"libhooker", @"libsubstitute", @"flexing"];
+        tokens = @[@"jailbreak", @"jailbroken", @"prisonbreak", @"cydia", @"sileo",
+                   @"substrate", @"substitute", @"tweakinject", @"ellekit", @"libhooker",
+                   @"flexing", @"trollstore", @"frida", @"cycript", @"libjailbreak"];
     });
     for (NSString *token in tokens) {
         if ([lower containsString:token]) return YES;
@@ -175,8 +187,9 @@ static BOOL FLEXingJBSNameLooksSuspiciousC(const char *name) {
     if (!name || !name[0]) return NO;
     if (strncasecmp(name, "flex", 4) == 0) return YES;
     static const char *tokens[] = {
-        "jailbreak", "prisonbreak", "cydia", "substrate", "tweakinject",
-        "ellekit", "libhooker", "libsubstitute", "flexing",
+        "jailbreak", "jailbroken", "prisonbreak", "cydia", "sileo", "substrate",
+        "substitute", "tweakinject", "ellekit", "libhooker", "flexing",
+        "trollstore", "frida", "cycript", "libjailbreak",
     };
     for (size_t i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
         if (strcasestr(name, tokens[i]) != NULL) return YES;
@@ -184,12 +197,15 @@ static BOOL FLEXingJBSNameLooksSuspiciousC(const char *name) {
     return NO;
 }
 
+static int FLEXingJBSDladdrRaw(const void *address, Dl_info *info);
+static const char *FLEXingJBSClassGetImageNameRaw(Class cls);
+
 /// 调用方是否位于插件自身镜像（FLEXing.dylib / libFLEX / Reflex）。
 /// 插件自己查 FLEX 类、查 MSHookFunction 必须放行，否则会把工具自身弄坏。
 static BOOL FLEXingJBSAddressIsOwnTweak(void *address) {
     if (!address) return NO;
     Dl_info info;
-    if (dladdr(address, &info) == 0 || !info.dli_fname) return NO;
+    if (FLEXingJBSDladdrRaw(address, &info) == 0 || !info.dli_fname) return NO;
     const char *name = info.dli_fname;
     return strcasestr(name, "flexing") || strcasestr(name, "libflex") ||
            strcasestr(name, "flex.framework") || strcasestr(name, "reflex");
@@ -197,7 +213,7 @@ static BOOL FLEXingJBSAddressIsOwnTweak(void *address) {
 
 static BOOL FLEXingJBSClassIsFromHiddenImage(Class cls) {
     if (!cls) return NO;
-    const char *image = class_getImageName(cls);
+    const char *image = FLEXingJBSClassGetImageNameRaw(cls);
     if (!image) return NO;
     return FLEXingJBSCImageHidden(image);
 }
@@ -218,6 +234,22 @@ typedef Class (*FLEXingJBSNSClassFromStringFn)(NSString *);
 typedef Class (*FLEXingJBSObjcGetClassFn)(const char *);
 typedef int (*FLEXingJBSObjcGetClassListFn)(Class *, int);
 typedef Class *(*FLEXingJBSObjcCopyClassListFn)(unsigned int *);
+typedef int (*FLEXingJBSFaccessatFn)(int, const char *, int, int);
+typedef int (*FLEXingJBSFstatatFn)(int, const char *, struct stat *, int);
+typedef ssize_t (*FLEXingJBSReadlinkFn)(const char *, char *, size_t);
+typedef char *(*FLEXingJBSRealpathFn)(const char *, char *);
+typedef int (*FLEXingJBSStatfsFn)(const char *, struct statfs *);
+typedef long (*FLEXingJBSSyscallFn)(int, ...);
+typedef pid_t (*FLEXingJBSForkFn)(void);
+typedef int (*FLEXingJBSPosixSpawnFn)(pid_t *, const char *, const posix_spawn_file_actions_t *,
+                                      const posix_spawnattr_t *, char *const[], char *const[]);
+typedef void *(*FLEXingJBSDlopenFn)(const char *, int);
+typedef const char **(*FLEXingJBSCopyImageNamesFn)(unsigned int *);
+typedef const char **(*FLEXingJBSCopyClassNamesForImageFn)(const char *, unsigned int *);
+typedef const char *(*FLEXingJBSClassGetImageNameFn)(Class);
+typedef int (*FLEXingJBSDladdrFn)(const void *, Dl_info *);
+typedef CFDictionaryRef (*FLEXingJBSCopySystemProxySettingsFn)(void);
+typedef int (*FLEXingJBSGetifaddrsFn)(struct ifaddrs **);
 
 static BOOL gJBSCHooksInstalled = NO;
 static FLEXingJBSOpenFn gOrigOpen = NULL;
@@ -234,6 +266,22 @@ static FLEXingJBSObjcGetClassFn gOrigObjcGetClass = NULL;
 static FLEXingJBSObjcGetClassFn gOrigObjcLookUpClass = NULL;
 static FLEXingJBSObjcGetClassListFn gOrigObjcGetClassList = NULL;
 static FLEXingJBSObjcCopyClassListFn gOrigObjcCopyClassList = NULL;
+static FLEXingJBSFaccessatFn gOrigFaccessat = NULL;
+static FLEXingJBSFstatatFn gOrigFstatat = NULL;
+static FLEXingJBSReadlinkFn gOrigReadlink = NULL;
+static FLEXingJBSRealpathFn gOrigRealpath = NULL;
+static FLEXingJBSStatfsFn gOrigStatfs = NULL;
+static FLEXingJBSSyscallFn gOrigSyscall = NULL;
+static FLEXingJBSForkFn gOrigFork = NULL;
+static FLEXingJBSPosixSpawnFn gOrigPosixSpawn = NULL;
+static FLEXingJBSPosixSpawnFn gOrigPosixSpawnp = NULL;
+static FLEXingJBSDlopenFn gOrigDlopen = NULL;
+static FLEXingJBSCopyImageNamesFn gOrigCopyImageNames = NULL;
+static FLEXingJBSCopyClassNamesForImageFn gOrigCopyClassNamesForImage = NULL;
+static FLEXingJBSClassGetImageNameFn gOrigClassGetImageName = NULL;
+static FLEXingJBSDladdrFn gOrigDladdr = NULL;
+static FLEXingJBSCopySystemProxySettingsFn gOrigCopySystemProxySettings = NULL;
+static FLEXingJBSGetifaddrsFn gOrigGetifaddrs = NULL;
 
 // ── open / openat：越狱路径直接 ENOENT ──────────────────────────────────────
 static int FLEXingJBSOpen(const char *path, int oflag, ...) {
@@ -466,6 +514,216 @@ static Class *FLEXingJBSObjcCopyClassList(unsigned int *outCount) {
     return list;
 }
 
+// ── 文件路径类扩展：faccessat / fstatat / readlink / realpath / statfs / syscall / fork ──
+static int FLEXingJBSFaccessat(int dirfd, const char *path, int mode, int flags) {
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return -1; }
+    return gOrigFaccessat ? gOrigFaccessat(dirfd, path, mode, flags) : -1;
+}
+
+static int FLEXingJBSFstatat(int dirfd, const char *path, struct stat *st, int flags) {
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return -1; }
+    return gOrigFstatat ? gOrigFstatat(dirfd, path, st, flags) : -1;
+}
+
+static ssize_t FLEXingJBSReadlink(const char *path, char *buf, size_t bufsize) {
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return -1; }
+    return gOrigReadlink ? gOrigReadlink(path, buf, bufsize) : -1;
+}
+
+static char *FLEXingJBSRealpath(const char *path, char *resolved) {
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return NULL; }
+    return gOrigRealpath ? gOrigRealpath(path, resolved) : NULL;
+}
+
+static int FLEXingJBSStatfs(const char *path, struct statfs *buf) {
+    int result = gOrigStatfs ? gOrigStatfs(path, buf) : -1;
+    // 根分区在正常设备上必须只读：把越狱后可写的根挂载伪装回只读。
+    if (result == 0 && buf && FLEXingJBSIsActive() && path && strcmp(path, "/") == 0) {
+        buf->f_flags |= MNT_RDONLY;
+    }
+    return result;
+}
+
+// syscall(SYS_stat64, ...) 这类绕过 libc 具名函数的直接系统调用包装。
+static long FLEXingJBSSyscall(int number, ...) {
+    va_list ap;
+    va_start(ap, number);
+    void *a0 = va_arg(ap, void *);
+    void *a1 = va_arg(ap, void *);
+    void *a2 = va_arg(ap, void *);
+    void *a3 = va_arg(ap, void *);
+    void *a4 = va_arg(ap, void *);
+    void *a5 = va_arg(ap, void *);
+    va_end(ap);
+    if (FLEXingJBSIsActive()) {
+        int pathArg = -1;
+#ifdef SYS_stat
+        if (number == SYS_stat) pathArg = 0;
+#endif
+#ifdef SYS_lstat
+        if (number == SYS_lstat) pathArg = 0;
+#endif
+#ifdef SYS_stat64
+        if (number == SYS_stat64) pathArg = 0;
+#endif
+#ifdef SYS_lstat64
+        if (number == SYS_lstat64) pathArg = 0;
+#endif
+#ifdef SYS_access
+        if (number == SYS_access) pathArg = 0;
+#endif
+#ifdef SYS_open
+        if (number == SYS_open) pathArg = 0;
+#endif
+#ifdef SYS_readlink
+        if (number == SYS_readlink) pathArg = 0;
+#endif
+#ifdef SYS_statfs
+        if (number == SYS_statfs) pathArg = 0;
+#endif
+#ifdef SYS_openat
+        if (number == SYS_openat) pathArg = 1;
+#endif
+#ifdef SYS_faccessat
+        if (number == SYS_faccessat) pathArg = 1;
+#endif
+#ifdef SYS_fstatat
+        if (number == SYS_fstatat) pathArg = 1;
+#endif
+#ifdef SYS_fstatat64
+        if (number == SYS_fstatat64) pathArg = 1;
+#endif
+        const char *path = pathArg == 0 ? (const char *)a0 : (pathArg == 1 ? (const char *)a1 : NULL);
+        if (path && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return -1; }
+    }
+    return gOrigSyscall ? gOrigSyscall(number, a0, a1, a2, a3, a4, a5) : -1;
+}
+
+// 正常 App 在沙盒里 fork / posix_spawn 必然失败：越狱环境常被用来做行为检测。
+static pid_t FLEXingJBSFork(void) {
+    if (FLEXingJBSIsActive()) { errno = EPERM; return -1; }
+    return gOrigFork ? gOrigFork() : -1;
+}
+
+static int FLEXingJBSPosixSpawn(pid_t *pid, const char *path,
+                                const posix_spawn_file_actions_t *actions,
+                                const posix_spawnattr_t *attr,
+                                char *const argv[], char *const envp[]) {
+    if (FLEXingJBSIsActive()) return EPERM;
+    return gOrigPosixSpawn ? gOrigPosixSpawn(pid, path, actions, attr, argv, envp) : ENOSYS;
+}
+
+static int FLEXingJBSPosixSpawnp(pid_t *pid, const char *path,
+                                 const posix_spawn_file_actions_t *actions,
+                                 const posix_spawnattr_t *attr,
+                                 char *const argv[], char *const envp[]) {
+    if (FLEXingJBSIsActive()) return EPERM;
+    return gOrigPosixSpawnp ? gOrigPosixSpawnp(pid, path, actions, attr, argv, envp) : ENOSYS;
+}
+
+// dlopen(path, RTLD_NOLOAD) 探测越狱库：隐藏路径 / 镜像名直接当加载失败。
+static void *FLEXingJBSDlopen(const char *path, int mode) {
+    if (FLEXingJBSIsActive() && path && path[0] &&
+        !FLEXingJBSIsExemptPath(path) && FLEXingJBSCImageHidden(path)) {
+        return NULL;
+    }
+    return gOrigDlopen ? gOrigDlopen(path, mode) : NULL;
+}
+
+// ── 镜像 / 类 / 符号来源：objc_copyImageNames / objc_copyClassNamesForImage / class_getImageName / dladdr ──
+static const char **FLEXingJBSCopyImageNames(unsigned int *outCount) {
+    if (!gOrigCopyImageNames) {
+        if (outCount) *outCount = 0;
+        return NULL;
+    }
+    const char **list = gOrigCopyImageNames(outCount);
+    if (!FLEXingJBSIsActive() || !list || !outCount) return list;
+    unsigned int kept = 0;
+    for (unsigned int i = 0; i < *outCount; i++) {
+        const char *name = list[i];
+        if (name && FLEXingJBSCImageHidden(name)) continue;
+        list[kept++] = name;
+    }
+    *outCount = kept;
+    return list;
+}
+
+static const char **FLEXingJBSCopyClassNamesForImage(const char *image, unsigned int *outCount) {
+    if (!gOrigCopyClassNamesForImage) {
+        if (outCount) *outCount = 0;
+        return NULL;
+    }
+    if (FLEXingJBSIsActive() && image && FLEXingJBSCImageHidden(image)) {
+        if (outCount) *outCount = 0;
+        return NULL;
+    }
+    return gOrigCopyClassNamesForImage(image, outCount);
+}
+
+static const char *FLEXingJBSClassGetImageNameRaw(Class cls) {
+    if (gOrigClassGetImageName) return gOrigClassGetImageName(cls);
+    return class_getImageName(cls);
+}
+
+static const char *FLEXingJBSClassGetImageName(Class cls) {
+    const char *name = FLEXingJBSClassGetImageNameRaw(cls);
+    if (FLEXingJBSIsActive() && name && FLEXingJBSCImageHidden(name)) return NULL;
+    return name;
+}
+
+static int FLEXingJBSDladdrRaw(const void *address, Dl_info *info) {
+    if (gOrigDladdr) return gOrigDladdr(address, info);
+    return dladdr(address, info);
+}
+
+static int FLEXingJBSDladdr(const void *address, Dl_info *info) {
+    int result = FLEXingJBSDladdrRaw(address, info);
+    // 用 dladdr 检查 IMP / 符号归属镜像时，把注入侧与越狱镜像伪装成系统库。
+    if (result && FLEXingJBSIsActive() && info && info->dli_fname &&
+        FLEXingJBSCImageHidden(info->dli_fname)) {
+        info->dli_fname = "/usr/lib/libobjc.A.dylib";
+        info->dli_sname = NULL;
+    }
+    return result;
+}
+
+// ── 代理 / VPN 环境伪装：CFNetworkCopySystemProxySettings 返回空设置，getifaddrs 摘掉虚拟网卡 ──
+static CFDictionaryRef FLEXingJBSCopySystemProxySettings(void) {
+    if (FLEXingJBSIsActive()) {
+        return CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
+                                  &kCFTypeDictionaryKeyCallBacks,
+                                  &kCFTypeDictionaryValueCallBacks);
+    }
+    return gOrigCopySystemProxySettings ? gOrigCopySystemProxySettings() : NULL;
+}
+
+static BOOL FLEXingJBSIsVirtualInterface(const char *name) {
+    if (!name) return NO;
+    return strncasecmp(name, "utun", 4) == 0 || strncasecmp(name, "tun", 3) == 0 ||
+           strncasecmp(name, "tap", 3) == 0 || strncasecmp(name, "ppp", 3) == 0 ||
+           strncasecmp(name, "ipsec", 5) == 0 || strncasecmp(name, "wg", 2) == 0;
+}
+
+static int FLEXingJBSGetifaddrs(struct ifaddrs **ifap) {
+    int result = gOrigGetifaddrs ? gOrigGetifaddrs(ifap) : -1;
+    if (result != 0 || !ifap || !FLEXingJBSIsActive()) return result;
+    struct ifaddrs *prev = NULL;
+    struct ifaddrs *cur = *ifap;
+    while (cur) {
+        if (FLEXingJBSIsVirtualInterface(cur->ifa_name)) {
+            struct ifaddrs *next = cur->ifa_next;
+            if (prev) prev->ifa_next = next;
+            else *ifap = next;
+            // 解除链接的节点不 free：freeifaddrs 只释放仍在链表里的节点，泄漏可忽略。
+            cur = next;
+        } else {
+            prev = cur;
+            cur = cur->ifa_next;
+        }
+    }
+    return result;
+}
+
 static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     if (gJBSCHooksInstalled) return;
     gJBSCHooksInstalled = YES;
@@ -505,6 +763,38 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     if (sym) hookFn(sym, (void *)FLEXingJBSObjcGetClassList, (void **)&gOrigObjcGetClassList);
     sym = dlsym(RTLD_DEFAULT, "objc_copyClassList");
     if (sym) hookFn(sym, (void *)FLEXingJBSObjcCopyClassList, (void **)&gOrigObjcCopyClassList);
+    sym = dlsym(RTLD_DEFAULT, "faccessat");
+    if (sym) hookFn(sym, (void *)FLEXingJBSFaccessat, (void **)&gOrigFaccessat);
+    sym = dlsym(RTLD_DEFAULT, "fstatat");
+    if (sym) hookFn(sym, (void *)FLEXingJBSFstatat, (void **)&gOrigFstatat);
+    sym = dlsym(RTLD_DEFAULT, "readlink");
+    if (sym) hookFn(sym, (void *)FLEXingJBSReadlink, (void **)&gOrigReadlink);
+    sym = dlsym(RTLD_DEFAULT, "realpath");
+    if (sym) hookFn(sym, (void *)FLEXingJBSRealpath, (void **)&gOrigRealpath);
+    sym = dlsym(RTLD_DEFAULT, "statfs");
+    if (sym) hookFn(sym, (void *)FLEXingJBSStatfs, (void **)&gOrigStatfs);
+    sym = dlsym(RTLD_DEFAULT, "syscall");
+    if (sym) hookFn(sym, (void *)FLEXingJBSSyscall, (void **)&gOrigSyscall);
+    sym = dlsym(RTLD_DEFAULT, "fork");
+    if (sym) hookFn(sym, (void *)FLEXingJBSFork, (void **)&gOrigFork);
+    sym = dlsym(RTLD_DEFAULT, "posix_spawn");
+    if (sym) hookFn(sym, (void *)FLEXingJBSPosixSpawn, (void **)&gOrigPosixSpawn);
+    sym = dlsym(RTLD_DEFAULT, "posix_spawnp");
+    if (sym) hookFn(sym, (void *)FLEXingJBSPosixSpawnp, (void **)&gOrigPosixSpawnp);
+    sym = dlsym(RTLD_DEFAULT, "dlopen");
+    if (sym) hookFn(sym, (void *)FLEXingJBSDlopen, (void **)&gOrigDlopen);
+    sym = dlsym(RTLD_DEFAULT, "objc_copyImageNames");
+    if (sym) hookFn(sym, (void *)FLEXingJBSCopyImageNames, (void **)&gOrigCopyImageNames);
+    sym = dlsym(RTLD_DEFAULT, "objc_copyClassNamesForImage");
+    if (sym) hookFn(sym, (void *)FLEXingJBSCopyClassNamesForImage, (void **)&gOrigCopyClassNamesForImage);
+    sym = dlsym(RTLD_DEFAULT, "class_getImageName");
+    if (sym) hookFn(sym, (void *)FLEXingJBSClassGetImageName, (void **)&gOrigClassGetImageName);
+    sym = dlsym(RTLD_DEFAULT, "dladdr");
+    if (sym) hookFn(sym, (void *)FLEXingJBSDladdr, (void **)&gOrigDladdr);
+    sym = dlsym(RTLD_DEFAULT, "CFNetworkCopySystemProxySettings");
+    if (sym) hookFn(sym, (void *)FLEXingJBSCopySystemProxySettings, (void **)&gOrigCopySystemProxySettings);
+    sym = dlsym(RTLD_DEFAULT, "getifaddrs");
+    if (sym) hookFn(sym, (void *)FLEXingJBSGetifaddrs, (void **)&gOrigGetifaddrs);
     // dlsym 放最后挂钩：上面的符号解析必须先走真实 dlsym。
     sym = dlsym(RTLD_DEFAULT, "dlsym");
     if (sym) hookFn(sym, (void *)FLEXingJBSdlsym, (void **)&gOrigDlsym);
@@ -525,6 +815,16 @@ static IMP gJBSOrigDestinationOfSymlink = NULL;
 static IMP gJBSOrigCanOpenURL = NULL;
 static IMP gJBSOrigEnvironment = NULL;
 static IMP gJBSOrigPresentViewController = NULL;
+static IMP gJBSOrigCreateFile = NULL;
+static IMP gJBSOrigContentsOfDirectoryAtURL = NULL;
+static IMP gJBSOrigSubpathsAtPath = NULL;
+static IMP gJBSOrigIsDeletable = NULL;
+static IMP gJBSOrigURLReachable = NULL;
+static IMP gJBSOrigNSStringWrite = NULL;
+static IMP gJBSOrigNSDataWrite = NULL;
+static IMP gJBSOrigOpenURL = NULL;
+static IMP gJBSOrigOpenURLOptions = NULL;
+static IMP gJBSOrigConnectionProxyDictionary = NULL;
 
 static BOOL FLEXingJBSHasHookForMethod(Method method) {
     for (FLEXingJBSHookRecord *record in gJBSMethodHooks) {
@@ -575,7 +875,10 @@ static BOOL FLEXingJBSAlertShouldSwallow(id presenter, id presented) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         keywords = @[@"越狱", @"jailbreak", @"jailbroken", @"设备风险", @"风险设备",
-                     @"非正版", @"破解版", @"已被修改", @"不安全环境", @"设备环境异常"];
+                     @"非正版", @"破解版", @"已被修改", @"不安全环境", @"设备环境异常",
+                     @"运行环境异常", @"环境异常", @"安全检测", @"设备异常", @"非官方",
+                     @"篡改", @"代理检测", @"vpn", @"抓包", @"模拟器", @"frida", @"cydia",
+                     @"注入", @"trollstore", @"root", @"hook"];
     });
     for (NSString *keyword in keywords) {
         if ([text containsString:keyword]) return YES;
@@ -730,6 +1033,133 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
             });
             FLEXingJBSInstallMethodHookLocked(fmClass, NSStringFromSelector(sel), replacement);
         }
+
+        // 写入测试（往 /private/jailbreak.txt 等路径写文件成功即判越狱）：隐藏路径一律失败。
+        sel = @selector(createFileAtPath:contents:attributes:);
+        method = class_getInstanceMethod(fmClass, sel);
+        if (method && !FLEXingJBSHasHookForMethod(method)) {
+            gJBSOrigCreateFile = method_getImplementation(method);
+            replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj,
+                                                           __unsafe_unretained NSString *path,
+                                                           __unsafe_unretained NSData *contents,
+                                                           __unsafe_unretained NSDictionary *attributes) {
+                if (FLEXingJBSIsActive() && FLEXingJBSPathShouldHide(path)) return NO;
+                return ((BOOL (*)(id, SEL, NSString *, NSData *, NSDictionary *))gJBSOrigCreateFile)(selfObj, sel, path, contents, attributes);
+            });
+            FLEXingJBSInstallMethodHookLocked(fmClass, NSStringFromSelector(sel), replacement);
+        }
+
+        sel = @selector(contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:);
+        method = class_getInstanceMethod(fmClass, sel);
+        if (method && !FLEXingJBSHasHookForMethod(method)) {
+            gJBSOrigContentsOfDirectoryAtURL = method_getImplementation(method);
+            replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj,
+                                                         __unsafe_unretained NSURL *url,
+                                                         __unsafe_unretained NSArray *keys,
+                                                         NSDirectoryEnumerationOptions options,
+                                                         NSError * __autoreleasing *error) {
+                if (FLEXingJBSIsActive() && [url isKindOfClass:NSURL.class] &&
+                    FLEXingJBSPathShouldHide(url.path)) {
+                    FLEXingJBSSetNoSuchFileError(error, url.path);
+                    return nil;
+                }
+                return ((id (*)(id, SEL, NSURL *, NSArray *, NSDirectoryEnumerationOptions, NSError **))gJBSOrigContentsOfDirectoryAtURL)(selfObj, sel, url, keys, options, error);
+            });
+            FLEXingJBSInstallMethodHookLocked(fmClass, NSStringFromSelector(sel), replacement);
+        }
+
+        sel = @selector(subpathsAtPath:);
+        method = class_getInstanceMethod(fmClass, sel);
+        if (method && !FLEXingJBSHasHookForMethod(method)) {
+            gJBSOrigSubpathsAtPath = method_getImplementation(method);
+            replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj,
+                                                         __unsafe_unretained NSString *path) {
+                if (FLEXingJBSIsActive() && FLEXingJBSPathShouldHide(path)) return nil;
+                return ((id (*)(id, SEL, NSString *))gJBSOrigSubpathsAtPath)(selfObj, sel, path);
+            });
+            FLEXingJBSInstallMethodHookLocked(fmClass, NSStringFromSelector(sel), replacement);
+        }
+
+        sel = @selector(isDeletableFileAtPath:);
+        method = class_getInstanceMethod(fmClass, sel);
+        if (method && !FLEXingJBSHasHookForMethod(method)) {
+            gJBSOrigIsDeletable = method_getImplementation(method);
+            replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj,
+                                                           __unsafe_unretained NSString *path) {
+                if (FLEXingJBSIsActive() && FLEXingJBSPathShouldHide(path)) return NO;
+                return ((BOOL (*)(id, SEL, NSString *))gJBSOrigIsDeletable)(selfObj, sel, path);
+            });
+            FLEXingJBSInstallMethodHookLocked(fmClass, NSStringFromSelector(sel), replacement);
+        }
+    }
+
+    // ── NSURL -checkResourceIsReachableAndReturnError:：隐藏路径视为不可达 ──
+    Class urlClass = NSClassFromString(@"NSURL");
+    sel = @selector(checkResourceIsReachableAndReturnError:);
+    method = urlClass ? class_getInstanceMethod(urlClass, sel) : NULL;
+    if (method && !FLEXingJBSHasHookForMethod(method)) {
+        gJBSOrigURLReachable = method_getImplementation(method);
+        replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj,
+                                                       NSError * __autoreleasing *error) {
+            if (FLEXingJBSIsActive() && [selfObj isKindOfClass:NSURL.class] &&
+                FLEXingJBSPathShouldHide(((NSURL *)selfObj).path)) {
+                FLEXingJBSSetNoSuchFileError(error, ((NSURL *)selfObj).path);
+                return NO;
+            }
+            return ((BOOL (*)(id, SEL, NSError **))gJBSOrigURLReachable)(selfObj, sel, error);
+        });
+        FLEXingJBSInstallMethodHookLocked(urlClass, NSStringFromSelector(sel), replacement);
+    }
+
+    // ── NSString / NSData 写入测试：隐藏路径写入失败 ──
+    Class stringClass = NSClassFromString(@"NSString");
+    sel = @selector(writeToFile:atomically:encoding:error:);
+    method = stringClass ? class_getInstanceMethod(stringClass, sel) : NULL;
+    if (method && !FLEXingJBSHasHookForMethod(method)) {
+        gJBSOrigNSStringWrite = method_getImplementation(method);
+        replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj,
+                                                        __unsafe_unretained NSString *path,
+                                                        BOOL useAuxiliaryFile,
+                                                        NSStringEncoding enc,
+                                                        NSError * __autoreleasing *error) {
+            if (FLEXingJBSIsActive() && FLEXingJBSPathShouldHide(path)) {
+                FLEXingJBSSetNoSuchFileError(error, path);
+                return NO;
+            }
+            return ((BOOL (*)(id, SEL, NSString *, BOOL, NSStringEncoding, NSError **))gJBSOrigNSStringWrite)(selfObj, sel, path, useAuxiliaryFile, enc, error);
+        });
+        FLEXingJBSInstallMethodHookLocked(stringClass, NSStringFromSelector(sel), replacement);
+    }
+
+    Class dataClass = NSClassFromString(@"NSData");
+    sel = @selector(writeToFile:options:error:);
+    method = dataClass ? class_getInstanceMethod(dataClass, sel) : NULL;
+    if (method && !FLEXingJBSHasHookForMethod(method)) {
+        gJBSOrigNSDataWrite = method_getImplementation(method);
+        replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj,
+                                                        __unsafe_unretained NSString *path,
+                                                        NSDataWritingOptions options,
+                                                        NSError * __autoreleasing *error) {
+            if (FLEXingJBSIsActive() && FLEXingJBSPathShouldHide(path)) {
+                FLEXingJBSSetNoSuchFileError(error, path);
+                return NO;
+            }
+            return ((BOOL (*)(id, SEL, NSString *, NSDataWritingOptions, NSError **))gJBSOrigNSDataWrite)(selfObj, sel, path, options, error);
+        });
+        FLEXingJBSInstallMethodHookLocked(dataClass, NSStringFromSelector(sel), replacement);
+    }
+
+    // ── NSURLSessionConfiguration -connectionProxyDictionary：屏蔽系统代理配置 ──
+    Class configClass = NSClassFromString(@"NSURLSessionConfiguration");
+    sel = @selector(connectionProxyDictionary);
+    method = configClass ? class_getInstanceMethod(configClass, sel) : NULL;
+    if (method && !FLEXingJBSHasHookForMethod(method)) {
+        gJBSOrigConnectionProxyDictionary = method_getImplementation(method);
+        replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) {
+            if (FLEXingJBSIsActive()) return nil;
+            return ((id (*)(id, SEL))gJBSOrigConnectionProxyDictionary)(selfObj, sel);
+        });
+        FLEXingJBSInstallMethodHookLocked(configClass, NSStringFromSelector(sel), replacement);
     }
 
     // ── UIApplication -canOpenURL:：越狱工具 scheme 返回 NO ──
@@ -742,6 +1172,36 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
                                                        __unsafe_unretained NSURL *url) {
             if (FLEXingJBSIsActive() && FLEXingJBSSchemeShouldHide(url)) return NO;
             return ((BOOL (*)(id, SEL, NSURL *))gJBSOrigCanOpenURL)(selfObj, sel, url);
+        });
+        FLEXingJBSInstallMethodHookLocked(appClass, NSStringFromSelector(sel), replacement);
+    }
+
+    // 直接 openURL 打开越狱工具 scheme 同样吞掉（部分检测不走 canOpenURL）。
+    sel = @selector(openURL:options:completionHandler:);
+    method = appClass ? class_getInstanceMethod(appClass, sel) : NULL;
+    if (method && !FLEXingJBSHasHookForMethod(method)) {
+        gJBSOrigOpenURLOptions = method_getImplementation(method);
+        replacement = imp_implementationWithBlock(^(__unsafe_unretained id selfObj,
+                                                    __unsafe_unretained NSURL *url,
+                                                    __unsafe_unretained NSDictionary *options,
+                                                    __unsafe_unretained id completion) {
+            if (FLEXingJBSIsActive() && FLEXingJBSSchemeShouldHide(url)) {
+                if (completion) ((__bridge void (^)(BOOL))completion)(NO);
+                return;
+            }
+            ((void (*)(id, SEL, NSURL *, NSDictionary *, id))gJBSOrigOpenURLOptions)(selfObj, sel, url, options, completion);
+        });
+        FLEXingJBSInstallMethodHookLocked(appClass, NSStringFromSelector(sel), replacement);
+    }
+
+    sel = @selector(openURL:);
+    method = appClass ? class_getInstanceMethod(appClass, sel) : NULL;
+    if (method && !FLEXingJBSHasHookForMethod(method)) {
+        gJBSOrigOpenURL = method_getImplementation(method);
+        replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj,
+                                                       __unsafe_unretained NSURL *url) {
+            if (FLEXingJBSIsActive() && FLEXingJBSSchemeShouldHide(url)) return NO;
+            return ((BOOL (*)(id, SEL, NSURL *))gJBSOrigOpenURL)(selfObj, sel, url);
         });
         FLEXingJBSInstallMethodHookLocked(appClass, NSStringFromSelector(sel), replacement);
     }
@@ -762,7 +1222,8 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
                 if (![key isKindOfClass:NSString.class]) continue;
                 NSString *name = (NSString *)key;
                 if ([name hasPrefix:@"DYLD_"] || [name hasPrefix:@"JB_"] ||
-                    [name isEqualToString:@"JBROOT"]) continue;
+                    [name isEqualToString:@"JBROOT"] || [name isEqualToString:@"_MSSafeMode"] ||
+                    [name isEqualToString:@"_SafeMode"]) continue;
                 filtered[name] = dictionary[key];
             }
             return [filtered copy];
@@ -803,8 +1264,8 @@ static void FLEXingJBSRestoreHooksLocked(NSMutableArray<FLEXingJBSHookRecord *> 
 
 #pragma mark - 越狱命名检测方法自动挂钩
 
-/// 选择器是否像「越狱检测」入口：只看零参方法；命中 jailbreak / prisonbreak / cydia /
-/// isRooted / rootedDevice / checkRoot / dangerousEnv… 等整词（小写包含）。
+/// 选择器是否像「越狱检测」入口：只看零参方法；命中 jail / prison / cydia /
+/// rooted / checkRoot / dangerousEnv… 等整词（小写包含）。
 static BOOL FLEXingJBSSelectorLooksLikeJailbreakCheck(NSString *selectorName) {
     if (selectorName.length == 0) return NO;
     NSString *lower = selectorName.lowercaseString;
@@ -815,12 +1276,19 @@ static BOOL FLEXingJBSSelectorLooksLikeJailbreakCheck(NSString *selectorName) {
         [lower hasPrefix:@"description"] || [lower hasPrefix:@"debugdescription"] ||
         [lower hasPrefix:@"hash"] || [lower hasPrefix:@"isequal"] || [lower hasPrefix:@"class"] ||
         [lower hasPrefix:@"responds"]) return NO;
+    // 排除 UI 根控制器等正常命名，避免把 isRootViewController 误当越狱检测。
+    if ([lower containsString:@"rootview"] || [lower containsString:@"rootcontroller"] ||
+        [lower containsString:@"rootnav"] || [lower containsString:@"rootwindow"] ||
+        [lower containsString:@"roottab"] || [lower containsString:@"rootstack"]) return NO;
     static NSArray<NSString *> *tokens;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        tokens = @[@"jailbreak", @"prisonbreak", @"cydia", @"isrooted", @"rooteddevice",
-                   @"devicerooted", @"checkroot", @"dangerousenv", @"dangerouslink",
-                   @"dangerousimage", @"yueyu"];
+        tokens = @[@"jail", @"prison", @"cydia", @"sileo", @"zebra", @"filza",
+                   @"isroot", @"rooted", @"checkroot", @"rootcheck", @"rootstatus",
+                   @"dangerousenv", @"dangerouslink", @"dangerousimage", @"dangerousfile",
+                   @"dangerousapp", @"dangerouspath", @"dangeroustool",
+                   @"substrate", @"substitute", @"ellekit", @"libhooker",
+                   @"frida", @"cycript", @"trollstore", @"yueyu"];
     });
     for (NSString *token in tokens) {
         if ([lower containsString:token]) return YES;
@@ -828,9 +1296,60 @@ static BOOL FLEXingJBSSelectorLooksLikeJailbreakCheck(NSString *selectorName) {
     return NO;
 }
 
+/// 选择器是否像「代理 / VPN 检测」入口：同时出现 proxy/vpn 与检测语义词（status / check /
+/// detect / alert / isProxy / hasProxy / vpnConnect…），允许带 1 个参数（如 checkHttpProxyStatusWithUserLocalScenario:）。
+static BOOL FLEXingJBSSelectorLooksLikeProxyCheck(NSString *selectorName) {
+    if (selectorName.length == 0) return NO;
+    NSString *lower = selectorName.lowercaseString;
+    if ([lower hasPrefix:@"set"] || [lower hasPrefix:@"init"] || [lower hasPrefix:@"dealloc"] ||
+        [lower hasPrefix:@"copy"] || [lower hasPrefix:@"new"] || [lower hasPrefix:@"alloc"] ||
+        [lower hasPrefix:@"description"] || [lower hasPrefix:@"hash"] ||
+        [lower hasPrefix:@"isequal"] || [lower hasPrefix:@"class"] ||
+        [lower hasPrefix:@"responds"]) return NO;
+    if (![lower containsString:@"proxy"] && ![lower containsString:@"vpn"]) return NO;
+    // 排除按 URL / Host / Request 解析代理的正常网络方法，只处理「检测 / 状态」语义。
+    if ([lower containsString:@"forurl"] || [lower containsString:@"forhost"] ||
+        [lower containsString:@"forrequest"] || [lower containsString:@"delegate"] ||
+        [lower containsString:@"handler"]) return NO;
+    static NSArray<NSString *> *signals;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        signals = @[@"status", @"check", @"detect", @"alert", @"isproxy", @"hasproxy",
+                    @"proxyenable", @"proxystate", @"proxysetting", @"usingproxy",
+                    @"getproxy", @"vpnconnect", @"isvpn", @"vpnstate", @"vpnenable"];
+    });
+    for (NSString *signal in signals) {
+        if ([lower containsString:signal]) return YES;
+    }
+    return NO;
+}
+
+/// 类名本身像越狱检测器（JailbreakChecker / JailBreakDetect…）：类里零参 BOOL 方法一律按检测处理。
+static BOOL FLEXingJBSClassNameLooksLikeJailbreakDetector(NSString *className) {
+    if (className.length == 0) return NO;
+    NSString *lower = className.lowercaseString;
+    static NSArray<NSString *> *tokens;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        tokens = @[@"jailbreak", @"jaildetect", @"jailcheck", @"jailbroken",
+                   @"prisonbreak", @"cydia", @"rootdetect"];
+    });
+    for (NSString *token in tokens) {
+        if ([lower containsString:token]) return YES;
+    }
+    return NO;
+}
+
+/// 代理 / VPN 检测结果对象：同时带上常见字段（checked / detail / action / isProxy / vpn…），
+/// 让「返回字典表示未检测到代理」的检测器读到「已检查、无代理」。
+static id FLEXingJBSFakeProxyResult(void) {
+    return @{@"checked": @NO, @"detail": @[], @"action": @0, @"status": @0,
+             @"isProxy": @NO, @"hasProxy": @NO, @"proxy": @NO, @"vpn": @NO};
+}
+
 static BOOL FLEXingJBSClassShouldScan(Class cls) {
     if (!cls) return NO;
-    const char *image = class_getImageName(cls);
+    const char *image = FLEXingJBSClassGetImageNameRaw(cls);
     if (!image) return NO;
     // 只扫 App 自身镜像（主程序 / 内嵌 Framework）；系统类与注入镜像跳过。
     if (strncmp(image, "/System/Library/", 16) == 0 || strncmp(image, "/usr/lib/", 9) == 0) return NO;
@@ -842,38 +1361,81 @@ static void FLEXingJBSTryAutoHookMethodLocked(Class cls, Method method, BOOL isC
     if (!cls || !method) return;
     if (!FLEXingJBSClassShouldScan(cls)) return;
     NSString *selectorName = NSStringFromSelector(method_getName(method));
-    if (!FLEXingJBSSelectorLooksLikeJailbreakCheck(selectorName)) return;
-    if (method_getNumberOfArguments(method) > 2) return;
-    if (FLEXingJBSHasHookForMethod(method)) return;
+    NSString *lower = selectorName.lowercaseString;
+    unsigned int argCount = method_getNumberOfArguments(method);
+    BOOL jailbreakName = FLEXingJBSSelectorLooksLikeJailbreakCheck(selectorName);
+    BOOL proxyName = !jailbreakName && FLEXingJBSSelectorLooksLikeProxyCheck(selectorName);
 
     const char *encoding = method_getTypeEncoding(method);
     if (!encoding || !encoding[0]) return;
     char ret = encoding[0];
     if (ret == 'r' && encoding[1]) ret = encoding[1];
 
+    if (!jailbreakName && !proxyName) {
+        // 类名本身像越狱检测器：类里零参 BOOL 方法都当检测入口（覆盖随机命名的检测方法）。
+        if (argCount > 2 || !FLEXingJBSClassNameLooksLikeJailbreakDetector(NSStringFromClass(cls))) return;
+        if (ret != 'B' && ret != 'c') return;
+        jailbreakName = YES;
+    }
+    if (jailbreakName && argCount > 2) return;
+    if (proxyName && argCount > 3) return;
+    if (FLEXingJBSHasHookForMethod(method)) return;
+
     IMP replacement = NULL;
-    if (ret == 'B' || ret == 'c') {
-        replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj) { return NO; });
-    } else if (ret == '@') {
-        NSString *lower = selectorName.lowercaseString;
-        BOOL looksDict = [lower containsString:@"info"] || [lower containsString:@"dict"] ||
-                         [lower containsString:@"map"] || [lower containsString:@"detail"];
-        BOOL looksArray = [lower containsString:@"tool"] || [lower containsString:@"env"] ||
-                          [lower containsString:@"file"] || [lower containsString:@"path"] ||
-                          [lower containsString:@"image"] || [lower containsString:@"app"] ||
-                          [lower containsString:@"url"] || [lower containsString:@"list"] ||
-                          [lower containsString:@"link"] || [lower containsString:@"name"] ||
-                          [lower containsString:@"item"] || [lower containsString:@"dir"];
-        if (looksDict) {
-            replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) { return @{}; });
-        } else if (looksArray) {
-            replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) { return @[]; });
-        } else {
-            replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) { return nil; });
+    if (jailbreakName) {
+        if (ret == 'B' || ret == 'c') {
+            replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj) { return NO; });
+        } else if (ret == '@') {
+            BOOL looksDict = [lower containsString:@"info"] || [lower containsString:@"dict"] ||
+                             [lower containsString:@"map"] || [lower containsString:@"detail"];
+            BOOL looksArray = [lower containsString:@"tool"] || [lower containsString:@"env"] ||
+                              [lower containsString:@"file"] || [lower containsString:@"path"] ||
+                              [lower containsString:@"image"] || [lower containsString:@"app"] ||
+                              [lower containsString:@"url"] || [lower containsString:@"list"] ||
+                              [lower containsString:@"link"] || [lower containsString:@"name"] ||
+                              [lower containsString:@"item"] || [lower containsString:@"dir"];
+            if (looksDict) {
+                replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) { return @{}; });
+            } else if (looksArray) {
+                replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) { return @[]; });
+            } else {
+                replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) { return nil; });
+            }
+        } else if (ret == 'i' || ret == 'q' || ret == 'I' || ret == 'Q' ||
+                   ret == 'l' || ret == 'L' || ret == 's' || ret == 'S') {
+            replacement = imp_implementationWithBlock(^long long(__unsafe_unretained id selfObj) { return 0; });
         }
-    } else if (ret == 'i' || ret == 'q' || ret == 'I' || ret == 'Q' ||
-               ret == 'l' || ret == 'L' || ret == 's' || ret == 'S') {
-        replacement = imp_implementationWithBlock(^long long(__unsafe_unretained id selfObj) { return 0; });
+    } else if (proxyName) {
+        BOOL oneArg = argCount >= 3;
+        if (ret == 'B' || ret == 'c') {
+            if (oneArg) {
+                replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj,
+                                                                __unsafe_unretained id arg) { return NO; });
+            } else {
+                replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj) { return NO; });
+            }
+        } else if (ret == '@') {
+            if (oneArg) {
+                replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj,
+                                                              __unsafe_unretained id arg) { return FLEXingJBSFakeProxyResult(); });
+            } else {
+                replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj) { return FLEXingJBSFakeProxyResult(); });
+            }
+        } else if (ret == 'v') {
+            BOOL silent = !oneArg && ([lower containsString:@"alert"] || [lower containsString:@"show"] ||
+                                      [lower containsString:@"detect"] || [lower containsString:@"check"]);
+            if (silent) {
+                replacement = imp_implementationWithBlock(^(__unsafe_unretained id selfObj) { });
+            }
+        } else if (ret == 'i' || ret == 'q' || ret == 'I' || ret == 'Q' ||
+                   ret == 'l' || ret == 'L' || ret == 's' || ret == 'S') {
+            if (oneArg) {
+                replacement = imp_implementationWithBlock(^long long(__unsafe_unretained id selfObj,
+                                                                     __unsafe_unretained id arg) { return 0; });
+            } else {
+                replacement = imp_implementationWithBlock(^long long(__unsafe_unretained id selfObj) { return 0; });
+            }
+        }
     }
     if (!replacement) return;
 
