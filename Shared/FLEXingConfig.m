@@ -524,16 +524,17 @@ BOOL FLEXingRuntimeIsReadyForClassScan(void) {
                     FLEXingRuntimeReadyFlush(reason);
                 });
             };
-            // UIKit 已加载才注册通知：非 UIKit 进程读通知常量常量会触发懒绑定崩溃。
+            // 用字符串字面量而不是 UIKit 常量：本文件不 import UIKit（也会编进不带
+            // UIKit 的宿主），直接引用符号会编译不过；这两个通知名就是符号名字符串。
             if (NSClassFromString(@"UIApplication") != nil) {
                 NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-                launchObserver = [center addObserverForName:UIApplicationDidFinishLaunchingNotification
+                launchObserver = [center addObserverForName:@"UIApplicationDidFinishLaunchingNotification"
                                                      object:nil
                                                       queue:NSOperationQueue.mainQueue
                                                  usingBlock:^(__unused NSNotification *note) {
                     armDelay("didFinishLaunching+1.5s", 1.5);
                 }];
-                activeObserver = [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                activeObserver = [center addObserverForName:@"UIApplicationDidBecomeActiveNotification"
                                                      object:nil
                                                       queue:NSOperationQueue.mainQueue
                                                  usingBlock:^(__unused NSNotification *note) {
