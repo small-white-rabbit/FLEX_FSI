@@ -87,11 +87,29 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
             ca-certificates curl git make perl xz-utils dpkg-dev fakeroot \
-            rsync python3 file
+            rsync python3 file libplist-utils
           # L1ghtmann 的 clang 11 工具链依赖 ncurses5 兼容库 libtinfo5；
           # 新版仓库里该包可能已移除，装不上不阻断（真缺会在工具链自检处报错）。
           sudo apt-get install -y --no-install-recommends libtinfo5 \
             || echo "::warning::libtinfo5 unavailable (clang 11 toolchain may need it)"
+          # libplist-utils 提供系统版 /usr/bin/plistutil（链接 jammy 自带的 libplist-2.0.so.3）。
+          # GitHub runner 预装的 Homebrew 版 plistutil 缺 libplist-2.0.so.4 动态库，不能直接用，
+          # 后面会通过独立的 tools 目录把 /usr/bin/plistutil 顶到 PATH 最前面。
+          test -x /usr/bin/plistutil || { echo "::error::/usr/bin/plistutil is missing (libplist-utils install failed)"; exit 1; }
+          echo "plistutil in default PATH: $(command -v plistutil || echo none)"
+          /usr/bin/plistutil -v 2>&1 | head -n 1 || true
+          # 冒烟测试：Theos 的 convert_xml_plist.sh 调用形式为 plistutil -i <file> -f bin -o <file>
+          plist_probe="$RUNNER_TEMP/plist-probe.plist"
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0"><dict><key>probe</key><string>ok</string></dict></plist>' \
+            > "$plist_probe"
+          /usr/bin/plistutil -i "$plist_probe" -f bin -o "$RUNNER_TEMP/plist-probe.bin.plist"
+          case "$(head -c 6 "$RUNNER_TEMP/plist-probe.bin.plist")" in
+            bplist) echo "OK: /usr/bin/plistutil converts xml -> binary plist" ;;
+            *) echo "::error::/usr/bin/plistutil did not produce a binary plist"; exit 1 ;;
+          esac
           dpkg-deb --version
           python3 --version
 
@@ -199,13 +217,24 @@ jobs:
             theos_ready || { echo "::error::theos is incomplete after setup"; exit 1; }
           fi
 
-          # 工具链自带的 ldid 暴露到 PATH：后面的 entitlements 校验步骤按 command -v ldid 查找。
+          # 统一的工具目录，挂到后续步骤 PATH 的最前面：
+          #   · ldid：用 roothide/theos Linux 工具链自带的（签名 + 校验 entitlements 用）；
+          #   · plistutil：固定用 apt 安装的 Ubuntu 版 /usr/bin/plistutil。Theos 的
+          #     convert_xml_plist.sh（internal-package 阶段）按 PATH 查找 plistutil，
+          #     而 GitHub runner 预装的 Homebrew 版 plistutil 一跑就报
+          #     "libplist-2.0.so.4: cannot open shared object file"（brew 的库路径未导出）。
           # 缓存命中时也要执行，所以放在 if/else 之外。
           ldid_path="$(find "$THEOS/toolchain" -type f -name ldid -print -quit 2>/dev/null || true)"
           [ -n "$ldid_path" ] || { echo "::error::ldid is missing from the Linux toolchain"; exit 1; }
           chmod +x "$ldid_path"
-          echo "$(dirname "$ldid_path")" >> "$GITHUB_PATH"
+          test -x /usr/bin/plistutil || { echo "::error::/usr/bin/plistutil is missing"; exit 1; }
+          tools_dir="$RUNNER_TEMP/flexing-tools"
+          mkdir -p "$tools_dir"
+          ln -sf "$ldid_path" "$tools_dir/ldid"
+          ln -sf /usr/bin/plistutil "$tools_dir/plistutil"
+          echo "$tools_dir" >> "$GITHUB_PATH"
           "$ldid_path" 2>&1 | head -n 1 || true
+          /usr/bin/plistutil -v 2>&1 | head -n 1 || true
 
       - name: Record build inputs
         shell: bash
