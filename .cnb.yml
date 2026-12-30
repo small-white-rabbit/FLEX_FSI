@@ -7,6 +7,8 @@
 #   · 包架构仍由 THEOS_PACKAGE_SCHEME=roothide 决定（iphoneos-arm64e），与宿主无关。
 #   · /opt/theos（theos 仓库 + Linux 工具链 + iOS SDK）用 docker.volumes 缓存，
 #     命中后安装阶段不再下载 theos / toolchain / SDK。
+#   · CNB 的 script 默认由 sh（Ubuntu 下是 dash）执行，没有 pipefail，所以下面所有
+#     脚本都只用 POSIX sh 语法（set -eu / set -eux），不要加 bash 专属写法。
 #
 # 触发：
 #   · push 到 main：自动构建 roothide DEB，并把 DEB 与 SHA256SUMS 传为构建附件。
@@ -29,7 +31,7 @@
 .roothide-stages: &roothide-stages
   - name: 安装基础依赖
     script: |
-      set -euxo pipefail
+      set -eux
       export DEBIAN_FRONTEND=noninteractive
       SUDO=""
       if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
@@ -46,7 +48,7 @@
   - name: 准备 Theos 与 Linux 工具链
     # 命中缓存时只做自检（数秒）；未命中首次需拉 roothide/theos、clang 工具链、iOS SDK。
     script: |
-      set -euxo pipefail
+      set -eux
       export PS4='+ $(date -u +%H:%M:%SZ) '
       export GIT_TERMINAL_PROMPT=0
       test -n "${THEOS:-}" || { echo "ERROR: THEOS is not set"; exit 1; }
@@ -143,7 +145,7 @@
     #   pinned  = 本仓库 .gitmodules 记录的 gitlink
     #   其它值  = 当作 commit SHA / 分支 / tag 检出
     script: |
-      set -euxo pipefail
+      set -eux
       ref="${flex_ref:-master}"
       echo "Requested FLEX ref: $ref"
       if [ "$ref" = "pinned" ]; then
@@ -166,7 +168,7 @@
 
   - name: 记录构建输入
     script: |
-      set -euxo pipefail
+      set -eux
       echo "Runner OS: Linux $(uname -m)"
       echo "FLEX  : $(git -C libflex/FLEX rev-parse HEAD)"
       echo "Reflex: $(git -C libreflex/Reflex rev-parse HEAD 2>/dev/null || echo 'not checked out')"
@@ -177,7 +179,7 @@
 
   - name: 构建 roothide 包
     script: |
-      set -euxo pipefail
+      set -eux
       # 两个 Makefile 默认 scheme 是 rootless（?=），命令行赋值选中 roothide 并经 MAKEFLAGS 传给子 make。
       # ARCHS=arm64：注入的 dylib 为 arm64；独立 App FLEXingManager 由同一个根 Makefile 构建。
       # Linux 上 Makefile 的 otool 防回归检查因缺少 otool 自动跳过（有 2>/dev/null 兜底），
@@ -191,7 +193,7 @@
 
   - name: 校验构建期补丁标记
     script: |
-      set -euo pipefail
+      set -eu
       for marker in \
         FLEX4BetaAppInjectionPathFixMarker \
         FLEX4BetaAutoFlexOptionAMarker ; do
@@ -204,7 +206,7 @@
 
   - name: 校验产物为 roothide 包
     script: |
-      set -euxo pipefail
+      set -eux
       command -v dpkg-deb >/dev/null || { echo "ERROR: dpkg-deb is not available"; exit 1; }
       deb=""
       for f in packages/*.deb; do
@@ -258,7 +260,7 @@
 
   - name: 校验独立 App 与已移除的设置面板
     script: |
-      set -euxo pipefail
+      set -eux
       root="/tmp/deb-root"
       rm -rf "$root"; mkdir -p "$root"
       dpkg-deb -x packages/*.deb "$root"
@@ -311,7 +313,7 @@
 
   - name: 生成 SHA256SUMS
     script: |
-      set -euo pipefail
+      set -eu
       cd packages
       sha256sum ./*.deb > SHA256SUMS
       cat SHA256SUMS
@@ -328,7 +330,7 @@
 
   - name: 输出产物位置
     script: |
-      set -euo pipefail
+      set -eu
       echo "构建号: $CNB_BUILD_ID"
       echo "构建日志: $CNB_BUILD_WEB_URL"
       echo "已上传附件: ${UPLOADED_FILES:-（见上一阶段输出）}"
