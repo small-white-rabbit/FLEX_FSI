@@ -1184,9 +1184,9 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
         replacement = imp_implementationWithBlock(^(__unsafe_unretained id selfObj,
                                                     __unsafe_unretained NSURL *url,
                                                     __unsafe_unretained NSDictionary *options,
-                                                    __unsafe_unretained id completion) {
+                                                    void (^completion)(BOOL)) {
             if (FLEXingJBSIsActive() && FLEXingJBSSchemeShouldHide(url)) {
-                if (completion) ((__bridge void (^)(BOOL))completion)(NO);
+                if (completion) completion(NO);
                 return;
             }
             ((void (*)(id, SEL, NSURL *, NSDictionary *, id))gJBSOrigOpenURLOptions)(selfObj, sel, url, options, completion);
