@@ -7,8 +7,8 @@ branch:
         event: web_trigger_build_roothide
         permissions:
           roles:
-            - owner
             - master
+            - developer
         inputs:
           flex_ref:
             name: FLEX 子模块修订
