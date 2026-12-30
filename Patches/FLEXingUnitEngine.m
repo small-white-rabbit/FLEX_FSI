@@ -3,7 +3,7 @@
 //  FlexPatch
 //
 //  Hook 后端：libobjc 原生 method_setImplementation / 转发引擎（FLEXingForwardEngine），
-//  3.10.45 起不再链接 libsubstrate（dylib 依赖只剩系统库，系统应用进程里也能加载）。
+//  3.10.45 起不再链接 libsubstrate（dylib 依赖只剩系统库）。
 //
 
 #import "FLEXingUnitEngine.h"
@@ -22,7 +22,7 @@
 
 // 3.10.45：不再声明/调用 libsubstrate 的 MSHookMessageEx —— 本文件只用 libobjc
 // 的 method_setImplementation（配合 FLEXingHookRegistry 落地本类 Method），
-// 去掉越狱库依赖后 FLEXing.dylib 在系统应用进程里也能被 dlopen。
+// 去掉越狱库依赖后 FLEXing.dylib 只依赖系统库。
 
 // ─── 幂等键 ──────────────────────────────────────────────────────────────────
 

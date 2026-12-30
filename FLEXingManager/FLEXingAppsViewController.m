@@ -16,8 +16,6 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <sys/sysctl.h>
 
-static NSString * const FLEXingShowSystemAppsKey = @"FLEXingPrefsShowSystemApps";
-
 static NSString * const FLEXingApplicationsKey = @"Applications";
 static NSString * const FLEXingEnabledKey = @"Enabled";
 static NSString * const FLEXingAutoShowKey = @"AutoShow";
@@ -38,7 +36,6 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 @property (nonatomic, strong) UISearchController *searchController;
 
 @property (nonatomic, copy) NSString *query;
-@property (nonatomic, assign) BOOL showSystemApps;
 @property (nonatomic, copy) NSArray<FLEXingAppInfo *> *allApplications;
 @property (nonatomic, copy) NSArray<FLEXingAppInfo *> *visibleApplications;
 @property (nonatomic, copy) NSSet<NSString *> *bundlesWithRules;
@@ -66,7 +63,6 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
         _query = @"";
-        _showSystemApps = [NSUserDefaults.standardUserDefaults boolForKey:FLEXingShowSystemAppsKey];
         _allApplications = @[];
         _visibleApplications = @[];
         _preferencesSnapshot = @{};
@@ -98,8 +94,6 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // 「显示系统应用」开关在设置页修改：每次出现都重读，避免已入栈的本页仍按旧值过滤。
-    self.showSystemApps = [NSUserDefaults.standardUserDefaults boolForKey:FLEXingShowSystemAppsKey];
     // 每次出现都重新读盘：从应用详情页返回时，Enable/AutoShow 可能已被修改。
     [self loadPreferences];
 }
@@ -295,13 +289,7 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
     [self writeSnapshotPatches:enabled forBundleIdentifier:bundleIdentifier];
     [self persistPreferences];
 
-    if (enabled) {
-        [self maybeShowRestartNotice];
-        // 启用后把本机系统应用写进注入过滤器（系统应用能否被注入取决于 Filter 是否命中）。
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            [FLEXingAppEnumerator syncSystemAppInjectionFilter];
-        });
-    }
+    if (enabled) [self maybeShowRestartNotice];
 }
 
 + (NSArray<FLEXingAppInfo *> *)collectApplicationsWithPreferences:(NSDictionary *)preferences {
@@ -318,11 +306,12 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
         for (NSString *bundleIdentifier in saved) {
             if (![bundleIdentifier isKindOfClass:NSString.class] || bundleIdentifier.length == 0) continue;
             if ([known containsObject:bundleIdentifier]) continue;
+            // 3.10.46：全面移除系统应用支持，旧偏好里残留的 com.apple.* 不再列出。
+            if ([bundleIdentifier hasPrefix:@"com.apple."]) continue;
 
             FLEXingAppInfo *application = [FLEXingAppInfo new];
             application.displayName = bundleIdentifier;
             application.bundleIdentifier = bundleIdentifier;
-            application.systemApplication = [bundleIdentifier hasPrefix:@"com.apple."];
             application.userAdded = YES;
             [applications addObject:application];
         }
@@ -410,8 +399,6 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
     for (FLEXingAppInfo *application in self.allApplications) {
         BOOL enabled = [self isBundleEnabled:application.bundleIdentifier];
         BOOL hasRules = [bundlesWithRules containsObject:application.bundleIdentifier ?: @""];
-
-        if (!self.showSystemApps && application.isSystemApplication && !enabled && !hasRules) continue;
 
         if (tokens.count > 0) {
             // 一级应用名 → 二级 Bundle ID → 三级可执行文件名，可跳级但不可倒序。

@@ -108,8 +108,8 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Patches/FLEXingAICaptureViewController.m
 $(TWEAK_NAME)_FRAMEWORKS = UIKit Foundation CoreFoundation WebKit
 $(TWEAK_NAME)_CFLAGS += -fobjc-arc -w -IShared -IPatches
-# 3.10.45：不再强链接 libsubstrate（ellekit 在 roothide 下提供）。系统应用进程里
-# 越狱库路径可能不可见 / 不可加载，dylib 只要带一条解析不了的 LC_LOAD_DYLIB，dyld
+# 3.10.45：不再强链接 libsubstrate（ellekit 在 roothide 下提供）。部分进程里越狱库
+# 路径可能不可见 / 不可加载，dylib 只要带一条解析不了的 LC_LOAD_DYLIB，dyld
 # 就会放弃整个 FLEXing.dylib，连 %ctor 的 ctor.reached 都进不来（注入诊断零记录）。
 # 现在 dylib 依赖只剩系统库；Logos %hook 注册引用的 MSHookMessageEx 由
 # Patches/FLEXingNativeHook.m 用 libobjc 原生 API 实现（与 AppFixGuard 同思路）。
@@ -236,12 +236,12 @@ before-package::
 	fi
 
 # 防回归（3.10.45）：FLEXing.dylib 不得再硬链 libsubstrate / libellekit / libhooker。
-# 系统应用进程里越狱库可能不可见 / 不可加载；dylib 只要带一条解析不了的 LC_LOAD_DYLIB，
+# 越狱库在部分进程里可能不可见 / 不可加载；dylib 只要带一条解析不了的 LC_LOAD_DYLIB，
 # dyld 就会放弃整个 dylib（连 ctor.reached 都不写，注入诊断零记录）。检出则构建失败。
 before-package::
 	@dylib="$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/FLEXing.dylib"; \
 	if [ -f "$$dylib" ] && otool -L "$$dylib" 2>/dev/null | grep -Eq 'libsubstrate|libellekit|libhooker'; then \
-		echo "ERROR: FLEXing.dylib hard-links a jailbreak library (would fail to load in system app processes)"; \
+		echo "ERROR: FLEXing.dylib hard-links a jailbreak library (would fail to load where the jailbreak library is unavailable)"; \
 		otool -L "$$dylib" | grep -E 'libsubstrate|libellekit|libhooker'; \
 		exit 1; \
 	fi

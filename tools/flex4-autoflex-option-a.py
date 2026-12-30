@@ -11,68 +11,26 @@ plist_text = '''{
     Filter =     {
         Bundles =         (
             "com.apple.UIKit",
-            "com.apple.UIKitCore",
-            "com.apple.springboard",
-            "com.apple.AppStore",
-            "com.apple.mobilesafari",
-            "com.apple.Preferences",
-            "com.apple.MobileSMS",
-            "com.apple.mobilemail",
-            "com.apple.mobilecal",
-            "com.apple.mobiletimer",
-            "com.apple.mobilephone",
-            "com.apple.MobileAddressBook",
-            "com.apple.mobilenotes",
-            "com.apple.reminders",
-            "com.apple.mobileslideshow",
-            "com.apple.camera",
-            "com.apple.Maps",
-            "com.apple.Health",
-            "com.apple.Home",
-            "com.apple.Music",
-            "com.apple.podcasts",
-            "com.apple.iBooks",
-            "com.apple.news",
-            "com.apple.tv",
-            "com.apple.tips",
-            "com.apple.stocks",
-            "com.apple.weather",
-            "com.apple.calculator",
-            "com.apple.compass",
-            "com.apple.measure",
-            "com.apple.VoiceMemos",
-            "com.apple.DocumentsApp",
-            "com.apple.facetime",
-            "com.apple.findmy",
-            "com.apple.Passbook",
-            "com.apple.Bridge",
-            "com.apple.shortcuts",
-            "com.apple.Translate",
-            "com.apple.freeform",
-            "com.apple.Passwords",
-            "com.apple.MobileStore",
-            "com.apple.Videos",
-            "com.apple.Fitness",
-            "com.apple.journal",
-            "com.apple.Magnifier"
+            "com.apple.UIKitCore"
         );
     };
 }
 '''
+# 3.10.46：全面移除系统应用注入支持，过滤器只保留 UIKit / UIKitCore 框架过滤器
+# （普通 App 都链接 UIKit，不靠枚举系统 App bundle id 注入）。
 required_plist_tokens = (
     'com.apple.UIKit',
     'com.apple.UIKitCore',
-    'com.apple.springboard',
-    'com.apple.AppStore',
-    'com.apple.mobilesafari',
 )
 plist_current = plist.read_text() if plist.exists() else ''
-if not all(token in plist_current for token in required_plist_tokens):
+if not all(token in plist_current for token in required_plist_tokens) or any(
+    token in plist_current for token in ('com.apple.AppStore', 'com.apple.mobilesafari', 'com.apple.springboard')
+):
     plist.write_text(plist_text)
     changed = True
-    print('Seeded FLEXing.plist with UIKit + system app filter')
+    print('Reset FLEXing.plist to UIKit / UIKitCore filter only')
 else:
-    print('FLEXing.plist already covers UIKit + system app filter; leaving existing filter intact')
+    print('FLEXing.plist already uses the UIKit / UIKitCore filter only')
 
 tweak = Path('Tweak.xm')
 text = tweak.read_text()
@@ -123,8 +81,9 @@ inline bool isLikelyUIProcess() {
     NSString *bundleIdentifier = NSBundle.mainBundle.bundleIdentifier ?: @"";
     HBLogInfo(@"FLEXing: executablePath: %@ bundlePath: %@ bundleIdentifier: %@", executablePath, bundlePath, bundleIdentifier);
 
-    if ([bundleIdentifier isEqualToString:@"com.apple.springboard"] || [executablePath hasSuffix:@"CoreServices/SpringBoard.app/SpringBoard"]) {
-        return YES;
+    // 3.10.46：全面移除系统应用支持，com.apple.* 进程一律不加载。
+    if ([bundleIdentifier hasPrefix:@"com.apple."]) {
+        return NO;
     }
 
 #if TARGET_OS_SIMULATOR
@@ -205,8 +164,9 @@ inline bool isLikelyUIProcess() {
     NSString *bundleIdentifier = NSBundle.mainBundle.bundleIdentifier ?: @"";
     HBLogInfo(@"FLEXing: executablePath: %@ bundlePath: %@ bundleIdentifier: %@ processName: %@", executablePath, bundlePath, bundleIdentifier, executableName);
 
-    if ([bundleIdentifier isEqualToString:@"com.apple.springboard"] || [executablePath hasSuffix:@"CoreServices/SpringBoard.app/SpringBoard"]) {
-        return YES;
+    // 3.10.46：全面移除系统应用支持，com.apple.* 进程一律不加载。
+    if ([bundleIdentifier hasPrefix:@"com.apple."]) {
+        return NO;
     }
 
     if (FLEX4BetaBundleIdentifierLooksUnsafe(bundleIdentifier)) {

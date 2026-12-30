@@ -327,28 +327,39 @@ def assert_detail_and_icon_safety() -> None:
           and "defaultWorkspace" not in trace_candidates
           and "contentsOfDirectoryAtPath:root" in trace_candidates,
           "启动 trace 候选发现不得调用 LSApplicationWorkspace 枚举全部应用")
-    check('@"/var/mobile"' in trace_candidates and 'stringByAppendingPathComponent:@"tmp"' in trace_candidates,
-          "trace 候选路径必须覆盖系统 App 的 /var/mobile/Library/Preferences 与 tmp")
+    check('@"/var/mobile"' not in trace_candidates
+          and "Data/SystemApplication" not in trace_candidates
+          and "Data/InternalApplication" not in trace_candidates
+          and 'stringByAppendingPathComponent:@"tmp"' in trace_candidates,
+          "trace 候选路径只扫 Data/Application 容器（含 tmp 兜底），不得再覆盖系统应用")
     filter_plist = (ROOT / "FLEXing.plist").read_text(encoding="utf-8")
-    for token in ("com.apple.UIKit", "com.apple.UIKitCore", "com.apple.springboard",
-                  "com.apple.AppStore", "com.apple.mobilesafari"):
-        check(token in filter_plist, f"FLEXing.plist 注入过滤器缺少 {token}")
+    check("com.apple.UIKit" in filter_plist and "com.apple.UIKitCore" in filter_plist
+          and "com.apple.AppStore" not in filter_plist
+          and "com.apple.mobilesafari" not in filter_plist
+          and "com.apple.springboard" not in filter_plist,
+          "FLEXing.plist 只保留 UIKit / UIKitCore 框架过滤器，不得再列系统应用")
     option_a_script = (ROOT / "tools/flex4-autoflex-option-a.py").read_text(encoding="utf-8")
-    check("com.apple.springboard" in option_a_script and "com.apple.AppStore" in option_a_script
-          and "leaving existing filter intact" in option_a_script,
-          "构建脚本不得把 FLEXing.plist 覆盖回仅 UIKit/UIKitCore 的旧过滤器")
+    option_a_plist = option_a_script.split("plist_text = \'\'\'", 1)[1].split("\'\'\'", 1)[0]
+    check("com.apple.AppStore" not in option_a_plist
+          and "com.apple.springboard" not in option_a_plist
+          and "com.apple.UIKitCore" in option_a_plist,
+          "构建脚本的 plist 模板不得再写回系统应用过滤器")
     enumerator = (ROOT / "Shared/FLEXingAppEnumerator.m").read_text(encoding="utf-8")
-    check('addRoot(@"/Applications", 0)' in enumerator
-          and "/System/Cryptexes/App/System/Applications" in enumerator,
-          "应用枚举必须覆盖 rootfs /Applications 与 cryptex 系统应用目录")
+    check('addRoot(@"/System/Applications"' not in enumerator
+          and "/System/Cryptexes" not in enumerator
+          and 'addRoot(@"/Applications"' not in enumerator
+          and "/System/Library/CoreServices" not in enumerator
+          and 'hasPrefix:@"com.apple."' in enumerator,
+          "应用枚举不得扫描系统应用目录，并跳过 com.apple.* 条目")
     identity = (ROOT / "Shared/FLEXingProcessIdentity.h").read_text(encoding="utf-8")
-    check("FLEXingProcessBundleIdentifierIsKnownSystemApp" in identity
-          and "com.apple.mobilesafari" in identity
-          and "FLEXingProcessBundleIdentifierIsKnownSystemApp" in tweak,
-          "系统应用路径兜底必须用已知系统应用白名单放行")
-    for token in ("com.apple.Fitness", "com.apple.journal", "com.apple.Magnifier"):
-        check(token in filter_plist and token in option_a_script,
-              f"系统应用注入过滤与构建脚本必须同步包含 {token}")
+    check("FLEXingProcessBundleIdentifierIsKnownSystemApp" not in identity
+          and "FLEXingProcessBundleIdentifierIsKnownSystemApp" not in tweak
+          and "/System/Applications/" not in identity
+          and "/System/Cryptexes/" not in identity,
+          "进程身份判定不得再放行系统应用")
+    check('if ([bundleIdentifier hasPrefix:@"com.apple."])' in tweak
+          and 'if ([currentBundleIdentifier hasPrefix:@"com.apple."])' in tweak,
+          "注入侧必须对 com.apple.* 进程零副作用直接拒绝")
     ctor_block = tweak.split("%ctor {")[-1]
     check(ctor_block.find('FLEXingTraceLaunch(@"ctor.reached"') <
           ctor_block.find("if (FLEX4BetaIsShareServiceProcess())"),
@@ -363,19 +374,23 @@ def assert_detail_and_icon_safety() -> None:
           and "UILayoutPriorityRequired" in patch_list and "_flexPrefixLabel" in patch_list,
           "分组头 Flex 前缀必须有固定宽度与必需抗压缩优先级，不能被详情文案挤掉")
     apps_vc = (ROOT / "FLEXingManager/FLEXingAppsViewController.m").read_text(encoding="utf-8")
-    check(apps_vc.count("boolForKey:FLEXingShowSystemAppsKey") >= 2,
-          "应用加载页每次出现都必须重读「显示系统应用」开关")
+    check("FLEXingShowSystemAppsKey" not in apps_vc and "showSystemApps" not in apps_vc
+          and "syncSystemAppInjectionFilter" not in apps_vc,
+          "应用加载页不得再有「显示系统应用」开关与系统应用过滤器同步")
     enumerator_impl = (ROOT / "Shared/FLEXingAppEnumerator.m").read_text(encoding="utf-8")
     enumerator_header = (ROOT / "Shared/FLEXingAppEnumerator.h").read_text(encoding="utf-8")
-    check("syncSystemAppInjectionFilter" in enumerator_impl
-          and "syncSystemAppInjectionFilter" in enumerator_header
-          and "FLEXing.plist" in enumerator_impl
-          and "isSystemApplication" in enumerator_impl,
-          "管理端必须把本机枚举到的系统应用写进注入过滤器 FLEXing.plist")
-    check("syncSystemAppInjectionFilter" in app
-          and "syncSystemAppInjectionFilter" in apps_vc
-          and "syncSystemAppInjectionFilter" in settings,
-          "启动、启用应用与打开「显示系统应用」时都必须刷新注入过滤器")
+    check("syncSystemAppInjectionFilter" not in enumerator_impl
+          and "syncSystemAppInjectionFilter" not in enumerator_header
+          and "injectionFilter" not in enumerator_header
+          and "isSystemApplication" not in enumerator_impl
+          and "systemApplication" not in enumerator_impl,
+          "应用枚举不得再写注入过滤器或保留系统应用标记")
+    check("syncSystemAppInjectionFilter" not in app
+          and "systemAppsSwitch" not in settings
+          and "FLEXingPrefsShowSystemApps" not in settings
+          and "case 1: return 2;" in settings
+          and "不支持系统应用" in settings,
+          "启动与设置页不得再同步系统应用过滤器；设置页需去掉开关并拒绝添加 com.apple.*")
     snippets = config.split("FLEXingLaunchTraceFileSnippets(void)")[-1].split("FLEXingClearLaunchTrace(void)")[0]
     check("st_mtime" in snippets and "seenInodes" in snippets and "S_ISREG" in snippets,
           "trace 读取必须跳过过期文件并按 inode 去重")
@@ -386,14 +401,15 @@ def assert_detail_and_icon_safety() -> None:
     check("已启用但没有注入记录的 App" in diag and "FLEXingEnabledBundleIdentifiers" in diag
           and "traceBundles" in diag,
           "排查页必须列出已启用但无任何注入记录的 App 并提示检查 tweak 注入开关")
-    check("injectionFilterContainsBundleIdentifier" in diag
-          and "注入过滤器：" in diag,
-          "排查页对无注入记录的 App 必须显示其是否已在注入过滤器里")
-    # ── 3.10.45：零越狱库依赖 + 系统应用容器扫描 + 偏好多候选读取 ──
+    check("injectionFilterContainsBundleIdentifier" not in diag
+          and "injectionFilterPath" not in diag
+          and "系统应用还需确认" not in diag,
+          "排查页不得再显示系统应用注入过滤器提示")
+    # ── 3.10.45：零越狱库依赖；3.10.46：全面移除系统应用支持 ──
     makefile_text = (ROOT / "Makefile").read_text(encoding="utf-8")
     makefile_code_lines = "\n".join(ln for ln in makefile_text.splitlines() if not ln.lstrip().startswith("#"))
     check("-lsubstrate" not in makefile_code_lines,
-          "Makefile 不得再链接 libsubstrate（系统应用进程里越狱库不可加载会让整个 dylib 加载失败）")
+          "Makefile 不得再链接 libsubstrate（越狱库在部分进程里不可加载会让整个 dylib 加载失败）")
     tweak_files_block = makefile_text.split("$(TWEAK_NAME)_FILES =", 1)[1].split("$(TWEAK_NAME)_FRAMEWORKS", 1)[0]
     manager_files_block = makefile_text.split("FLEXingManager_FILES =", 1)[1].split("FLEXingManager_FRAMEWORKS", 1)[0]
     check("-Wl,-dead_strip_dylibs" in makefile_text
@@ -418,20 +434,22 @@ def assert_detail_and_icon_safety() -> None:
     check("MSHookMessageEx(Class" not in unit_engine,
           "FLEXingUnitEngine 不得再声明/依赖 libsubstrate 的 MSHookMessageEx")
     config_h = (ROOT / "Shared/FLEXingConfig.h").read_text(encoding="utf-8")
-    check("FLEXingPreferencesCandidatePaths" in config_h
-          and "FLEXingContainerBundleIdentifier" in config_h,
-          "FLEXingConfig.h 必须声明偏好多候选读取与容器属主反推接口")
-    check("FLEXingPreferencesCandidatePaths" in config
-          and "FLEXingPreferencesCandidatePaths() ?: @[]" in config
-          and 'add(@"/var/mobile/Library/Preferences/com.github.devnoname120.flexing.plist")' in config,
-          "FLEXingLoadPreferences 必须按 jbroot 路径 → 真实 /var/mobile 路径多候选回退读取")
-    check("Data/SystemApplication" in config
-          and "Data/InternalApplication" in config
-          and config.count("SystemApplication") >= 3
-          and "MCMMetadataIdentifier" in config
-          and "FLEXingContainerBundleIdentifier" in config
-          and "【系统/内部应用容器】" in config,
-          "trace 扫描与路径自检必须覆盖 Data/SystemApplication / Data/InternalApplication 并用 MCMMetadataIdentifier 反推属主")
+    check("FLEXingPreferencesCandidatePaths" not in config_h
+          and "FLEXingContainerBundleIdentifier" not in config_h,
+          "FLEXingConfig.h 不得再声明系统应用偏好多候选与容器属主反推接口")
+    check("FLEXingPreferencesCandidatePaths" not in config
+          and "FLEXingContainerBundleIdentifier" not in config
+          and "MCMMetadataIdentifier" not in config
+          and "Data/SystemApplication" not in config
+          and "Data/InternalApplication" not in config
+          and '@"SystemApplication"' not in config
+          and '@"InternalApplication"' not in config
+          and "【系统/内部应用容器】" not in config,
+          "不得再扫描 Data/SystemApplication / Data/InternalApplication 或做系统应用偏好回退")
+    check("FLEXingSanitizedPreferences" in config
+          and "result[FLEXingApplicationsKey] = [filtered copy]" in config
+          and 'hasPrefix:@"com.apple."' in config,
+          "旧偏好里残留的 com.apple.* 系统应用条目必须在读取时剔除")
 
     # 生命周期模型：页面持有的图标与共享缓存分别管理。
     retained = set()

@@ -4,7 +4,7 @@
 //
 //  3.10.45：零越狱库依赖的 MSHookMessageEx 实现（只服务本 dylib 内 Logos 生成的
 //  %hook 注册代码）。旧构建通过 `-lsubstrate` 强链接 libsubstrate.dylib（ellekit
-//  在 roothide 下提供）；在系统应用进程里越狱库路径可能不可见 / 不可加载，dyld
+//  在 roothide 下提供）；在部分进程里越狱库路径可能不可见 / 不可加载，dyld
 //  只要遇到一条解析不了的 LC_LOAD_DYLIB 就会放弃整个 FLEXing.dylib —— %ctor 的
 //  ctor.reached 都不会执行，注入诊断里表现为「零记录」。
 //  现在 FLEXing.dylib 的依赖只剩系统库（与 AppFix 的 AppFixGuard.dylib 同思路），

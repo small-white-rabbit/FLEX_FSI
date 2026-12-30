@@ -5,7 +5,6 @@
 
 #import "FLEXingAppEnumerator.h"
 #import "FLEXingConfig.h"
-#import <sys/stat.h>
 
 @implementation FLEXingAppInfo
 
@@ -200,21 +199,10 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
     };
 
     // App Store and system locations. These live outside jbroot.
+    // 3.10.46：全面移除系统应用支持 —— 不再扫描系统应用目录（内置应用 / cryptex /
+    // CoreServices），只枚举第三方 App 与越狱应用。
     addRoot(@"/var/containers/Bundle/Application", 2);
     addRoot(@"/private/var/containers/Bundle/Application", 2);
-    addRoot(@"/System/Applications", 0);
-    // 真实 rootfs 的系统应用目录（App Store / Safari / 设置等）。在 rootless / roothide 下
-    // FLEXING_ROOT_PATH_NS(@"/Applications") 只会落到 jbroot 里的 Applications（越狱应用），
-    // 不再等于真实 /Applications，必须显式加上，否则系统应用会从列表里漏掉。
-    addRoot(@"/Applications", 0);
-    // iOS 16+ 的 App Store / Safari 等内置应用放进独立更新的 App cryptex，
-    // 目录为 /System/Cryptexes/<名称>/System/Applications，逐个枚举补齐。
-    addRoot(@"/System/Cryptexes/App/System/Applications", 0);
-    for (NSString *cryptex in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/System/Cryptexes" error:nil]) {
-        addRoot([NSString stringWithFormat:@"/System/Cryptexes/%@/System/Applications", cryptex], 0);
-    }
-    // SpringBoard.app lives here, so the status bar host can be whitelisted too.
-    addRoot(@"/System/Library/CoreServices", 0);
 
     // Jailbreak-installed applications. On roothide this resolves through
     // jbroot() to the randomized jailbreak root; on rootless it becomes
@@ -280,6 +268,10 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
     if (![bundleIdentifier isKindOfClass:NSString.class] || bundleIdentifier.length == 0) {
         return nil;
     }
+    // 3.10.46：系统应用（com.apple.*）不再纳入应用列表。
+    if ([bundleIdentifier hasPrefix:@"com.apple."]) {
+        return nil;
+    }
 
     NSString *fileName = path.lastPathComponent.stringByDeletingPathExtension;
     NSString *displayName = FLEXingCleanDisplayName(@[
@@ -291,7 +283,6 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
     FLEXingAppInfo *application = [FLEXingAppInfo new];
     application.displayName = displayName;
     application.bundleIdentifier = bundleIdentifier;
-    application.systemApplication = [bundleIdentifier hasPrefix:@"com.apple."];
     NSString *executable = info[@"CFBundleExecutable"];
     application.executableName = [executable isKindOfClass:NSString.class] ? executable : fileName;
     application.bundlePath = path;
@@ -346,10 +337,13 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
             if (bundleIdentifier.length == 0 || results[bundleIdentifier] != nil) {
                 continue;
             }
+            // 3.10.46：LS 回退同样跳过系统应用（com.apple.*）。
+            if ([bundleIdentifier hasPrefix:@"com.apple."]) {
+                continue;
+            }
 
             NSString *localizedName = stringValue(@"localizedName");
             NSString *itemName = stringValue(@"itemName");
-            NSString *applicationType = stringValue(@"applicationType");
 
             NSString *displayName = FLEXingCleanDisplayName(@[
                 localizedName ?: @"",
@@ -359,13 +353,12 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
             FLEXingAppInfo *application = [FLEXingAppInfo new];
             application.displayName = displayName;
             application.bundleIdentifier = bundleIdentifier;
-            application.systemApplication = [applicationType isEqualToString:@"System"] || [bundleIdentifier hasPrefix:@"com.apple."];
             SEL urlSelector = NSSelectorFromString(@"bundleURL");
             if ([proxy respondsToSelector:urlSelector]) {
                 id url = [proxy performSelector:urlSelector];
                 if ([url isKindOfClass:NSURL.class]) application.bundlePath = [(NSURL *)url path];
             }
-            // LS 回退条目（系统应用等）也需要可执行文件名，才能判断运行状态。
+            // LS 回退条目也需要可执行文件名，才能判断运行状态。
             if (application.bundlePath.length > 0) {
                 NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
                     [application.bundlePath stringByAppendingPathComponent:@"Info.plist"]];
@@ -382,85 +375,5 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
 }
 
 #pragma clang diagnostic pop
-
-#pragma mark - 系统应用注入过滤器
-
-/// 注入器（roothide / ElleKit / MobileSubstrate）读取的过滤器安装位置。
-/// 与 tweak dylib 同目录，文件名必须与 dylib 同名。
-+ (NSString *)injectionFilterPath {
-    return FLEXING_ROOT_PATH_NS(@"/Library/MobileSubstrate/DynamicLibraries/FLEXing.plist");
-}
-
-/// 从过滤器文本里提取所有引号里的 bundle id（OpenStep plist 与 XML plist 都适用）。
-+ (NSArray<NSString *> *)injectionFilterBundleIdentifiersInText:(NSString *)text {
-    NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
-    if (text.length == 0) return identifiers;
-    NSArray<NSString *> *parts = [text componentsSeparatedByString:@"\""];
-    for (NSUInteger i = 1; i < parts.count; i += 2) {
-        NSString *token = parts[i];
-        if (token.length == 0) continue;
-        // 只收 bundle id 形态（含点号，且不含空白 / 换行），避免把其它字符串写回去。
-        if ([token rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) continue;
-        if ([token rangeOfString:@"."].location == NSNotFound) continue;
-        if (![identifiers containsObject:token]) [identifiers addObject:token];
-    }
-    return identifiers;
-}
-
-+ (BOOL)injectionFilterContainsBundleIdentifier:(NSString *)bundleIdentifier {
-    if (bundleIdentifier.length == 0) return NO;
-    NSString *path = [self injectionFilterPath];
-    NSString *text = path.length > 0
-        ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
-    if (text.length == 0) return NO;
-    return [text containsString:[NSString stringWithFormat:@"\"%@\"", bundleIdentifier]];
-}
-
-+ (BOOL)syncSystemAppInjectionFilter {
-    NSString *path = [self injectionFilterPath];
-    if (path.length == 0) return NO;
-
-    NSMutableArray<NSString *> *bundles = [NSMutableArray array];
-    void (^add)(NSString *) = ^(NSString *bundleID) {
-        if (![bundleID isKindOfClass:NSString.class] || bundleID.length == 0) return;
-        if (![bundles containsObject:bundleID]) [bundles addObject:bundleID];
-    };
-    // 框架过滤器：让普通 App 与系统 App 都能命中（与仓库 FLEXing.plist 同口径）。
-    add(@"com.apple.UIKit");
-    add(@"com.apple.UIKitCore");
-    add(@"com.apple.springboard");
-
-    NSString *existing = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    for (NSString *bundleID in [self injectionFilterBundleIdentifiersInText:existing]) add(bundleID);
-
-    // 枚举本机实际安装的系统应用：iOS 16+ 很多内置应用在 cryptex 里，静态列表容易漏。
-    NSArray<FLEXingAppInfo *> *applications = [self installedApplications] ?: @[];
-    for (FLEXingAppInfo *application in applications) {
-        if (!application.isSystemApplication) continue;
-        add(application.bundleIdentifier);
-    }
-
-    NSMutableString *text = [NSMutableString stringWithString:@"{\n    Filter =     {\n        Bundles =         (\n"];
-    for (NSUInteger i = 0; i < bundles.count; i++) {
-        [text appendFormat:@"            \"%@\"%@\n", bundles[i], (i + 1 < bundles.count) ? @"," : @""];
-    }
-    [text appendString:@"        );\n    };\n}\n"];
-
-    if (existing.length > 0 && [text isEqualToString:existing]) {
-        return YES;
-    }
-
-    // 已安装文件可能属于 root：先尽量放开权限，再尝试原子写；原子写失败时直接覆盖。
-    chmod(path.fileSystemRepresentation, 0666);
-    NSError *error = nil;
-    BOOL ok = [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error];
-    if (!ok) {
-        ok = [text writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:&error];
-    }
-    if (!ok) {
-        NSLog(@"[FlexPatch] 写入系统应用注入过滤器失败: %@ (%@)", path, error.localizedDescription);
-    }
-    return ok;
-}
 
 @end

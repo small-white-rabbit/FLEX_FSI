@@ -38,15 +38,9 @@ NSString *FLEXingBundleJBRootPath(void);
 // /var/containers/Bundle/Application/.jbroot-* 与 /var/jb。
 // 注入侧只用 jbroot 路径写共享文件，独立 App 必须覆盖这些前缀才能读写同一份数据。
 NSArray<NSString *> *FLEXingRootPrefixCandidates(void);
-/// 3.10.45：读容器内 `.com.apple.mobile_container_manager.metadata.plist` 的
-/// `MCMMetadataIdentifier` 反推容器属主 bundle id（系统应用容器目录名只有 UUID）。
-NSString *FLEXingContainerBundleIdentifier(NSString *containerPath);
 #endif
 
 NSString *FLEXingPreferencesPath(void);
-/// 3.10.45：偏好文件读取候选（jbroot 解析路径 → 真实 /var/mobile/... 路径）。
-/// 注入进系统应用进程时 jbroot 路径可能不可见，读侧按顺序回退；写侧仍只用主路径。
-NSArray<NSString *> *FLEXingPreferencesCandidatePaths(void);
 
 /// 与 -[NSFileManager fileExistsAtPath:] 语义一致，但直接走 stat(2)，不经过
 /// NSFileManager。宿主 App 的越狱检测插件常 hook fileExistsAtPath:，把含

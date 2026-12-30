@@ -11,7 +11,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 
 // 3.10.45：不再引用 libsubstrate 的 MSHookMessageEx（构建已去掉 -lsubstrate 强链接，
-// 避免系统应用进程里因越狱库不可加载导致整个 dylib 加载失败）。类方法 Hook 直接用
+// 避免因越狱库不可加载导致整个 dylib 加载失败）。类方法 Hook 直接用
 // libobjc 的 method_setImplementation 安装，原实现从返回值取，不依赖越狱库。
 
 static NSString *gFLEXingAdRewriteBundleID;

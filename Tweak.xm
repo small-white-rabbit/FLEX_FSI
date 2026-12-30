@@ -136,8 +136,10 @@ inline bool isLikelyUIProcess() {
     NSString *bundleIdentifier = NSBundle.mainBundle.bundleIdentifier ?: @"";
     HBLogInfo(@"FLEXing: executablePath: %@ bundlePath: %@ bundleIdentifier: %@ processName: %@", executablePath, bundlePath, bundleIdentifier, executableName);
 
-    if ([bundleIdentifier isEqualToString:@"com.apple.springboard"] || [executablePath hasSuffix:@"CoreServices/SpringBoard.app/SpringBoard"]) {
-        return YES;
+    // 3.10.46：全面移除系统应用支持 —— com.apple.* 进程（含 SpringBoard 与内置 App）
+    // 即使被 UIKit 过滤器命中，也在准入门禁直接拒绝，不加载 FLEX、不装钩子。
+    if ([bundleIdentifier hasPrefix:@"com.apple."]) {
+        return NO;
     }
 
     if (FLEX4BetaBundleIdentifierLooksUnsafe(bundleIdentifier)) {
@@ -160,12 +162,8 @@ inline bool isLikelyUIProcess() {
 
     // Last safe fallback for unusual app launchers: require a bundle id and UIApplication runtime.
     // This helps app-like processes whose paths are normalized differently, but keeps daemons out.
-    // 已知系统应用（App Store / Safari / 设置等）也放行，避免其路径不规范时被 com.apple.* 规则误杀。
-    // 系统应用与普通 App 的区别只是签名/沙盒，进程形态同样是「有 UIApplication 的前台 App」。
     Class applicationClass = NSClassFromString(@"UIApplication");
-    if (applicationClass && bundleIdentifier.length > 0 &&
-        (![bundleIdentifier hasPrefix:@"com.apple."] ||
-         FLEXingProcessBundleIdentifierIsKnownSystemApp(bundleIdentifier))) {
+    if (applicationClass && bundleIdentifier.length > 0) {
         return YES;
     }
 
@@ -854,12 +852,17 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     //
     // 3.10.43：路径级扩展 / XPC 判定仍然零 IO 直接退出（分享扩展必须零副作用）；
     // 但非扩展进程一律先写 ctor.reached 再判 bundle id 黑名单 —— 以前空 bundle id
-    // 会被当成分享服务在写 trace 之前静默 return，系统应用（早期 NSBundle 解析不到
-    // id）在注入诊断里完全没有记录，无法区分「没注入」和「注入后被跳过」。
+    // 会被当成分享服务在写 trace 之前静默 return，注入诊断里完全没有记录，
+    // 无法区分「没注入」和「注入后被跳过」。
     NSString *ctorBundlePath = NSBundle.mainBundle.bundlePath ?: @"";
     NSString *ctorExecutablePath = NSProcessInfo.processInfo.arguments.firstObject ?: @"";
     if (FLEXingProcessPathIsAppExtension(ctorBundlePath) ||
         FLEXingProcessPathIsAppExtension(ctorExecutablePath)) {
+        return;
+    }
+    // 3.10.46：全面移除系统应用支持 —— com.apple.* 进程零副作用直接退出（不写 trace、
+    // 不读偏好、不装钩子）。UIKit 过滤器仍会命中系统 App，这里第一时间拦住。
+    if ([currentBundleIdentifier hasPrefix:@"com.apple."]) {
         return;
     }
     if (currentBundleIdentifier.length > 0 &&

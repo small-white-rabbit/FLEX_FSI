@@ -34,7 +34,7 @@ $(TWEAK_NAME)_FRAMEWORKS = CoreGraphics UIKit ImageIO QuartzCore
 $(TWEAK_NAME)_LIBRARIES = sqlite3 z
 # 3.10.45：同主工程 FLEXing.dylib —— 不依赖越狱库。即使 tweak.mk 默认追加
 # -lsubstrate，本 dylib 不引用它的符号，-dead_strip_dylibs 会把这条 LC_LOAD_DYLIB 剥掉，
-# 保证 libFLEX.dylib 在系统应用进程里也能被 dlopen（FLEX 面板才能出来）。
+# 保证 libFLEX.dylib 依赖只剩系统库。
 $(TWEAK_NAME)_LDFLAGS += -Wl,-dead_strip_dylibs
 $(TWEAK_NAME)_CFLAGS += -fobjc-arc -w -Wno-unsupported-availability-guard $(IMPORTS) -g
 # FLEX 源里的 FlexPatch 补丁引用了主项目的 FLEXingRuleBridge.h。

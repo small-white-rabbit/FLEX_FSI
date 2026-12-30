@@ -70,22 +70,6 @@ NSString *FLEXingPreferencesPath(void) {
     return FLEXING_ROOT_PATH_NS(@"/var/mobile/Library/Preferences/com.github.devnoname120.flexing.plist");
 }
 
-// 3.10.45：偏好读取候选（与 AppFixGuard 的双路径读取同思路）。
-// 注入进系统应用进程时，jbroot() 解析出的路径可能不可见 / 沙盒只放行真实的
-// /var/mobile/Library/Preferences —— 只认单一 jbroot 路径会把「已启用」读成
-// 未启用（%ctor 走 skip.disabled、FLEX 面板不弹、规则也不装）。读侧按顺序试
-// 这些候选；写侧仍只用 FLEXingPreferencesPath() 主路径。
-NSArray<NSString *> *FLEXingPreferencesCandidatePaths(void) {
-    NSMutableArray<NSString *> *paths = [NSMutableArray array];
-    void (^add)(NSString *) = ^(NSString *path) {
-        if (path.length > 0 && ![paths containsObject:path]) [paths addObject:path];
-    };
-    add(FLEXingPreferencesPath());
-    add(@"/var/mobile/Library/Preferences/com.github.devnoname120.flexing.plist");
-    add(@"/private/var/mobile/Library/Preferences/com.github.devnoname120.flexing.plist");
-    return paths;
-}
-
 BOOL FLEXingPathExists(NSString *path) {
     return FLEXingPathExistsAndIsDirectory(path, NULL);
 }
@@ -142,20 +126,8 @@ NSArray<NSString *> *FLEXingAppContainerPreferencePaths(NSString *fileName) {
     NSMutableArray<NSString *> *roots = [NSMutableArray array];
     NSString *parent = [home stringByDeletingLastPathComponent];
     if ([parent.lastPathComponent isEqualToString:@"Application"]) [roots addObject:parent];
-    // 3.10.45：补系统应用 / 内部应用容器根（AppFix 同款发现逻辑：Data/SystemApplication、
-    // Data/InternalApplication），以及 roothide jbroot 下的容器根。只扫 Data/Application
-    // 会漏掉系统 App 的容器（其目录名是 UUID，属主靠 MCMMetadataIdentifier 反推）。
-    NSArray<NSString *> *containerKinds = @[@"Application", @"SystemApplication", @"InternalApplication"];
-    for (NSString *kind in containerKinds) {
-        NSString *containerRelative = [@"/var/mobile/Containers/Data" stringByAppendingPathComponent:kind];
-        if (![roots containsObject:containerRelative]) [roots addObject:containerRelative];
-        NSString *privateRelative = [@"/private" stringByAppendingString:containerRelative];
-        if (![roots containsObject:privateRelative]) [roots addObject:privateRelative];
-        for (NSString *prefix in FLEXingRootPrefixCandidates()) {
-            NSString *root = [prefix stringByAppendingString:containerRelative];
-            if (root.length && ![roots containsObject:root]) [roots addObject:root];
-        }
-    }
+    [roots addObject:@"/var/mobile/Containers/Data/Application"];
+    [roots addObject:@"/private/var/mobile/Containers/Data/Application"];
     NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *root in roots) {
         NSArray<NSString *> *children = [fm contentsOfDirectoryAtPath:root error:nil] ?: @[];
@@ -164,22 +136,6 @@ NSArray<NSString *> *FLEXingAppContainerPreferencePaths(NSString *fileName) {
 #endif
     return paths;
 }
-
-#ifdef FLEXING_MANAGER_APP
-/// 3.10.45：读容器内 `.com.apple.mobile_container_manager.metadata.plist` 的
-/// `MCMMetadataIdentifier` 反推容器属主 bundle id。系统应用容器的目录名只有 UUID，
-/// 不带 bundle id；AppFix 的 AFXStatusStore / AFXDumpStore 同样靠这份元数据反查属主。
-NSString *FLEXingContainerBundleIdentifier(NSString *containerPath) {
-    if (containerPath.length == 0) return nil;
-    NSString *metadataPath = [containerPath stringByAppendingPathComponent:
-        @".com.apple.mobile_container_manager.metadata.plist"];
-    NSDictionary *metadata = [NSDictionary dictionaryWithContentsOfFile:metadataPath];
-    if (![metadata isKindOfClass:NSDictionary.class]) return nil;
-    id identifier = metadata[@"MCMMetadataIdentifier"];
-    if (![identifier isKindOfClass:NSString.class] || [(NSString *)identifier length] == 0) return nil;
-    return identifier;
-}
-#endif
 
 // ─── 启动链路追踪（注入诊断）──────────────────────────────────────────────
 // 核心约束：日志必须在 tweak 生命周期的最早期、且完全不依赖 FLEX / plist 写入 /
@@ -805,23 +761,12 @@ static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
     if (parent.length && [parent.lastPathComponent isEqualToString:@"Application"]) {
         [containerRoots addObject:parent];
     }
-    // 3.10.45：系统应用 / 内部应用的数据容器不在 Data/Application 下（AppFix 同款发现逻辑）。
-    // 系统 App（设置 / Safari / SpringBoard 等）的 trace 写在 Data/SystemApplication/<UUID>，
-    // 只扫 Data/Application 会把「已注入」误判成「零记录」。
-    NSArray<NSString *> *containerKinds = @[@"Application", @"SystemApplication", @"InternalApplication"];
-    for (NSString *kind in containerKinds) {
-        NSString *kindRelative = [@"/var/mobile/Containers/Data" stringByAppendingPathComponent:kind];
-        if (![containerRoots containsObject:kindRelative]) [containerRoots addObject:kindRelative];
-        NSString *privateRelative = [@"/private" stringByAppendingString:kindRelative];
-        if (![containerRoots containsObject:privateRelative]) [containerRoots addObject:privateRelative];
-    }
+    [containerRoots addObject:@"/var/mobile/Containers/Data/Application"];
+    [containerRoots addObject:@"/private/var/mobile/Containers/Data/Application"];
     // roothide 的 jbroot 下也可能存在容器根（不同版本前缀不一致），补一层前缀扫描。
     for (NSString *prefix in FLEXingRootPrefixCandidates()) {
-        for (NSString *kind in containerKinds) {
-            NSString *root = [prefix stringByAppendingString:
-                [@"/var/mobile/Containers/Data" stringByAppendingPathComponent:kind]];
-            if (root.length && ![containerRoots containsObject:root]) [containerRoots addObject:root];
-        }
+        NSString *root = [prefix stringByAppendingString:@"/var/mobile/Containers/Data/Application"];
+        if (root.length && ![containerRoots containsObject:root]) [containerRoots addObject:root];
     }
     NSFileManager *fileManager = [NSFileManager defaultManager];
     NSMutableSet<NSString *> *seenRoots = [NSMutableSet set];
@@ -844,16 +789,6 @@ static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
             if (FLEXingPathExists(tmp)) add(tmp);
         }
     }
-    // 系统 App（App Store / Safari / 设置等）的 dataContainerURL 经常直接就是 /var/mobile，
-    // 没有独立数据容器；它们在沙盒内写出的 trace 会落到真实 /var/mobile/Library/Preferences
-    // 或 /var/mobile/tmp，既不在 Application 容器列表里，也不在 jbroot 里。
-    // 这里直接补两条固定位置（同样不调用 LSApplicationWorkspace，避免诊断页打开卡顿）。
-    NSString *systemPref = [[@"/var/mobile" stringByAppendingPathComponent:@"Library/Preferences"]
-                            stringByAppendingPathComponent:FLEXingLaunchTraceFileName];
-    if (FLEXingPathExists(systemPref)) add(systemPref);
-    NSString *systemTmp = [[@"/var/mobile" stringByAppendingPathComponent:@"tmp"]
-                           stringByAppendingPathComponent:FLEXingLaunchTraceFileName];
-    if (FLEXingPathExists(systemTmp)) add(systemTmp);
 #endif
     add(FLEXingLaunchTraceTmpPath());
     return paths;
@@ -1017,52 +952,6 @@ NSString *FLEXingLaunchTraceWriteTestReport(void) {
     [report appendFormat:@"\n【容器发现】候选容器 %lu 个 · 其中已有 trace 文件 %lu 个\n  NSHomeDirectory=%@\n",
      (unsigned long)containerPrefPaths.count, (unsigned long)existingContainerTraces, NSHomeDirectory()];
 
-    // 3.10.45：系统应用 / 内部应用容器单独点名。容器目录名只有 UUID，属主靠容器内
-    // .com.apple.mobile_container_manager.metadata.plist 的 MCMMetadataIdentifier 反推。
-    NSMutableSet<NSString *> *seenRootKeys = [NSMutableSet set];
-    NSMutableArray<NSString *> *systemContainerLines = [NSMutableArray array];
-    NSUInteger systemContainerCount = 0;
-    NSUInteger systemTraceCount = 0;
-    for (NSString *kind in @[@"SystemApplication", @"InternalApplication"]) {
-        NSMutableArray<NSString *> *kindRoots = [NSMutableArray array];
-        NSString *relative = [@"/var/mobile/Containers/Data" stringByAppendingPathComponent:kind];
-        [kindRoots addObject:relative];
-        [kindRoots addObject:[@"/private" stringByAppendingString:relative]];
-        for (NSString *prefix in FLEXingRootPrefixCandidates()) {
-            [kindRoots addObject:[prefix stringByAppendingString:relative]];
-        }
-        for (NSString *root in kindRoots) {
-            struct stat rootStat;
-            if (stat(root.fileSystemRepresentation, &rootStat) != 0 || !S_ISDIR(rootStat.st_mode)) continue;
-            NSString *rootKey = [NSString stringWithFormat:@"%llu:%llu",
-                                 (unsigned long long)rootStat.st_dev, (unsigned long long)rootStat.st_ino];
-            if ([seenRootKeys containsObject:rootKey]) continue;
-            [seenRootKeys addObject:rootKey];
-            NSArray<NSString *> *children = [fileManager contentsOfDirectoryAtPath:root error:nil] ?: @[];
-            for (NSString *child in children) {
-                NSString *container = [root stringByAppendingPathComponent:child];
-                systemContainerCount++;
-                BOOL hasTrace =
-                    FLEXingPathExists([[container stringByAppendingPathComponent:@"Library/Preferences"]
-                                       stringByAppendingPathComponent:FLEXingLaunchTraceFileName]) ||
-                    FLEXingPathExists([[container stringByAppendingPathComponent:@"tmp"]
-                                       stringByAppendingPathComponent:FLEXingLaunchTraceFileName]);
-                if (hasTrace) systemTraceCount++;
-                if (systemContainerLines.count < 12) {
-                    NSString *bundleID = FLEXingContainerBundleIdentifier(container) ?: @"(属主未知)";
-                    [systemContainerLines addObject:[NSString stringWithFormat:
-                        @"  · %@ · %@ · trace=%@\n", bundleID, container, hasTrace ? @"有" : @"无"]];
-                }
-            }
-        }
-    }
-    [report appendFormat:@"\n【系统/内部应用容器】%lu 个 · 其中已有 trace %lu 个（属主按 MCMMetadataIdentifier 反推）\n",
-     (unsigned long)systemContainerCount, (unsigned long)systemTraceCount];
-    for (NSString *line in systemContainerLines) [report appendString:line];
-    if (systemContainerCount > systemContainerLines.count) {
-        [report appendFormat:@"  （其余 %lu 个容器省略）\n",
-         (unsigned long)(systemContainerCount - systemContainerLines.count)];
-    }
 #endif
 
     // 读侧实际可读到的文件（只 stat，不读内容，页面上另有清单）。
@@ -1079,51 +968,55 @@ NSString *FLEXingLaunchTraceWriteTestReport(void) {
     return report;
 }
 
+/// 3.10.46：全面移除系统应用支持 —— 旧版本可能已把 com.apple.* 写进 Applications
+/// （启用 / 规则 / 补丁开关），读取时统一剔除，所有消费者（首页、测试台、tweak）都看不到
+/// 系统应用条目；管理端下次落盘时它们也会被永久清掉。
+static NSDictionary *FLEXingSanitizedPreferences(NSDictionary *preferences) {
+    if (![preferences isKindOfClass:NSDictionary.class]) return @{};
+    NSDictionary *applications = preferences[FLEXingApplicationsKey];
+    if (![applications isKindOfClass:NSDictionary.class] || applications.count == 0) return preferences;
+    BOOL hasSystemApplication = NO;
+    for (NSString *bundleIdentifier in applications) {
+        if ([bundleIdentifier isKindOfClass:NSString.class] && [bundleIdentifier hasPrefix:@"com.apple."]) {
+            hasSystemApplication = YES;
+            break;
+        }
+    }
+    if (!hasSystemApplication) return preferences;
+    NSMutableDictionary *filtered = [applications mutableCopy];
+    for (NSString *bundleIdentifier in applications.allKeys) {
+        if ([bundleIdentifier isKindOfClass:NSString.class] && [bundleIdentifier hasPrefix:@"com.apple."]) {
+            [filtered removeObjectForKey:bundleIdentifier];
+        }
+    }
+    NSMutableDictionary *result = [preferences mutableCopy];
+    result[FLEXingApplicationsKey] = [filtered copy];
+    return [result copy];
+}
+
 NSDictionary *FLEXingLoadPreferences(void) {
     // 热路径缓存：JSON Hook（每次宿主解析 JSON）与准入判断都会走到这里。旧实现每次
     // dictionaryWithContentsOfFile 都同步做 roothide 路径解析 + 全量 XML/plist 解析，
     // 实测在网盘启动期让 PhotoQueue / hybridpackage 等多个后台线程同时卡在 plist 解析上。
     // 现在每次只做一次轻量 stat（纳秒级 mtime + size + inode 比对），文件没变直接复用
     // 不可变缓存；原子替换文件后 inode/mtime 立即变化，下一次读取即刷新，开关语义不变。
-    static NSArray<NSString *> *candidates;
+    static NSString *resolvedPath;
     static NSLock *cacheLock;
-    static NSString *selectedPath;
     static NSDictionary *cachedPrefs;
     static struct stat cachedStat;
     static BOOL hasCachedStat = NO;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        candidates = FLEXingPreferencesCandidatePaths() ?: @[];
+        resolvedPath = [FLEXingPreferencesPath() copy];
         cacheLock = [NSLock new];
     });
+    NSString *path = resolvedPath ?: FLEXingPreferencesPath();
 
     [cacheLock lock];
-    // 3.10.45：多候选路径（jbroot 解析路径 → 真实 /var/mobile/... 路径）。
-    // 取第一个 stat 成功的文件；都不存在时沿用主路径做错误判定。
-    NSString *path = nil;
     struct stat st;
     BOOL haveStat = NO;
-    BOOL anyNonENOENT = NO;
-    for (NSString *candidate in candidates) {
-        if (candidate.length == 0) continue;
-        struct stat candidateStat;
-        if (stat(candidate.fileSystemRepresentation, &candidateStat) == 0) {
-            path = candidate;
-            st = candidateStat;
-            haveStat = YES;
-            break;
-        }
-        if (errno != ENOENT) anyNonENOENT = YES;
-    }
-    if (!haveStat) {
-        path = candidates.firstObject ?: FLEXingPreferencesPath();
-    }
-    if (path.length > 0 && ![path isEqualToString:selectedPath]) {
-        // 命中的候选换了（例如系统应用进程里 jbroot 路径不可见、回退到真实路径）：
-        // 旧缓存作废，按新路径重新解析。
-        selectedPath = [path copy];
-        cachedPrefs = nil;
-        hasCachedStat = NO;
+    if (path.length > 0) {
+        haveStat = (stat(path.fileSystemRepresentation, &st) == 0);
     }
     if (cachedPrefs && haveStat && hasCachedStat &&
         st.st_dev == cachedStat.st_dev && st.st_ino == cachedStat.st_ino &&
@@ -1136,7 +1029,8 @@ NSDictionary *FLEXingLoadPreferences(void) {
     }
     // 文件不存在（被删除）时清掉缓存；权限 / 路径暂时不可达时保留上次有效缓存，避免瞬时误判成未授权。
     if (!haveStat) {
-        if (!anyNonENOENT) {
+        int statErrno = errno;
+        if (statErrno == ENOENT) {
             cachedPrefs = nil;
             hasCachedStat = NO;
         } else if (cachedPrefs) {
@@ -1148,35 +1042,17 @@ NSDictionary *FLEXingLoadPreferences(void) {
 
     NSDictionary *parsed = nil;
     if (haveStat) {
-        // 3.10.45：先解析已选中的候选；读失败（stat 成功但沙盒拒绝 open，例如只放行另一条
-        // 路径）时再按候选顺序试其它路径，避免「能看到文件却读不到内容」被当成空偏好。
-        NSMutableArray<NSString *> *parseOrder = [NSMutableArray array];
-        if (path.length > 0) [parseOrder addObject:path];
-        for (NSString *candidate in candidates) {
-            if (candidate.length > 0 && ![parseOrder containsObject:candidate]) {
-                [parseOrder addObject:candidate];
-            }
-        }
-        for (NSString *candidate in parseOrder) {
-            NSData *data = [NSData dataWithContentsOfFile:candidate];
-            if (data.length == 0) continue;
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data.length > 0) {
             id plist = [NSPropertyListSerialization propertyListWithData:data
                                                                  options:NSPropertyListImmutable
                                                                   format:NULL
                                                                    error:nil];
-            if (![plist isKindOfClass:NSDictionary.class]) continue;
-            parsed = plist;
-            if (![candidate isEqualToString:path]) {
-                path = candidate;
-                selectedPath = [candidate copy];
-                struct stat parsedStat;
-                if (stat(candidate.fileSystemRepresentation, &parsedStat) == 0) st = parsedStat;
-            }
-            break;
+            if ([plist isKindOfClass:NSDictionary.class]) parsed = plist;
         }
     }
     if (parsed) {
-        cachedPrefs = [parsed copy];
+        cachedPrefs = [FLEXingSanitizedPreferences(parsed) copy];
         cachedStat = st;
         hasCachedStat = YES;
     }

@@ -7,7 +7,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#环境要求)
-[![Version](https://img.shields.io/badge/version-3.10.45-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.10.46-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -244,7 +244,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 - **应用设置**：四个分区 —— 基本控制（FLEX 状态三段式「关闭 / 开启 / 自动打开」）、Hook 与加载（Hook 引擎策略、FLEX UI 加载时机、启动广告处理、列表占位自愈、摇一摇 / 传感器跳转屏蔽）、规则（启用 / 停用、详情、左滑删除 / 置顶、批量操作）、备注。右上角「+」直接启动目标 App 并切到「自动打开」。
 - **测试台**：App 图标滚轮只列出有规则的 App，正中为选中项；再点一次已选中图标直接启动。按规则内容指纹自动切到刚变动的 App。规则列表只显示当前 App，导航栏搜索常驻；分组头「…」菜单提供倒序（勾选态记忆）、启用 / 关闭全部非置顶规则、半自动定位、导出该应用规则、删除该应用未置顶规则，检测到重复或装不上时额外出现「停用无效规则（N）」。支持左滑删除 / 置顶、长按创建副本 / 复制 JSON、L2 快速修改元素、拖动排序与原生多选。
 - **导入导出**：顶部「订阅管理」与「智能扩展包」入口；下方「方法规则 / 网络规则」分段：方法规则分页有剪贴板导入、文件导入（`.json` / `.json.gz` / `.plist`）、导出本地规则、复制规则 JSON；网络规则分页有网络规则管理、匹配测试、剪贴板 / 文件导入网络规则与订阅、导出网络规则与订阅、复制 JSON。导出统一走 `FLEXingRuleExporter` 紧凑 JSON（可选 gzip），导入先预览勾选、按同 UUID 或同目标合并去重并保留本地启停与置顶。
-- **设置**：五个分区 —— 默认规则（Hook 引擎策略、FLEX UI 加载时机）、应用列表（显示系统应用、添加应用、全部关闭）、网络权限（蜂窝数据权限状态、刷新网络权限）、数据与诊断（本地规则文件、偏好设置文件、规则检查、注入诊断）、关于（版本、使用说明）。
+- **设置**：五个分区 —— 默认规则（Hook 引擎策略、FLEX UI 加载时机）、应用列表（添加应用、全部关闭）、网络权限（蜂窝数据权限状态、刷新网络权限）、数据与诊断（本地规则文件、偏好设置文件、规则检查、注入诊断）、关于（版本、使用说明）。
 
 ---
 
@@ -659,9 +659,8 @@ FLEX_FSI/
 **某些 App（如淘宝、中国移动）里 FLEX 完全不出现，也没有任何报错？**
 先检查越狱环境是否对该 App **关闭了 tweak 注入**：roothide 的 App 级「tweak 注入」开关一旦把目标 App 勾上（禁用 / 排除），注入器根本不会把任何 tweak 加载进该进程，`dlopen` 都不执行，所以不崩溃、不报错、也没有任何日志。这与 FLEX 面板、规则逻辑、`FLEXing.plist` 的 Filter 都无关，需要在 roothide 里取消对该 App 的勾选，再从后台彻底退出并重新打开 App。
 
-系统应用（设置 / App Store / Safari 等）还多两道门槛：注入过滤器 `FLEXing.plist` 必须列出它的 bundle id（`com.apple.UIKit` 本身就会命中所有链接 UIKit 的进程），且越狱环境必须允许向系统应用（平台二进制）注入 tweak。管理 App 启动、打开「显示系统应用」或在「应用加载」里启用应用时，会把本机实际枚举到的全部系统应用 bundle id 合并写回 `FLEXing.plist`（保留已有条目）；「注入诊断 → 排查」第五部分会逐个列出已启用但没有任何注入记录的 App，并标明它是否已在过滤器里。
-
-3.10.45 针对系统应用补了三处（参考 AppFix 的 AppFixGuard 设计）：① `FLEXing.dylib` 不再强链接 `libsubstrate`（越狱库在系统应用进程里可能不可加载，会让整个 dylib 加载失败），Logos `%hook` 注册改由 `Patches/FLEXingNativeHook.m` 用 libobjc 原生 `method_setImplementation` / `class_addMethod` 实现，dylib 依赖只剩系统库；② 注入诊断的 trace 扫描补上 `Data/SystemApplication` 与 `Data/InternalApplication` 容器（系统应用的 trace 写在这里，以前只扫 `Data/Application` 会把已注入误判成零记录），「路径自检」会用容器内 `MCMMetadataIdentifier` 反推属主并逐个列出；③ 注入侧读共享偏好时按「jbroot 路径 → 真实 `/var/mobile/Library/Preferences` 路径」回退，避免系统应用进程里读不到「已启用」而走 `skip.disabled`。若三处都生效后 App 彻底重启仍无任何 `ctor.reached` 记录，说明当前越狱环境没有把 tweak 加载进系统应用进程，只能关闭「显示系统应用」停用该能力。
+**系统应用支持？**
+已全面移除（3.10.46）。`FLEXing.plist` 只保留 `com.apple.UIKit` / `com.apple.UIKitCore` 框架过滤器，不再枚举或写入任何系统应用 bundle id；注入侧 `%ctor` 与 `isLikelyUIProcess()` 对 `com.apple.*` 进程（含 SpringBoard 与内置 App）零副作用直接拒绝；应用列表只枚举第三方 App（扫描目录去掉 `/System/Applications`、rootfs `/Applications`、`/System/Cryptexes`、`/System/Library/CoreServices`，LS 回退跳过 `com.apple.*`），设置页去掉「显示系统应用」开关，「添加应用」拒绝 `com.apple.*`，旧偏好里残留的 `com.apple.*` 条目在读取时自动剔除。`FLEXing.dylib` 不依赖越狱库（`Patches/FLEXingNativeHook.m` 用 libobjc 原生 API 实现 `MSHookMessageEx`，`-dead_strip_dylibs` 剥掉 substrate 依赖）。
 
 **启动 trace 在哪里 / 怎么判定注入失败？**
 打开「FLEXing → 设置 → 数据与诊断 → 注入诊断」，首屏是每次冷启动的结果行（时间 · App · 注入成功·规则数 / 已跳过 / 注入中断）。点开一行看本次启动步骤，最后停在 `ctor.reached` 说明启动链中途崩溃；列表里完全没有某个 App 的记录，说明 tweak 没进该进程，先查 roothide 是否对其关闭了 tweak 注入。页面底部「排查」有各容器 trace 文件清单、路径自检与最近 3 个文件的末尾 30 行原始日志。trace 文件位于各 App 容器 `Library/Preferences/com.github.devnoname120.flexing.launchtrace.log`（兜底容器 `tmp`），恒开，单文件超过 400 行或 256KB 时保留最近 300 行。

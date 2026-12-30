@@ -12,7 +12,6 @@
 #import "../Patches/FLEXingRuleModel.h"
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingAppConfig.h"
-#import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingShareCenter.h"
 #import <UIKit/UIKit.h>
@@ -43,7 +42,6 @@ static NSString *FLEXingBuildDateString(void) {
 #pragma mark - 设置页
 
 @interface FLEXingSettingsViewController ()
-@property (nonatomic, strong) UISwitch *systemAppsSwitch;
 @property (nonatomic, strong) UISwitch *autoImportSwitch;
 @end
 
@@ -150,17 +148,6 @@ static NSString *FLEXingBuildDateString(void) {
     [self showAlert:@"路径已复制" message:path];
 }
 
-- (void)systemAppsSwitchChanged:(UISwitch *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:sender.isOn forKey:@"FLEXingPrefsShowSystemApps"];
-    if (sender.isOn) {
-        // 打开系统应用列表时同步刷新注入过滤器：把本机枚举到的系统应用全部写进
-        // FLEXing.plist，确保之后启动的系统应用能命中 Filter。
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            [FLEXingAppEnumerator syncSystemAppInjectionFilter];
-        });
-    }
-}
-
 - (void)autoImportSwitchChanged:(UISwitch *)sender {
     [FLEXingImportPresenter setExternalImportAutoCommit:sender.isOn];
 }
@@ -192,6 +179,12 @@ static NSString *FLEXingBuildDateString(void) {
         NSString *bundleID = [alert.textFields.firstObject.text
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (bundleID.length == 0) return;
+        // 3.10.46：全面移除系统应用支持，拒绝手动添加 com.apple.* 系统应用。
+        if ([bundleID hasPrefix:@"com.apple."]) {
+            [self showAlert:@"不支持系统应用"
+                     message:@"已移除系统应用注入支持，请输入第三方应用的 Bundle ID。"];
+            return;
+        }
 
         NSMutableDictionary *preferences = FLEXingLoadMutablePreferences()
             ?: [NSMutableDictionary dictionary];
@@ -281,7 +274,7 @@ static NSString *FLEXingBuildDateString(void) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 3;   // Hook 引擎策略 / FLEX UI 加载时机 / 外部打开直接导入
-        case 1: return 3;   // 显示系统应用 / 添加应用 / 全部关闭
+        case 1: return 2;   // 添加应用 / 全部关闭
         case 2: return 2;   // 权限状态 / 刷新网络权限
         case 3: return 4;   // 本地规则文件 / 偏好设置文件 / 规则检查 / 注入诊断
         case 4: return 2;   // 版本 / 使用说明
@@ -333,17 +326,6 @@ static NSString *FLEXingBuildDateString(void) {
 
     if (indexPath.section == 1) {
         if (indexPath.row == 0) {
-            cell.textLabel.text = @"显示系统应用";
-            if (!self.systemAppsSwitch) {
-                self.systemAppsSwitch = [[UISwitch alloc] init];
-                [self.systemAppsSwitch addTarget:self
-                                          action:@selector(systemAppsSwitchChanged:)
-                                forControlEvents:UIControlEventValueChanged];
-            }
-            self.systemAppsSwitch.on = [NSUserDefaults.standardUserDefaults
-                boolForKey:@"FLEXingPrefsShowSystemApps"];
-            cell.accessoryView = self.systemAppsSwitch;
-        } else if (indexPath.row == 1) {
             cell.textLabel.text = @"添加应用";
             cell.detailTextLabel.text = @"输入 Bundle ID 手动添加";
             cell.textLabel.textColor = UIColor.systemBlueColor;
@@ -432,8 +414,8 @@ static NSString *FLEXingBuildDateString(void) {
     if (indexPath.section == 0) return;
 
     if (indexPath.section == 1) {
-        if (indexPath.row == 1) [self promptToAddApplication];
-        else if (indexPath.row == 2) [self confirmDisableAllApplications];
+        if (indexPath.row == 0) [self promptToAddApplication];
+        else if (indexPath.row == 1) [self confirmDisableAllApplications];
         return;
     }
 

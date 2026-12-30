@@ -2122,7 +2122,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     // 3.10.43：只要选中了 App 就建立分组，即使它一条规则都没有 —— 分组头里的
     // 「关闭 / 开启 / 自动打开」三段式开关由分组头渲染，以前 ordered.count==0 时
     // 走空态分支（showsChevron:NO, flexStateIndex:-1），在「应用加载」里刚启用、
-    // 还没有规则的系统应用在测试台就没有快捷开关。搜索中仍保留原来的空态提示。
+    // 还没有规则的 App 在测试台就没有快捷开关。搜索中仍保留原来的空态提示。
     BOOL hasSelectedApp = selectedBundle.length > 0;
     BOOL showGroup = hasSelectedApp && (ordered.count > 0 || tokens.count == 0);
     if (showGroup) {
