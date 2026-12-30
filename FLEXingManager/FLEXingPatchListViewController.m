@@ -1884,9 +1884,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             return [weakSelf saveFlexState:state forBundleID:targetBundleID];
         };
         [header configureWithTitle:group[FLEXingAppNameKey]
-                            detail:[NSString stringWithFormat:@"%lu 条 · 生效 %lu",
-                                    (unsigned long)rules.count,
-                                    (unsigned long)[self enabledCountInRules:rules]]
+                            detail:[self _sectionDetailForRules:rules]
                          collapsed:collapsed
                       showsChevron:YES
                     flexStateIndex:[self flexStateIndexForBundleID:bundleID]];
@@ -2112,7 +2110,13 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
 
     NSMutableArray<NSDictionary *> *sections = [NSMutableArray array];
-    if (selectedBundle && ordered.count > 0) {
+    // 3.10.43：只要选中了 App 就建立分组，即使它一条规则都没有 —— 分组头里的
+    // 「关闭 / 开启 / 自动打开」三段式开关由分组头渲染，以前 ordered.count==0 时
+    // 走空态分支（showsChevron:NO, flexStateIndex:-1），在「应用加载」里刚启用、
+    // 还没有规则的系统应用在测试台就没有快捷开关。搜索中仍保留原来的空态提示。
+    BOOL hasSelectedApp = selectedBundle.length > 0;
+    BOOL showGroup = hasSelectedApp && (ordered.count > 0 || tokens.count == 0);
+    if (showGroup) {
         [sections addObject:@{
             FLEXingBundleIDKey: selectedBundle,
             FLEXingAppNameKey: [self displayNameForBundle:selectedBundle],
@@ -2165,6 +2169,16 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     self.lastBuiltEnabledBundleFingerprint = [self _enabledBundleFingerprint];
     [self updateSummary];
     [self syncNetworkRulesChild];
+}
+
+- (NSString *)_sectionDetailForRules:(NSArray<FLEXingRule *> *)rules {
+    if (rules.count == 0) {
+        // 0 条规则也保留分组头：三段式 FLEX 开关在这里，提示用户仍可启停 / 自动打开。
+        return @"0 条规则 · 用开关控制 FLEX";
+    }
+    return [NSString stringWithFormat:@"%lu 条 · 生效 %lu",
+            (unsigned long)rules.count,
+            (unsigned long)[self enabledCountInRules:rules]];
 }
 
 - (NSUInteger)enabledCountInRules:(NSArray<FLEXingRule *> *)rules {
@@ -2535,10 +2549,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     }
     NSArray *rules = group[FLEXingRulesKey];
     NSString *bundleID = group[FLEXingBundleIDKey];
-    NSUInteger enabled = 0;
-    for (FLEXingRule *rule in rules) {
-        if (rule.enabled) enabled += 1;
-    }
     BOOL collapsed = [self.collapsedBundleIDs containsObject:bundleID];
 
     header.bundleID = bundleID;
@@ -2547,9 +2557,7 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         return [weakSelf saveFlexState:state forBundleID:targetBundleID];
     };
     [header configureWithTitle:group[FLEXingAppNameKey]
-                        detail:[NSString stringWithFormat:@"%lu 条 · 生效 %lu",
-                                (unsigned long)rules.count,
-                                (unsigned long)enabled]
+                        detail:[self _sectionDetailForRules:rules]
                      collapsed:collapsed
                   showsChevron:YES
                 flexStateIndex:[self flexStateIndexForBundleID:bundleID]];
@@ -3487,6 +3495,10 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             ? @"可点选上方匹配的应用切换；规则搜索仅当前 App 内进行，空格分隔多层词（祖先 类 方法）。"
             : @"还没有规则。点右上角 + 选择应用，再在目标 App 内选取元素。";
     }
+    NSArray *visibleRules = self.sections.firstObject[FLEXingRulesKey];
+    if ([visibleRules isKindOfClass:NSArray.class] && visibleRules.count == 0) {
+        return @"该 App 还没有规则。用上方「关闭 / 开启 / 自动打开」控制 FLEX 是否加载；在目标 App 内选取元素后规则会自动出现在这里。";
+    }
     return @"浅橙底是置顶规则。左滑规则可删除或置顶，长按可创建副本、复制规则 JSON、改动作。重启目标 App 后生效。";
 }
 
@@ -3723,7 +3735,9 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
 
 /// 拖动排序只在未筛选、非多选编辑时启用，避免和搜索结果的临时顺序打架。
 - (BOOL)canReorder {
-    return !self.tableView.isEditing && ![self hasActiveFilter] && self.sections.count > 0;
+    if (self.tableView.isEditing || [self hasActiveFilter] || self.sections.count == 0) return NO;
+    NSArray *rules = self.sections.firstObject[FLEXingRulesKey];
+    return [rules isKindOfClass:NSArray.class] && rules.count > 0;
 }
 
 - (FLEXingRule *)ruleAtIndexPath:(NSIndexPath *)indexPath {

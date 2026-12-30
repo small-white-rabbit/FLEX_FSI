@@ -51,7 +51,10 @@ plist_text = '''{
             "com.apple.freeform",
             "com.apple.Passwords",
             "com.apple.MobileStore",
-            "com.apple.Videos"
+            "com.apple.Videos",
+            "com.apple.Fitness",
+            "com.apple.journal",
+            "com.apple.Magnifier"
         );
     };
 }

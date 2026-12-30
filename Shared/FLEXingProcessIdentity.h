@@ -115,6 +115,9 @@ static inline BOOL FLEXingProcessBundleIdentifierIsKnownSystemApp(NSString *bund
             @"com.apple.Passwords",
             @"com.apple.MobileStore",
             @"com.apple.Videos",
+            @"com.apple.Fitness",
+            @"com.apple.journal",
+            @"com.apple.Magnifier",
             @"com.apple.springboard"
         ];
     });
@@ -135,7 +138,10 @@ static inline BOOL FLEXingProcessPathLooksLikeAppBundle(NSString *path) {
         @"/var/containers/Bundle/Application/",
         @"/private/var/containers/Bundle/Application/",
         @"/var/mobile/Containers/Bundle/Application/",
-        @"/private/var/mobile/Containers/Bundle/Application/"
+        @"/private/var/mobile/Containers/Bundle/Application/",
+        @"/Applications/",
+        @"/System/Applications/",
+        @"/System/Cryptexes/"
     ];
     for (NSString *fragment in appContainerFragments) {
         if ([path containsString:fragment]) return YES;
@@ -153,6 +159,13 @@ static inline BOOL FLEXingProcessIsServiceOrExtension(void) {
     if (FLEXingProcessPathIsAppExtension(bundlePath) ||
         FLEXingProcessPathIsAppExtension(executablePath)) {
         return YES;
+    }
+    // 空 bundle id 不直接判成「分享服务」：%ctor 曾因此在第一道闸静默 return，
+    // 连 ctor.reached trace 都不写，系统应用（早期 NSBundle 解析不到 id）在注入
+    // 诊断里就完全消失。扩展 / XPC 已由上面的路径判定拦住；其余交给后续 UI 进程
+    // 判定（isLikelyUIProcess 对空 id 仍返回 NO，不会误装钩子）。
+    if (bundleIdentifier.length == 0) {
+        return NO;
     }
     if (FLEXingProcessBundleIdentifierLooksUnsafe(bundleIdentifier)) {
         return YES;

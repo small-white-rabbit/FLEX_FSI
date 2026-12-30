@@ -98,6 +98,8 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    // 「显示系统应用」开关在设置页修改：每次出现都重读，避免已入栈的本页仍按旧值过滤。
+    self.showSystemApps = [NSUserDefaults.standardUserDefaults boolForKey:FLEXingShowSystemAppsKey];
     // 每次出现都重新读盘：从应用详情页返回时，Enable/AutoShow 可能已被修改。
     [self loadPreferences];
 }

@@ -346,6 +346,22 @@ def assert_detail_and_icon_safety() -> None:
           and "com.apple.mobilesafari" in identity
           and "FLEXingProcessBundleIdentifierIsKnownSystemApp" in tweak,
           "系统应用路径兜底必须用已知系统应用白名单放行")
+    for token in ("com.apple.Fitness", "com.apple.journal", "com.apple.Magnifier"):
+        check(token in filter_plist and token in option_a_script,
+              f"系统应用注入过滤与构建脚本必须同步包含 {token}")
+    ctor_block = tweak.split("%ctor {")[-1]
+    check(ctor_block.find('FLEXingTraceLaunch(@"ctor.reached"') <
+          ctor_block.find("if (FLEX4BetaIsShareServiceProcess())"),
+          "%ctor 必须先写 ctor.reached 再走分享服务早退，避免注入后零记录")
+    check("if (bundleIdentifier.length == 0) {\n        return NO;\n    }" in identity,
+          "空 bundle id 不得在扩展判定里直接当分享服务静默退出")
+    patch_list = (ROOT / "FLEXingManager/FLEXingPatchListViewController.m").read_text(encoding="utf-8")
+    check("BOOL showGroup = hasSelectedApp && (ordered.count > 0 || tokens.count == 0);" in patch_list
+          and "_sectionDetailForRules" in patch_list,
+          "测试台选中无规则 App 也必须建立分组以显示三段式 FLEX 开关")
+    apps_vc = (ROOT / "FLEXingManager/FLEXingAppsViewController.m").read_text(encoding="utf-8")
+    check(apps_vc.count("boolForKey:FLEXingShowSystemAppsKey") >= 2,
+          "应用加载页每次出现都必须重读「显示系统应用」开关")
     snippets = config.split("FLEXingLaunchTraceFileSnippets(void)")[-1].split("FLEXingClearLaunchTrace(void)")[0]
     check("st_mtime" in snippets and "seenInodes" in snippets and "S_ISREG" in snippets,
           "trace 读取必须跳过过期文件并按 inode 去重")
@@ -353,6 +369,9 @@ def assert_detail_and_icon_safety() -> None:
     check("gFLEXingDiagCachedSessions" in diag and "FLEXingDiagAppNameMap" in diag
           and "sscanf" in diag and "mktime" in diag and "FLEXingDiagTraceDateFormatter" not in diag,
           "注入诊断页必须缓存会话、复用 App 名映射并用 C 解析 trace 时间")
+    check("已启用但没有注入记录的 App" in diag and "FLEXingEnabledBundleIdentifiers" in diag
+          and "traceBundles" in diag,
+          "排查页必须列出已启用但无任何注入记录的 App 并提示检查 tweak 注入开关")
 
     # 生命周期模型：页面持有的图标与共享缓存分别管理。
     retained = set()

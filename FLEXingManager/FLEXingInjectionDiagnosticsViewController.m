@@ -631,7 +631,16 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *report = FLEXingLaunchTraceWriteTestReport() ?: @"（自检不可用）";
         NSArray<NSString *> *snippets = FLEXingLaunchTraceFileSnippets();
-        NSInteger sessionCount = (NSInteger)FLEXingDiagFinalizeSessions(FLEXingDiagBuildSessions(snippets)).count;
+        NSArray<NSDictionary *> *sessions = FLEXingDiagFinalizeSessions(FLEXingDiagBuildSessions(snippets));
+        NSInteger sessionCount = (NSInteger)sessions.count;
+        // 有注入记录的 App：用于反查「已启用但 trace 里完全没有它」的 App（tweak 根本没进进程）。
+        NSMutableSet<NSString *> *traceBundles = [NSMutableSet set];
+        for (NSDictionary *session in sessions) {
+            id bundle = session[@"bundle"];
+            if ([bundle isKindOfClass:NSString.class] && [(NSString *)bundle length] > 0) {
+                [traceBundles addObject:bundle];
+            }
+        }
 
         NSFileManager *fileManager = [NSFileManager defaultManager];
         NSCharacterSet *newlines = [NSCharacterSet newlineCharacterSet];
@@ -714,6 +723,28 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
         if (files.count > 3) {
             [out appendFormat:@"\n（其余 %lu 个文件省略，完整日志见对应路径）\n", (unsigned long)(files.count - 3)];
         }
+
+        [out appendString:@"\n【五、已启用但没有注入记录的 App】\n"];
+        NSArray<NSString *> *enabledBundles = FLEXingEnabledBundleIdentifiers() ?: @[];
+        NSMutableArray<NSString *> *missingBundles = [NSMutableArray array];
+        for (NSString *bundleID in enabledBundles) {
+            if (![bundleID isKindOfClass:NSString.class] || bundleID.length == 0) continue;
+            if (![traceBundles containsObject:bundleID]) [missingBundles addObject:bundleID];
+        }
+        if (enabledBundles.count == 0) {
+            [out appendString:@"（没有已启用的 App）\n"];
+        } else if (missingBundles.count == 0) {
+            [out appendFormat:@"（已启用的 %lu 个 App 均有注入记录）\n", (unsigned long)enabledBundles.count];
+        } else {
+            for (NSString *bundleID in missingBundles) {
+                [out appendFormat:@"· %@（%@）\n", FLEXingDiagAppNameForBundle(bundleID), bundleID];
+            }
+            [out appendString:@"以上 App 已启用但最近 7 天没有任何启动 trace：说明 tweak 没有加载进该进程，"
+                              @"不是 FLEX 面板或规则的问题。请先确认已从后台彻底退出并重新打开该 App；"
+                              @"仍无记录时检查 roothide 的 App 级「tweak 注入」开关是否把该 App 排除了"
+                              @"（系统应用还需确认已允许对系统应用注入）。\n"];
+        }
+
         [out appendFormat:@"\n【日志位置】\n共享路径：%@\n/tmp/com.github.devnoname120.flexing.launchtrace.log\n各 App 容器：Library/Preferences/com.github.devnoname120.flexing.launchtrace.log（兜底 tmp/）\n",
             FLEXingLaunchTracePath() ?: @"(未知)"];
 

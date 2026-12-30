@@ -161,6 +161,7 @@ inline bool isLikelyUIProcess() {
     // Last safe fallback for unusual app launchers: require a bundle id and UIApplication runtime.
     // This helps app-like processes whose paths are normalized differently, but keeps daemons out.
     // 已知系统应用（App Store / Safari / 设置等）也放行，避免其路径不规范时被 com.apple.* 规则误杀。
+    // 系统应用与普通 App 的区别只是签名/沙盒，进程形态同样是「有 UIApplication 的前台 App」。
     Class applicationClass = NSClassFromString(@"UIApplication");
     if (applicationClass && bundleIdentifier.length > 0 &&
         (![bundleIdentifier hasPrefix:@"com.apple."] ||
@@ -847,20 +848,36 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     currentBundleIdentifier = NSBundle.mainBundle.bundleIdentifier ?: @"";
 
     // ─── 第一道闸（1.7.31，审查 F1-3）：分享扩展 / 分享面板宿主 / 系统 XPC 服务 /
-    // 远程视图宿主 / FLEXingManager 自身 —— 立刻退出，不写 trace、不读共享偏好、
-    // 不 dlopen libFLEX。
+    // 远程视图宿主 / FLEXingManager 自身 —— 立刻退出，不读共享偏好、不 dlopen libFLEX。
     // Logos 钩子现在全在 %group 里、由本 %ctor 在准入门禁之后才 %init，
-    // 这里先行返回即保证进程内零钩子、零 IO。
-    if (FLEX4BetaIsShareServiceProcess()) {
+    // 这里先行返回即保证进程内零钩子。
+    //
+    // 3.10.43：路径级扩展 / XPC 判定仍然零 IO 直接退出（分享扩展必须零副作用）；
+    // 但非扩展进程一律先写 ctor.reached 再判 bundle id 黑名单 —— 以前空 bundle id
+    // 会被当成分享服务在写 trace 之前静默 return，系统应用（早期 NSBundle 解析不到
+    // id）在注入诊断里完全没有记录，无法区分「没注入」和「注入后被跳过」。
+    NSString *ctorBundlePath = NSBundle.mainBundle.bundlePath ?: @"";
+    NSString *ctorExecutablePath = NSProcessInfo.processInfo.arguments.firstObject ?: @"";
+    if (FLEXingProcessPathIsAppExtension(ctorBundlePath) ||
+        FLEXingProcessPathIsAppExtension(ctorExecutablePath)) {
+        return;
+    }
+    if (currentBundleIdentifier.length > 0 &&
+        FLEX4BetaBundleIdentifierLooksUnsafe(currentBundleIdentifier)) {
         return;
     }
 
     FLEXingTraceLaunch(@"ctor.reached",
         [NSString stringWithFormat:@"exec=%@ bundlePath=%@ mainExec=%@ launch=%@",
-            NSProcessInfo.processInfo.arguments.firstObject ?: @"",
-            NSBundle.mainBundle.bundlePath ?: @"",
+            ctorExecutablePath,
+            ctorBundlePath,
             NSBundle.mainBundle.executablePath ?: @"",
             FLEXingCurrentLaunchID()]);
+
+    if (FLEX4BetaIsShareServiceProcess()) {
+        FLEXingTraceLaunch(@"skip.share-service", @"share service / extension guard");
+        return;
+    }
 
     // Manager 的 bundle id 已在 FLEXingProcessBundleIdentifierLooksUnsafe 里（上面已早退），
     // 这里保留一道兜底：救援控制台必须零注入副作用。
