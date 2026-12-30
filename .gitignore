@@ -23,5 +23,6 @@ _re_abc/
 /output/
 # 本地搜集的第三方 .deb：通过 tools/publish_extras.sh 镜像发布到 gh-pages 的 extras/ 子源，不入 main
 /extras/
-# 本地专用 GitHub Actions 工作流（Ubuntu 手动构建 roothide）：只保留在本地，不入库
-.github/workflows/build-roothide-deb-ubuntu.yml
+# CNB 云原生构建配置：仅本地 / CNB 侧使用，不推送到 GitHub
+/.cnb.yml
+/.cnb/

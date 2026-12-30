@@ -1,0 +1,403 @@
+name: Build FlexPatch roothide DEB (Ubuntu)
+
+run-name: FlexPatch roothide (Ubuntu) / manual / ${{ github.sha }}
+
+# 独立的 Ubuntu 手动构建工作流：只在 Actions 页面点「Run workflow」触发。
+# 与 build-roothide-deb.yml（macOS / push 主链路）完全隔离，互不挤占：
+#   · 触发：只有 workflow_dispatch，push / 三合一（build-all-debs.yml）都不会拉起它，
+#     它也不会去跑主链路的 push 构建；
+#   · 并发：concurrency group 独立（build-roothide-deb-ubuntu-*）且 cancel-in-progress: false，
+#     不会取消正在运行的主 roothide 构建，也不会被主构建取消；
+#   · 缓存：theos 缓存 key 用 theos-roothide-ubuntu-manual-v1，与主工作流的
+#     theos-roothide-Linux-v1 分开，不会互相覆盖同一个缓存条目；
+#   · 产物：artifact 名带 -ubuntu- 前缀；不创建 Release、不推 gh-pages，避免和主工作流的
+#     Release tag、越狱源里同版本同架构的 deb 相互覆盖，只上传构建附件供人工下载验证。
+#   · 构建内容与主工作流一致：同样的 checkout / FLEX 修订选择 / 构建命令 / 校验项 / SHA256SUMS。
+#
+# 环境说明：固定 ubuntu-22.04（与 CNB 上已验证通过的 ubuntu:22.04 一致）。roothide/theos 的
+# Linux 工具链（L1ghtmann clang 11）依赖 libtinfo5，ubuntu-24.04 默认仓库已移除该包，
+# 因此不追 ubuntu-latest。包架构仍由 THEOS_PACKAGE_SCHEME=roothide 决定（iphoneos-arm64e），
+# 与宿主系统无关；Linux 上用工具链自带的 ldid 签名，dpkg-deb 打包并校验。
+
+on:
+  workflow_dispatch:
+    inputs:
+      flex_ref:
+        description: 'FLEX submodule revision: "master" = upstream FLEXTool/FLEX HEAD (default; newest fixes), "pinned" = the gitlink recorded by this repo, or a commit SHA.'
+        required: false
+        default: 'master'
+        type: string
+
+concurrency:
+  # 独立分组 + 不取消进行中的构建：只约束本工作流自己，绝不会动到 build-roothide-deb.yml。
+  group: build-roothide-deb-ubuntu-${{ github.ref }}
+  cancel-in-progress: false
+
+# 只读权限：本工作流不发布 Release、不推 gh-pages，只需要拉代码和上传构建附件。
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build FLEXing (roothide, Ubuntu)
+    runs-on: ubuntu-22.04
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      THEOS_PACKAGE_SCHEME: roothide
+      ARCHS: arm64
+      FLEX_REF: ${{ inputs.flex_ref || 'master' }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Select FLEX submodule revision
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ref="${FLEX_REF:-master}"
+          echo "Requested FLEX ref: $ref"
+          if [ "$ref" = "pinned" ]; then
+            echo "Using the gitlink pinned by this repository:"
+            git submodule status libflex/FLEX
+          else
+            # checkout@v4 may create a shallow submodule; unshallow before checking out another ref.
+            git -C libflex/FLEX fetch --unshallow origin || git -C libflex/FLEX fetch origin
+            if [ "$ref" = "master" ]; then
+              git -C libflex/FLEX checkout --detach origin/master \
+                || { echo "::error::upstream master is not checkout-able; re-run with flex_ref=pinned to build the gitlink recorded by this repo"; exit 1; }
+            else
+              git -C libflex/FLEX checkout --detach "$ref"
+            fi
+            echo "FLEX submodule now at:"
+            git -C libflex/FLEX log -1 --pretty='%h %ad %s' --date=short
+          fi
+          echo "Reflex submodule (not built by the root Makefile):"
+          git submodule status libreflex/Reflex || true
+
+      - name: Install Ubuntu build dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl git make perl xz-utils dpkg-dev fakeroot \
+            rsync python3 file
+          # L1ghtmann 的 clang 11 工具链依赖 ncurses5 兼容库 libtinfo5；
+          # 新版仓库里该包可能已移除，装不上不阻断（真缺会在工具链自检处报错）。
+          sudo apt-get install -y --no-install-recommends libtinfo5 \
+            || echo "::warning::libtinfo5 unavailable (clang 11 toolchain may need it)"
+          dpkg-deb --version
+          python3 --version
+
+      - name: Restore theos toolchain and SDK cache
+        id: theos-cache
+        uses: actions/cache@v4
+        with:
+          # 与 build-roothide-deb.yml 的 key（theos-roothide-${runner.os}-v1）刻意不同：
+          # 两个工作流各自维护缓存，不会互相覆盖/争抢同一个 key。
+          path: ${{ github.workspace }}/theos
+          key: theos-roothide-ubuntu-manual-v1
+
+      - name: Install roothide/theos and Linux toolchain
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -euxo pipefail
+          export PS4='+ $(date -u +%H:%M:%SZ) '
+          export GIT_TERMINAL_PROMPT=0
+          test -n "${THEOS:-}" || { echo "::error::THEOS is not set"; exit 1; }
+
+          theos_ready() {
+            [ -f "$THEOS/bin/install-sdk" ] || return 1
+            [ -d "$THEOS/makefiles" ] || return 1
+            [ -d "$THEOS/vendor/include" ] || return 1
+            [ -d "$THEOS/vendor/lib" ] || return 1
+            [ -d "$THEOS/vendor/logos" ] || return 1
+            [ -x "$THEOS/toolchain/linux/iphone/bin/clang" ] || return 1
+            [ -n "$(find "$THEOS/sdks" -maxdepth 1 -type d -name '*.sdk' 2>/dev/null | head -n 1)" ] || return 1
+          }
+
+          if theos_ready; then
+            echo "theos cache hit: $(git -C "$THEOS" rev-parse --short HEAD 2>/dev/null || echo no-git)"
+          else
+            echo "theos not ready; preparing (first run downloads theos / toolchain / SDK)"
+            mkdir -p "$THEOS"
+
+            # 1) roothide/theos 本体：--recursive 必需，vendor/include（roothide/headers）
+            #    与 vendor/lib（roothide/lib）是 roothide mod 依赖的子模块。
+            if [ ! -d "$THEOS/makefiles" ] || [ ! -d "$THEOS/vendor/logos" ]; then
+              find "$THEOS" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+              cloned=0
+              for i in 1 2 3; do
+                if git -c http.lowSpeedLimit=5000 -c http.lowSpeedTime=25 \
+                     clone --recursive https://github.com/roothide/theos.git "$THEOS"; then
+                  cloned=1; break
+                fi
+                echo "::warning::roothide/theos clone failed or timed out (try ${i}/3)"
+                find "$THEOS" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+                sleep $((i * 10))
+              done
+              [ "$cloned" = 1 ] || { echo "::error::roothide/theos clone failed 3 times"; exit 1; }
+            fi
+
+            if git -C "$THEOS" submodule status 2>/dev/null | grep -q '^-'; then
+              git -C "$THEOS" -c http.lowSpeedLimit=5000 -c http.lowSpeedTime=25 \
+                submodule update --init --recursive
+            fi
+            echo "roothide/theos HEAD: $(git -C "$THEOS" rev-parse HEAD)"
+
+            # 2) Linux iOS 工具链（clang + cctools + ldid 一体，与上游 install-theos 同一资产）。
+            #    留在 11.1.0-L3：clang 19 预发布版 libc++ 缺 __config_site，-fmodules 会失败。
+            arch="$(uname -m)"
+            case "$arch" in
+              x86_64|aarch64) ;;
+              *) echo "::error::No precompiled iOS toolchain for $arch"; exit 1 ;;
+            esac
+            if [ ! -x "$THEOS/toolchain/linux/iphone/bin/clang" ]; then
+              mkdir -p "$THEOS/toolchain"
+              toolchain_tar="$RUNNER_TEMP/iOSToolchain-${arch}.tar.xz"
+              curl -fL --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 5 \
+                -o "$toolchain_tar" \
+                "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-${arch}.tar.xz"
+              tar -xJf "$toolchain_tar" -C "$THEOS/toolchain/"
+              rm -f "$toolchain_tar"
+            else
+              echo "Linux toolchain already present (cache hit)"
+            fi
+            test -x "$THEOS/toolchain/linux/iphone/bin/clang" \
+              || { echo "::error::Linux iOS toolchain incomplete (clang missing)"; exit 1; }
+            "$THEOS/toolchain/linux/iphone/bin/clang" --version
+            echo "ldid bundled with toolchain: $(find "$THEOS/toolchain" -type f -name ldid -print -quit)"
+
+            # 3) iOS SDK：theos/sdks 的 latest/download 直链（不经过 api.github.com，避免限流）；
+            #    直链失败才回退 install-sdk。
+            if [ -z "$(find "$THEOS/sdks" -maxdepth 1 -type d -name '*.sdk' 2>/dev/null)" ]; then
+              mkdir -p "$THEOS/sdks"
+              sdk_tar="$RUNNER_TEMP/sdk.tar.xz"
+              sdk_asset="${SDK_ASSET:-iPhoneOS16.5.sdk.tar.xz}"
+              echo "SDK asset: $sdk_asset"
+              if curl -fL --connect-timeout 20 --max-time 600 --retry 3 --retry-delay 5 \
+                   -o "$sdk_tar" \
+                   "https://github.com/theos/sdks/releases/latest/download/${sdk_asset}" \
+                 && tar -xJf "$sdk_tar" -C "$THEOS/sdks"; then
+                rm -f "$sdk_tar"
+              else
+                rm -f "$sdk_tar"
+                echo "::warning::direct SDK download failed; falling back to theos install-sdk latest"
+                "$THEOS/bin/install-sdk" latest
+              fi
+            else
+              echo "SDK already present: $(ls "$THEOS/sdks")"
+            fi
+            ls -la "$THEOS/sdks"
+            theos_ready || { echo "::error::theos is incomplete after setup"; exit 1; }
+          fi
+
+          # 工具链自带的 ldid 暴露到 PATH：后面的 entitlements 校验步骤按 command -v ldid 查找。
+          # 缓存命中时也要执行，所以放在 if/else 之外。
+          ldid_path="$(find "$THEOS/toolchain" -type f -name ldid -print -quit 2>/dev/null || true)"
+          [ -n "$ldid_path" ] || { echo "::error::ldid is missing from the Linux toolchain"; exit 1; }
+          chmod +x "$ldid_path"
+          echo "$(dirname "$ldid_path")" >> "$GITHUB_PATH"
+          "$ldid_path" 2>&1 | head -n 1 || true
+
+      - name: Record build inputs
+        shell: bash
+        run: |
+          set -euxo pipefail
+          echo "Runner OS: $RUNNER_OS / $(uname -m)"
+          echo "FLEX  : $(git -C libflex/FLEX rev-parse HEAD)"
+          echo "Reflex: $(git -C libreflex/Reflex rev-parse HEAD 2>/dev/null || echo 'not checked out')"
+          echo "Theos : $(git -C "$THEOS" rev-parse HEAD)"
+          echo "Scheme: $THEOS_PACKAGE_SCHEME"
+          echo "Archs : $ARCHS"
+
+      - name: Build roothide package
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # 两个 Makefile 默认 scheme 是 rootless（?=），命令行赋值选中 roothide 并经 MAKEFLAGS 传给子 make。
+          # ARCHS=arm64：注入的 dylib 为 arm64；独立 App FLEXingManager 由同一个根 Makefile 构建。
+          # Linux 上 Makefile 的 otool 防回归检查因缺少 otool 自动跳过（有 2>/dev/null 兜底），
+          # 等价校验由下面的 dpkg-deb / ldid 步骤完成。
+          make clean package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64
+          ls -la packages
+          for deb in packages/*.deb; do
+            [ -e "$deb" ] || { echo "::error::no .deb was produced"; exit 1; }
+            dpkg-deb -I "$deb"
+          done
+
+      - name: Verify build-time patches were applied
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 1.7.29 起构建期只剩 flex4-autoflex-option-a.py 一个注入脚本（生成 plist），
+          # 其余历史兼容脚本的效果已固化进 Tweak.xm；这里校验关键启动链标记仍在。
+          for marker in \
+            FLEX4BetaAppInjectionPathFixMarker \
+            FLEX4BetaAutoFlexOptionAMarker ; do
+            if ! grep -q "$marker" Tweak.xm; then
+              echo "::error::Build-time patch marker missing from Tweak.xm: $marker"
+              exit 1
+            fi
+            echo "OK: $marker"
+          done
+
+      - name: Verify the artifact is a roothide package
+        id: verify
+        shell: bash
+        run: |
+          set -euxo pipefail
+          command -v dpkg-deb >/dev/null || { echo "::error::dpkg-deb is not available"; exit 1; }
+          deb=""
+          for f in packages/*.deb; do
+            [ -e "$f" ] || continue
+            deb="$f"
+            break
+          done
+          [ -n "$deb" ] || { echo "::error::no .deb found in packages/"; exit 1; }
+          echo "deb=$deb"
+          arch=$(dpkg-deb -f "$deb" Architecture)
+          pkg=$(dpkg-deb -f "$deb" Package)
+          ver=$(dpkg-deb -f "$deb" Version)
+          echo "Package=$pkg Version=$ver Architecture=$arch"
+          # roothide/theos vendor/mod/roothide/package/deb.mk forces THEOS_PACKAGE_ARCH to
+          # iphoneos-arm64e. If this is iphoneos-arm64, the scheme did not take effect and
+          # a rootless (or rootful) package was produced instead.
+          if [ "$arch" != "iphoneos-arm64e" ]; then
+            echo "::error::Expected iphoneos-arm64e (roothide), got '$arch'. THEOS_PACKAGE_SCHEME=roothide did not take effect."
+            exit 1
+          fi
+          # This package bundles libFLEX.dylib and libFLEX.plist itself (aggregate.mk
+          # merges the libflex subproject into the top-level deb). A device that still
+          # has the standalone libflex package installed would otherwise fail with
+          # dpkg "trying to overwrite .../libFLEX.dylib, which is also in package
+          # libflex". Assert the takeover fields are present in the built deb so a
+          # future control edit cannot silently reintroduce the install failure.
+          conflicts=$(dpkg-deb -f "$deb" Conflicts || true)
+          replaces=$(dpkg-deb -f "$deb" Replaces || true)
+          case " $conflicts " in
+            *" libflex "*) echo "OK: Conflicts: $conflicts" ;;
+            *) echo "::error::deb control is missing 'Conflicts: libflex' (got '$conflicts')"; exit 1 ;;
+          esac
+          case " $replaces " in
+            *" libflex "*) echo "OK: Replaces: $replaces" ;;
+            *) echo "::error::deb control is missing 'Replaces: libflex' (got '$replaces')"; exit 1 ;;
+          esac
+          dpkg-deb -c "$deb" > "$RUNNER_TEMP/deb-contents.txt"
+          echo "Contents (first 40 entries):"
+          head -40 "$RUNNER_TEMP/deb-contents.txt"
+          echo "libFLEX.dylib entries in package:"
+          grep -c "libFLEX.dylib" "$RUNNER_TEMP/deb-contents.txt" || true
+          # 设置项已合并进独立 App：包内必须包含 FLEXingManager.app，且不得再
+          # 携带旧的 PreferenceBundles/PreferenceLoader 面板。
+          for required in \
+            'Applications/FLEXingManager.app/' \
+            'Applications/FLEXingManager.app/Info.plist' \
+            'Applications/FLEXingManager.app/FLEXingManager' ; do
+            if ! grep -q "$required" "$RUNNER_TEMP/deb-contents.txt"; then
+              echo "::error::deb is missing $required"
+              exit 1
+            fi
+            echo "OK: $required"
+          done
+          {
+            echo "deb_path=$deb"
+            echo "deb_arch=$arch"
+            echo "deb_version=$ver"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify standalone app and removed Settings pane
+        shell: bash
+        run: |
+          set -euxo pipefail
+          root="$RUNNER_TEMP/deb-root"
+          rm -rf "$root"; mkdir -p "$root"
+          dpkg-deb -x packages/*.deb "$root"
+
+          app="$root/Applications/FLEXingManager.app"
+          test -x "$app/FLEXingManager" \
+            || { echo "::error::FLEXingManager.app binary is missing or not executable"; exit 1; }
+          python3 -c 'import plistlib,sys; info=plistlib.load(open(sys.argv[1],"rb")); assert info.get("CFBundleExecutable")=="FLEXingManager", info.get("CFBundleExecutable"); assert info.get("CFBundleIdentifier")=="com.github.devnoname120.flexing.manager"; assert "UILaunchScreen" in info, "Info.plist has no UILaunchScreen (app would launch in compatibility mode with a system page first)"; print("FLEXingManager.app Info.plist OK:", info.get("CFBundleShortVersionString"))' "$app/Info.plist"
+
+          # 独立 App 要写 jbroot 下与注入侧共享的规则文件；缺少这两个 entitlement 时
+          # 真机上会提示“没有权限将文件存储到 preferences 文件夹”。构建期直接校验，
+          # 避免 CODESIGN_FLAGS 失效后静默回归。
+          # 3.2.0：还要校验联网能力，缺少 network.client 时订阅更新会报
+          # “A data connection is not currently allowed.”。
+          if command -v ldid >/dev/null 2>&1; then
+            echo "ldid: $(command -v ldid)"
+            entitlements="$(ldid -e "$app/FLEXingManager" 2>/dev/null || true)"
+            for key in 'com.apple.private.security.no-sandbox' 'platform-application'; do
+              case "$entitlements" in
+                *"$key"*) echo "OK: entitlement $key" ;;
+                *) echo "::error::FLEXingManager binary is missing entitlements key '$key'; rule saving would fail with a Preferences permission error"; exit 1 ;;
+              esac
+            done
+            for key in 'com.apple.security.network.client' 'com.apple.security.network.server'; do
+              case "$entitlements" in
+                *"$key"*) echo "OK: entitlement $key" ;;
+                *) echo "::error::FLEXingManager binary is missing entitlements key '$key'; network requests would fail with 'A data connection is not currently allowed.'"; exit 1 ;;
+              esac
+            done
+            # 3.2.1：蜂窝数据策略登记（CommCenter fine-grained）缺失时，系统「设置 → 蜂窝网络 /
+            # WLAN」里不会出现 FLEXing，用户无法切换它的网络权限。
+            case "$entitlements" in
+              *'com.apple.CommCenter.fine-grained'*) echo "OK: entitlement com.apple.CommCenter.fine-grained" ;;
+              *) echo "::error::FLEXingManager binary is missing entitlements key 'com.apple.CommCenter.fine-grained'; the app would not appear in Settings > Cellular / WLAN and cellular data would be denied"; exit 1 ;;
+            esac
+          else
+            echo "::error::ldid not available; cannot verify FLEXingManager entitlements"
+            exit 1
+          fi
+
+          # 旧的设置面板必须彻底消失，避免「设置」里出现重复入口。
+          for legacy in \
+            'Library/PreferenceBundles/FLEXingPrefs.bundle' \
+            'Library/PreferenceLoader/Preferences/FLEXingPrefs.plist' ; do
+            if [ -e "$root/$legacy" ]; then
+              echo "::error::legacy Settings pane still packaged: $legacy"
+              exit 1
+            fi
+          done
+          echo "OK: Settings pane removed"
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd packages
+          sha256sum ./*.deb > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload DEB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          # 与主工作流的 flexing-roothide-deb-<run> 区分开，不会互相覆盖。
+          name: flexing-roothide-deb-ubuntu-${{ github.run_number }}
+          path: packages/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "### FlexPatch roothide DEB (Ubuntu manual build)"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Package | \`${{ steps.verify.outputs.deb_path }}\` |"
+            echo "| Version | \`${{ steps.verify.outputs.deb_version }}\` |"
+            echo "| Architecture | \`${{ steps.verify.outputs.deb_arch }}\` |"
+            echo "| Runner | Ubuntu / roothide/theos Linux toolchain (clang 11 + bundled ldid) |"
+            echo "| Commit | \`${{ github.sha }}\` |"
+            echo "| Artifact | \`flexing-roothide-deb-ubuntu-${{ github.run_number }}\`（仅构建附件，不发布 Release / 不推越狱源） |"
+          } >> "$GITHUB_STEP_SUMMARY"
