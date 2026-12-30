@@ -89,14 +89,14 @@ Maintainer: FlexPatch
 Author: FlexPatch
 Section: Tweaks
 Architecture: iphoneos-arm64e
-Version: 3.10.55
+Version: 3.10.56
 Installed-Size: 6344
-Filename: debs/com.roothide.flexpatch_3.10.55_iphoneos-arm64e.deb
-Size: 1820910
-MD5sum: 5ab3492236afed12f639d158621ee3af
-SHA1: e4b7abb2e4a0dcba57ef140cfe1fa13e21d32bd0
-SHA256: 7f9c64126a854b5996a59c02531bedad25dfcfac419a9ea2294761149d3c1449
-SHA512: d72641f3831453753b03a04696424df5b113a7a05c329b9485bf606148cfe7698790c42a9099d6bd18f47012ee265bf8cd0a504262f5293a2b49763c97b683a0
+Filename: debs/com.roothide.flexpatch_3.10.56_iphoneos-arm64e.deb
+Size: 1821762
+MD5sum: a6ea0f1592774841f4ba945323bdfdc9
+SHA1: de9e655f347b0a2a16b7c23c0a8a9593ac81653e
+SHA256: c1230604ad6a8eda6ebfaff891d6b28ac4684e25d3f7ba1810aec41c12f038fb
+SHA512: c1daa3ed59279057c9edc2e3017f3a2b8fd2c8a052de4236895a7516138e0584d467a9f1f59d8dd8e2a9e44f0043ed14a860f2d6f23fc29009430dfd1b23ff29
 
 Package: com.roothide.flexpatch
 Name: FlexPatch Beta
@@ -109,12 +109,12 @@ Maintainer: FlexPatch
 Author: FlexPatch
 Section: Tweaks
 Architecture: iphoneos-arm64e
-Version: 3.10.56
+Version: 3.10.57
 Installed-Size: 6344
-Filename: debs/com.roothide.flexpatch_3.10.56_iphoneos-arm64e.deb
-Size: 1821762
-MD5sum: a6ea0f1592774841f4ba945323bdfdc9
-SHA1: de9e655f347b0a2a16b7c23c0a8a9593ac81653e
-SHA256: c1230604ad6a8eda6ebfaff891d6b28ac4684e25d3f7ba1810aec41c12f038fb
-SHA512: c1daa3ed59279057c9edc2e3017f3a2b8fd2c8a052de4236895a7516138e0584d467a9f1f59d8dd8e2a9e44f0043ed14a860f2d6f23fc29009430dfd1b23ff29
+Filename: debs/com.roothide.flexpatch_3.10.57_iphoneos-arm64e.deb
+Size: 1824508
+MD5sum: 9982ba62bb98c8ee4032437583d97aac
+SHA1: 4943eb765228e959935b85fbfd1fa469432f9e44
+SHA256: bae1be5f665a56701f93bed60ac60d1fcc7364afa2e683905da6e71bc93a25f9
+SHA512: a50e6be70b43e73618525208b5acdc53d27bd86b9f0416bad24e0adeecad99adda7ae7e0dd3ea56a83dcbe2ea492e69f95a55b92e369aee1cb7214e64f8bfe61
 
