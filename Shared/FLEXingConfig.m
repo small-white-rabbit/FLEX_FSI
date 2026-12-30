@@ -24,6 +24,7 @@
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <mach-o/nlist.h>
+#import <sys/ucontext.h>
 
 // ─── 进程启动计时（冷启动窗口判定）──────────────────────────────────────────
 // 2026-12-07 血泪：NSProcessInfo.systemUptime 是「设备开机时长」，不是进程启动
@@ -687,11 +688,27 @@ void *FLEXingResolveSymbol(const char *symbolName) {
     if (symbol) return symbol;
     symbol = FLEXingFindSymbolInLoadedImages(symbolName);
     if (symbol) return symbol;
-    // libSystem 是共享缓存库，符号表不在进程内；用它的句柄再查一次。
-    static void *libSystem = NULL;
-    if (!libSystem) libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_LOCAL);
-    if (libSystem) {
-        symbol = dlsym(libSystem, symbolName);
+    // 共享缓存库的符号表不在进程内（MH_DYLIB_IN_CACHE），只能通过 dlopen 句柄 dlsym。
+    // 3.10.56 途虎 / 农行 trace 暴露 `missing=dl_iterate_phdr`：它导出在 libdyld.dylib，
+    // 只查 libSystem 句柄永远查不到，dl_iterate_phdr 过滤因此一直没装上（App 直调
+    // dl_iterate_phdr 仍能看到 .jbroot 原始镜像路径）。逐个共享缓存库句柄兜底。
+    static const char * const kSharedCacheLibs[] = {
+        "/usr/lib/libSystem.B.dylib",
+        "/usr/lib/libdyld.dylib",
+        "/usr/lib/libobjc.A.dylib",
+        "/usr/lib/system/libsystem_c.dylib",
+        "/usr/lib/system/libsystem_kernel.dylib",
+        "/usr/lib/system/libsystem_platform.dylib",
+    };
+    static void *handles[sizeof(kSharedCacheLibs) / sizeof(kSharedCacheLibs[0])];
+    for (size_t i = 0; i < sizeof(kSharedCacheLibs) / sizeof(kSharedCacheLibs[0]); i++) {
+        void *handle = __atomic_load_n(&handles[i], __ATOMIC_ACQUIRE);
+        if (!handle) {
+            handle = dlopen(kSharedCacheLibs[i], RTLD_LAZY | RTLD_LOCAL);
+            if (handle) __atomic_store_n(&handles[i], handle, __ATOMIC_RELEASE);
+        }
+        if (!handle) continue;
+        symbol = dlsym(handle, symbolName);
         if (symbol) return symbol;
     }
     return NULL;
@@ -828,7 +845,24 @@ static void FLEXingCrashWriteTimestampedLine(const char *event, const char *deta
     FLEXingCrashWriteCString("\n");
 }
 
-static void FLEXingCrashSignalHandler(int sig, __unused siginfo_t *info, __unused void *context) {
+// 单帧格式化：`#i dylib + 0xoffset (0xaddr)`，无符号信息时退回裸地址。崩溃处理器与
+// ucontext 帧指针回溯共用（3.10.57）。
+static void FLEXingCrashWriteStackFrame(const char *event, int index, uintptr_t address) {
+    char frame[384];
+    Dl_info info;
+    if (address && dladdr((void *)address, &info) && info.dli_fname) {
+        const char *base = strrchr(info.dli_fname, '/');
+        base = base ? base + 1 : info.dli_fname;
+        unsigned long offset = (unsigned long)(address - (uintptr_t)info.dli_fbase);
+        snprintf(frame, sizeof(frame), "#%d %s + 0x%lx (0x%lx)",
+            index, base, offset, (unsigned long)address);
+    } else {
+        snprintf(frame, sizeof(frame), "#%d 0x%lx", index, (unsigned long)address);
+    }
+    FLEXingCrashWriteTimestampedLine(event, frame);
+}
+
+static void FLEXingCrashSignalHandler(int sig, siginfo_t *info, void *context) {
     if (gFLEXingCrashHandling) {
         // 处理器内部再次崩溃：恢复默认并直接重发，避免死循环。
         signal(sig, SIG_DFL);
@@ -846,25 +880,60 @@ static void FLEXingCrashSignalHandler(int sig, __unused siginfo_t *info, __unuse
     // crash.probe 行是「崩溃前它到底查了什么路径/镜像/环境变量」的唯一现场。
     FLEXingJBProbeWriteRecentCrashLines(gFLEXingCrashTraceFD, gFLEXingCrashBundle, gFLEXingCrashProc);
 
+#if defined(__arm64__)
+    // 3.10.57：途虎的 SIGBUS 是跳到未映射的奇数地址（0xeee1），libunwind 在该帧找不到
+    // 展开信息时 backtrace() 直接返回 0 帧。这里先把崩溃线程的寄存器现场写出来
+    // （pc 是坏地址，lr 就是「谁跳到坏地址」的返回地址，fault 是 siginfo.si_addr）。
+    int hasContext = 0;
+    uint64_t faultPC = 0, faultLR = 0, faultFP = 0, faultSP = 0;
+    if (context) {
+        ucontext_t *uc = (ucontext_t *)context;
+        if (uc->uc_mcontext) {
+            faultPC = uc->uc_mcontext->__ss.__pc;
+            faultLR = uc->uc_mcontext->__ss.__lr;
+            faultFP = uc->uc_mcontext->__ss.__fp;
+            faultSP = uc->uc_mcontext->__ss.__sp;
+            hasContext = 1;
+            char ctxLine[256];
+            snprintf(ctxLine, sizeof(ctxLine), "pc=0x%llx lr=0x%llx fp=0x%llx sp=0x%llx fault=0x%lx",
+                (unsigned long long)faultPC, (unsigned long long)faultLR,
+                (unsigned long long)faultFP, (unsigned long long)faultSP,
+                (unsigned long)(info ? (uintptr_t)info->si_addr : 0));
+            FLEXingCrashWriteTimestampedLine("crash.signal.ctx", ctxLine);
+        }
+    }
+#endif
+
     void *frames[128];
     int count = 0;
     if (backtrace) count = backtrace(frames, 128);
     // 每帧单独写成带 trace 前缀的行：backtrace_symbols_fd 的裸输出会被诊断页
     // 当作非 trace 行过滤掉，等于白记。
     for (int i = 0; i < count; i++) {
-        char frame[384];
-        Dl_info info;
-        if (dladdr(frames[i], &info) && info.dli_fname) {
-            const char *base = strrchr(info.dli_fname, '/');
-            base = base ? base + 1 : info.dli_fname;
-            unsigned long offset = (unsigned long)((uintptr_t)frames[i] - (uintptr_t)info.dli_fbase);
-            snprintf(frame, sizeof(frame), "#%d %s + 0x%lx (0x%lx)",
-                i, base, offset, (unsigned long)(uintptr_t)frames[i]);
-        } else {
-            snprintf(frame, sizeof(frame), "#%d 0x%lx", i, (unsigned long)(uintptr_t)frames[i]);
-        }
-        FLEXingCrashWriteTimestampedLine("crash.signal.frame", frame);
+        FLEXingCrashWriteStackFrame("crash.signal.frame", i, (uintptr_t)frames[i]);
     }
+#if defined(__arm64__)
+    // backtrace() 在坏 PC 帧上拿不到帧（count < 2）时，退回基于 ucontext 寄存器的
+    // 「pc + lr + 帧指针链」朴素回溯：只读栈内存 + write()，不依赖 libunwind；
+    // fp 必须 8 字节对齐、落在当前栈范围内、逐帧递增，越界 / 不递增立即停。
+    if (count < 2 && hasContext) {
+        FLEXingCrashWriteStackFrame("crash.walk.frame", 0, (uintptr_t)faultPC);
+        FLEXingCrashWriteStackFrame("crash.walk.frame", 1, (uintptr_t)faultLR);
+        uintptr_t fp = (uintptr_t)faultFP;
+        uintptr_t stackLow = (uintptr_t)faultSP & ~(uintptr_t)0xF;
+        uintptr_t stackHigh = stackLow + 4 * 1024 * 1024;
+        int index = 2;
+        for (int depth = 0; depth < 32 && fp; depth++) {
+            if ((fp & 0x7) != 0 || fp < stackLow || fp >= stackHigh) break;
+            uintptr_t prev = *(volatile uintptr_t *)fp;
+            uintptr_t savedLR = *(volatile uintptr_t *)(fp + 8);
+            if (prev != 0 && prev <= fp) break;
+            FLEXingCrashWriteStackFrame("crash.walk.frame", index++, savedLR);
+            if (prev == 0) break;
+            fp = prev;
+        }
+    }
+#endif
     FLEXingCrashWriteTimestampedLine("crash.signal.end", "backtrace complete");
 
     struct sigaction previous = gFLEXingCrashPrevActions[sig];

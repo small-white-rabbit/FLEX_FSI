@@ -3919,6 +3919,34 @@ def main() -> int:
           "installed=%d missing=%@",
           "jbshield.c-hooks 未列出解析失败的符号名（无法定位 23/24 缺的是哪个补洞钩子）")
 
+    # ── 3.10.57：共享缓存库符号解析兜底（dl_iterate_phdr）+ 坏 PC 崩溃现场寄存器/帧指针回溯 + syscall(SYS_sysctl) 补洞 ──
+    check("kSharedCacheLibs" in cfg_m and
+          '"/usr/lib/libdyld.dylib"' in cfg_m and
+          '"/usr/lib/libobjc.A.dylib"' in cfg_m and
+          "dlsym(handle, symbolName)" in cfg_m and
+          "FLEXingResolveSymbol" in cfg_m,
+          "FLEXingResolveSymbol 未通过 dlopen 共享缓存库（libdyld / libobjc）兜底解析（3.10.56 missing=dl_iterate_phdr 一直装不上，App 直调 dl_iterate_phdr 仍见 .jbroot 镜像路径）")
+    check("crash.signal.ctx" in cfg_m and
+          "crash.walk.frame" in cfg_m and
+          "uc->uc_mcontext->__ss.__pc" in cfg_m and
+          "uc->uc_mcontext->__ss.__lr" in cfg_m and
+          "uc->uc_mcontext->__ss.__fp" in cfg_m and
+          "uc->uc_mcontext->__ss.__sp" in cfg_m and
+          "FLEXingCrashWriteStackFrame" in cfg_m and
+          "info->si_addr" in cfg_m and
+          "<sys/ucontext.h>" in cfg_m,
+          "崩溃处理器未在 backtrace 0 帧时输出 ucontext 寄存器（pc/lr/fp/sp）与帧指针回溯（途虎 SIGBUS 跳 0xeee1 时 libunwind 返回 0 帧，拿不到崩点）")
+    check("SYS_sysctl" in jb_m and
+          "syscall:sysctl:kern.procargs2" in jb_m and
+          "syscall:sysctl:kern.proc" in jb_m and
+          "FLEXingJBSScrubProcArgs(*ctlOldLen, ctlOld)" in jb_m,
+          "syscall 钩子未处理直调 SYS_sysctl（可绕过 sysctl 钩子读取 kern.procargs2 原始环境块 / P_TRACED）")
+    check("FLEXingJBSDyldGetAllImageInfos" in jb_m and
+          'FLEXING_JBS_HOOK_C("_dyld_get_all_image_infos"' in jb_m and
+          "dyld_all_image_infos" in jb_m and
+          "inCallerCheck" in jb_m,
+          "缺少 dyld_all_image_infos 探针或 FLEXingJBSCallerIsAppCode 重入保护")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 

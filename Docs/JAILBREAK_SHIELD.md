@@ -1,12 +1,14 @@
 # 越狱检测屏蔽（JailbreakShield）通用化说明
 
-> 版本基线：3.10.56（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
+> 版本基线：3.10.57（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
 > 3.10.53 收敛为「声明式探针目录 + 命中遥测 + 自定义隐藏路径 + 目录枚举过滤」的 App 通用实现，
 > 3.10.54 补加固进程的符号解析兜底、`.jbroot` 目录项过滤、环境脱敏与命中即时 trace，
 > 3.10.55 补崩溃现场命中环形缓冲 `crash.probe`、`_dyld_get_image_header` / `dl_iterate_phdr` /
 > `_NSGetEnviron` / `scandir` 钩子，并修复 `dladdr` 系统调用方误伤导致崩溃栈为空、环境脱敏从未执行，
 > 3.10.56 把 `JBROOT` 一并物理脱敏、清理 `kern.procargs2` 原始环境块、镜像 header/slide 改为成对且仅对
-> App 调用方伪装（恢复崩溃栈帧）、`jbshield.c-hooks` 列出缺失符号名）。
+> App 调用方伪装（恢复崩溃栈帧）、`jbshield.c-hooks` 列出缺失符号名，
+> 3.10.57 为 `FLEXingResolveSymbol` 增加共享缓存库句柄兜底（`dl_iterate_phdr` 终于装上）、崩溃现场补
+> `crash.signal.ctx` 寄存器与 `crash.walk.frame` 帧指针回溯、`syscall(SYS_sysctl)` 补洞、`_dyld_get_all_image_infos` 探针）。
 > 本文只描述机制、维护方式与边界，不针对任何具体 App 写死行为。
 
 ---
@@ -188,6 +190,38 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
    `jbshield.c-hooks` 输出 `installed=N missing=a,b`（全成功为 `missing=none`），用于定位加固进程里
    究竟是哪个补洞钩子没装上（3.10.55 途虎只有 `installed=23`，20+ 个符号无从判断缺谁）。
 
+## 4.4 3.10.57：共享缓存库符号兜底（`dl_iterate_phdr` 终于装上）与坏 PC 崩溃现场
+
+3.10.56 的途虎 / 农行 trace 都显示 `jbshield.c-hooks installed=24 missing=dl_iterate_phdr`：
+`dl_iterate_phdr` 导出在 `libdyld.dylib`，而 `FLEXingResolveSymbol` 只查 `dlsym(RTLD_DEFAULT)`、
+进程内非共享缓存镜像的 `nlist_64` 符号表和 `libSystem.B.dylib` 句柄；加固进程里全局
+`dlsym` 不可用、`libSystem` 也不导出 `dl_iterate_phdr` → 3.10.55 加的 `dl_iterate_phdr`
+过滤**从未安装成功**。App 直接调用 `dl_iterate_phdr` 就能拿到原始
+`/private/var/containers/Bundle/Application/.jbroot-<hash>/usr/lib/...` 镜像路径，据此探测
+`.jbroot-…/usr/lib/TweakInject/OSAnalytics.plist` 等 4 个 plist 与 `.thebootstrapped`
+（与 3.10.56 途虎 `crash.probe` 顺序完全吻合）。3.10.57 改动：
+
+1. **共享缓存库句柄兜底**：`FLEXingResolveSymbol` 在全局 `dlsym` / 镜像符号表之后，逐个
+   `dlopen` + `dlsym` 兜底：`/usr/lib/libSystem.B.dylib`、`/usr/lib/libdyld.dylib`、
+   `/usr/lib/libobjc.A.dylib`、`/usr/lib/system/libsystem_c.dylib`、`libsystem_kernel.dylib`、
+   `libsystem_platform.dylib`（句柄缓存、原子发布）。`dl_iterate_phdr` 与
+   `_dyld_get_all_image_infos` 都能在加固进程里解析并安装。
+2. **坏 PC 崩溃现场**：途虎 SIGBUS 是跳到未映射的奇数地址（`0xeee1`），`libunwind` 在坏 PC
+   帧找不到展开信息时 `backtrace()` 直接返回 0 帧（农行等正常崩溃仍能出帧，说明 3.10.56 的
+   header/slide 调用方豁免已生效）。崩溃处理器现在使用 `siginfo_t` 与 `ucontext_t`：
+   - 先写 `crash.signal.ctx`：`pc=0x… lr=0x… fp=0x… sp=0x… fault=0x…`（`lr` 即「谁跳到坏地址」，
+     `fault` 为 `si_addr`）；写入前先 `crash.probe`，写后继续 `backtrace()`；
+   - `backtrace()` 帧数 `< 2` 时退回**帧指针链朴素回溯**写 `crash.walk.frame`：帧 0 = 崩溃 pc、
+     帧 1 = lr，之后沿 `fp` 读 `[fp]`（上一帧 fp）与 `[fp+8]`（saved lr）；`fp` 必须 8 字节对齐、
+     位于 `sp..sp+4MB` 栈范围内且逐帧递增，越界即停。只读栈内存 + `write()`，不依赖 libunwind。
+3. **`syscall(SYS_sysctl, …)` 补洞**：`FLEXingJBSSyscall` 增加 `SYS_sysctl` 分支，直调系统调用
+   读写 `kern.proc` / `kern.procargs2` 时与 `sysctl` 钩子一样清 `P_TRACED`、清原始环境块并记
+   `syscall:sysctl:*` 命中。
+4. **`_dyld_get_all_image_infos` 探针**：只观测不拦截，命中记 `image:dyld_all_image_infos`；
+   `dyld_all_image_infos` 结构体的 `imageFilePath` 绕过所有镜像枚举钩子，若该命中出现再实现伪造过滤。
+5. **重入保护**：`FLEXingJBSCallerIsAppCode` 内 `gOrigDladdr` 调用期间加线程局部重入标志，
+   防止 `dladdr` 内部回调被 hook 的 dyld API 造成无限递归。
+
 ## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
@@ -261,4 +295,4 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 - `FLEXingManager/FLEXingAppSettingsViewController.m`
 - `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
 - `FLEXingManager/FLEXingUsageViewController.m`
-- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装断言组）
+- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯断言组）

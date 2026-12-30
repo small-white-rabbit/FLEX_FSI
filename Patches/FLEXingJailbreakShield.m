@@ -326,6 +326,7 @@ typedef const void *(*FLEXingJBSDyldGetImageHeaderFn)(uint32_t);
 typedef int (*FLEXingJBSPhdrCallbackFn)(void *, size_t, void *);
 typedef int (*FLEXingJBSIteratePhdrFn)(FLEXingJBSPhdrCallbackFn, void *);
 typedef intptr_t (*FLEXingJBSDyldGetImageSlideFn)(uint32_t);
+typedef const void *(*FLEXingJBSDyldGetAllImageInfosFn)(void);
 typedef char ***(*FLEXingJBSNSGetEnvironFn)(void);
 typedef int (*FLEXingJBSScandirFn)(const char *, struct dirent ***,
                                    int (*)(const struct dirent *),
@@ -354,6 +355,7 @@ static FLEXingJBSChdirFn gOrigChdir = NULL;
 static FLEXingJBSDladdrFn gOrigDladdr = NULL;
 static FLEXingJBSDyldGetImageHeaderFn gOrigDyldGetImageHeader = NULL;
 static FLEXingJBSDyldGetImageSlideFn gOrigDyldGetImageSlide = NULL;
+static FLEXingJBSDyldGetAllImageInfosFn gOrigDyldGetAllImageInfos = NULL;
 static FLEXingJBSIteratePhdrFn gOrigIteratePhdr = NULL;
 static FLEXingJBSNSGetEnvironFn gOrigNSGetEnviron = NULL;
 static FLEXingJBSScandirFn gOrigScandir = NULL;
@@ -488,11 +490,18 @@ static const char *FLEXingJBSDyldGetImageName(uint32_t index) {
 // 崩溃栈又退回 0 帧（crash.signal 后只剩 crash.probe）。
 static int FLEXingJBSCallerIsAppCode(void *caller) {
     if (!caller || !gOrigDladdr) return 0;
+    // 防重入：gOrigDladdr 内部若回调到被 hook 的 dyld API（_dyld_get_image_header /
+    // _dyld_get_image_vmaddr_slide），递归调用必须立刻返回 NO，避免无限递归爆栈。
+    static __thread int inCallerCheck = 0;
+    if (inCallerCheck) return 0;
+    inCallerCheck = 1;
     Dl_info callerInfo;
+    int isApp = 0;
     if (gOrigDladdr(caller, &callerInfo) && callerInfo.dli_fname) {
-        return strstr(callerInfo.dli_fname, "/Bundle/Application/") != NULL;
+        isApp = strstr(callerInfo.dli_fname, "/Bundle/Application/") != NULL;
     }
-    return 0;
+    inCallerCheck = 0;
+    return isApp;
 }
 
 static const void *FLEXingJBSDyldGetImageHeader(uint32_t index) {
@@ -522,6 +531,17 @@ static intptr_t FLEXingJBSDyldGetImageSlide(uint32_t index) {
         return __atomic_load_n(&gJBSBenignImageSlide, __ATOMIC_ACQUIRE);
     }
     return slide;
+}
+
+// _dyld_get_all_image_infos：只做探针不拦截。它返回的 dyld_all_image_infos 结构体里
+// imageFilePath 完全绕过 _dyld_get_image_name / dl_iterate_phdr，是加固 SDK 枚举镜像的
+// 最后一条原始入口；若下一轮 trace 出现 image:dyld_all_image_infos 命中，再考虑伪造过滤。
+static const void *FLEXingJBSDyldGetAllImageInfos(void) {
+    if (!gOrigDyldGetAllImageInfos) return NULL;
+    if (FLEXingJBSIsActive()) {
+        FLEXingJBProbeRecordHit(FLEXingJBProbeKindImage, "dyld_all_image_infos");
+    }
+    return gOrigDyldGetAllImageInfos();
 }
 
 // dl_iterate_phdr：回调里跳过隐藏镜像（dlpi_name 会直接暴露 .jbroot / systemhook /
@@ -669,6 +689,27 @@ static long FLEXingJBSSyscall(int number, ...) {
 #endif
         const char *path = pathArg == 0 ? (const char *)a0 : (pathArg == 1 ? (const char *)a1 : NULL);
         if (path && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
+#ifdef SYS_sysctl
+        // 直调 syscall(SYS_sysctl, ...) 绕过 sysctl()/sysctlbyname() 钩子：同样要清 P_TRACED、
+        // 清 kern.procargs2 原始环境块（否则 JBROOT / DYLD_* 还能从这里漏出去）。
+        if (number == SYS_sysctl) {
+            int rc = gOrigSyscall ? gOrigSyscall(number, a0, a1, a2, a3, a4, a5) : -1;
+            int *ctlName = (int *)a0;
+            u_int ctlLen = (u_int)(uintptr_t)a1;
+            void *ctlOld = a2;
+            size_t *ctlOldLen = (size_t *)a3;
+            if (rc == 0 && ctlName && ctlOld && ctlOldLen && ctlLen >= 3 && ctlName[0] == CTL_KERN) {
+                if (ctlName[1] == KERN_PROC) {
+                    FLEXingJBSClearTracedFlag(ctlOld, ctlOldLen);
+                    FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "syscall:sysctl:kern.proc");
+                } else if (ctlName[1] == KERN_PROCARGS2) {
+                    FLEXingJBSScrubProcArgs(*ctlOldLen, ctlOld);
+                    FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "syscall:sysctl:kern.procargs2");
+                }
+            }
+            return rc;
+        }
+#endif
     }
     return gOrigSyscall ? gOrigSyscall(number, a0, a1, a2, a3, a4, a5) : -1;
 }
@@ -886,6 +927,7 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXING_JBS_HOOK_C("dladdr", FLEXingJBSDladdr, gOrigDladdr);
     FLEXING_JBS_HOOK_C("_dyld_get_image_header", FLEXingJBSDyldGetImageHeader, gOrigDyldGetImageHeader);
     FLEXING_JBS_HOOK_C("_dyld_get_image_vmaddr_slide", FLEXingJBSDyldGetImageSlide, gOrigDyldGetImageSlide);
+    FLEXING_JBS_HOOK_C("_dyld_get_all_image_infos", FLEXingJBSDyldGetAllImageInfos, gOrigDyldGetAllImageInfos);
     FLEXING_JBS_HOOK_C("dl_iterate_phdr", FLEXingJBSIteratePhdr, gOrigIteratePhdr);
     FLEXING_JBS_HOOK_C("_NSGetEnviron", FLEXingJBSNSGetEnviron, gOrigNSGetEnviron);
     FLEXING_JBS_HOOK_C("scandir", FLEXingJBSScandir, gOrigScandir);
