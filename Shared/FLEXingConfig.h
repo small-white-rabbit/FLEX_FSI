@@ -85,6 +85,15 @@ BOOL FLEXingClearLaunchTrace(void);
 /// 所有 App 都静默不写 trace（诊断页永远「暂无启动记录」）。现在不再读取/写入
 /// 该偏好，函数仅为兼容旧调用点保留，恒返回 YES。
 BOOL FLEXingDiagnosticsEnabled(void);
+/// 3.10.52：启动期类枚举安全门。%ctor / dyld 初始化器阶段（主线程还阻塞在库加载里）
+/// 做全量类枚举（objc_getClassList / objc_copyClassList）会迫使 Swift 类元数据过早
+/// 实例化，在 _swift_updateClassMetadataImpl 崩溃；后台队列并发枚举还会与主线程
+/// Foundation / 规则解析竞争，把主线程一并带崩（途虎 7.85 多次 .ips 根因）。
+/// 这里统一闸门：首次调用后把主队列块排到 UIApplicationMain 进入 runloop 之后，
+/// 再等 0.35s（App 自身元数据完成实例化）才置位；之前一律返回 NO。
+BOOL FLEXingRuntimeIsReadyForClassScan(void);
+/// 在类枚举安全门放行后于主队列执行 block；已放行时异步到主队列执行。
+void FLEXingRunWhenRuntimeReady(dispatch_block_t block);
 /// 诊断页专用：逐条列出 trace 候选路径的「存在 / 可写 / errno」。
 /// 让「一条 trace 都没写成功」与「tweak 根本没注入」两种情况能被区分开。
 NSString *FLEXingLaunchTraceWriteTestReport(void);

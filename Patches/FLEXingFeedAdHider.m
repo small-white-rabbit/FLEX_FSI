@@ -13,6 +13,7 @@
 #import "FLEXingAdMemory.h"
 #import "FLEXingAdDiagnostics.h"
 #import "FLEXingViewEngine.h"
+#import "Shared/FLEXingConfig.h"
 
 /// 最多接管多少个类：广告视图体系通常只有几十个类，上限只防极端 App。
 static const NSInteger kFeedAdMaxClasses = 96;
@@ -376,9 +377,14 @@ static NSArray<NSString *> *FLEXingFeedAdCollectClassNames(void) {
     }
 
     NSString *bundleID = bundleIdentifier ?: @"";
-    dispatch_async(gFeedAdScanQueue, ^{
+    // 3.10.52：冷启动时这里触发于 %ctor，直接后台 objc_getClassList 会让 Swift 类元数据
+    // 在 dyld 初始化器阶段过早实例化而崩溃（与数据过滤同源），统一走运行时安全门。
+    FLEXingRunWhenRuntimeReady(^{
+      dispatch_async(gFeedAdScanQueue, ^{
+        if (!gFeedAdEnabled) return;
         NSArray<NSString *> *names = FLEXingFeedAdCollectClassNames();
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gFeedAdEnabled) return;
             NSInteger installed = 0;
             for (NSString *name in names) {
                 if ([self _installHookForClassName:name]) installed++;
@@ -395,6 +401,7 @@ static NSArray<NSString *> *FLEXingFeedAdCollectClassNames(void) {
                 });
             }
         });
+      });
     });
 }
 

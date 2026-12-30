@@ -525,6 +525,9 @@ static void FLEXingLATScheduleDiscoveryRetry(NSInteger attempt);
 /// 装 kind=3（返回 0 + 异步通知失败 = 广告不展示或立即结束）。
 /// 规模硬上限：40 个类 / 每类 3 个方法 / 总 24 个 hook；已装条目由 InstalledKeys 去重。
 static NSInteger FLEXingLATInstallDiscoveredEntries(NSString *tier) {
+    // 3.10.52：启动最早期不做全量类枚举（Swift App 在 %ctor 阶段 objc_getClassList 会崩溃）；
+    // 由 ScheduleDiscoveryRetry 与运行时安全门回调在就绪后补做。
+    if (!FLEXingRuntimeIsReadyForClassScan()) return 0;
     unsigned int capacity = objc_getClassList(NULL, 0);
     if (capacity == 0) return 0;
     Class *list = (Class *)malloc(sizeof(Class) * capacity);
@@ -755,6 +758,12 @@ void FLEXingLaunchAdTerminatorInstallForBundle(NSString *bundleID) {
         gLATS0Installed += dn;
         if (dn > 0 && ![armed containsObject:@"s0"]) [armed addObject:@"s0"];
         FLEXingLATScheduleDiscoveryRetry(0);
+        if (!FLEXingRuntimeIsReadyForClassScan()) {
+            FLEXingRunWhenRuntimeReady(^{
+                if (gLATRetryCancelled || gLATS0Disabled) return;
+                FLEXingLATInstallDiscoveredEntries(@"S0.discover.ready");
+            });
+        }
     }
     if (!gLATStrongDisabled) {
         NSInteger n = 0;

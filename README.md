@@ -7,7 +7,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#环境要求)
-[![Version](https://img.shields.io/badge/version-3.10.51-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.10.52-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -354,6 +354,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 - **环境与运行态**：`getenv` 与 `NSProcessInfo.environment` 去掉 `DYLD_*` / `JB_*` / `JBROOT` / `_MSSafeMode` / `_SafeMode`；`sysctl` / `sysctlbyname` 清除 `P_TRACED`；`statfs("/")` 伪装为只读挂载；`fork` 返回失败；`UIApplication -canOpenURL:` 对越狱工具 scheme 返回 NO，`-openURL:` / `-openURL:options:completionHandler:` 直接吞掉越狱工具 scheme。
 - **镜像与代理**：`_dyld_get_image_name` 对越狱 / 注入镜像返回占位系统库名（**不改索引、计数、header 与 slide**，避免与未 hook 的 dyld API 错位）；`objc_copyImageNames` 过滤隐藏镜像名；`CFNetworkCopySystemProxySettings` 返回预建空字典、`NSURLSessionConfiguration -connectionProxyDictionary` 返回 nil（隐藏系统代理 / VPN 配置）。
 - **提示弹窗**：`UIAlertController` 标题或正文含越狱 / 设备风险 / 代理 / VPN / 模拟器 / 注入等关键词时吞掉 present（FLEXing 自己的弹窗放行）。
+- **启动期类枚举安全门（3.10.52）**：信息流数据过滤、信息流兜底隐藏、启动流程跳过、开屏终结器在 `%ctor`/dyld 初始化器阶段不再直接 `objc_getClassList`/`objc_copyClassList`；统一经 `FLEXingRunWhenRuntimeReady` 推迟到主队列 runloop 启动 + 0.35s 后（Swift 类元数据实例化完成）再枚举，解决途虎 7.85 等 Swift App 启动即闪退（后台队列 `_swift_updateClassMetadataImpl` 崩溃并连带主线程规则 JSON 解析崩溃）。
 - **稳定性（3.10.51 重点收敛）**：不再 hook `objc_getClass` / `objc_lookUpClass` / `objc_getClassList` / `objc_copyClassList` / `NSClassFromString` / `class_getImageName` / `dlsym` / `dladdr` / `dlopen` / `posix_spawn` / `getifaddrs` / `UIApplicationMain` 等运行时自举热路径，也不在启动期扫描全量类、不按方法名自动替换 App 检测方法。原因：类枚举会迫使 Swift 类元数据在 dyld 初始化器 / 早期并发阶段实例化导致 SIGSEGV（途虎 7.85）；在类查找钩子里调用 ObjC / `dispatch_once` 会在 `+[NSCalendar initialize]` 期间造成递归 `dispatch_once` 崩溃（农行 11.3）。C 层路径过滤的调用方豁免改为启动时一次性预计算「镜像地址区间表」（纯 C 指针比较，无 `dladdr`、无锁），豁免 FLEXing / libreothide / ellekit / systemhook / dyld / libsystem 等，避免 rootless 下隐藏 `/var/jb` 让 `jbroot()` 断言 abort，宿主 App 自身调用照常隐藏。被去掉的「App 自身越狱命名方法 / 类名检测器 / 代理检测方法」覆盖请用规则补充。
 
 ---

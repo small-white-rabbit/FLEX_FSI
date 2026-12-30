@@ -1270,22 +1270,26 @@ static NSInteger FLEXingLFSRunCandidateInstallPass(NSString *bundleID) {
         if (classNames.count >= 400) break;
         if ([c isKindOfClass:NSString.class] && objc_getClass(c.UTF8String)) [classNames addObject:c];
     }
-    unsigned int cap = objc_getClassList(NULL, 0);
-    if (cap > 0) {
-        Class *all = (Class *)malloc(sizeof(Class) * cap);
-        if (all) {
-            unsigned int n = objc_getClassList(all, cap);
-            if (n > cap) n = cap;
-            for (unsigned int i = 0; i < n; i++) {
-                const char *cn = class_getName(all[i]);
-                if (!cn || FLEXingLFSIsSystemClassName(cn) || strncmp(cn, "FLEX", 4) == 0 || cn[0] == '_') continue;
-                if (strcasestr(cn, "splash") || strcasestr(cn, "kaiping") || strcasestr(cn, "launchad") ||
-                    strcasestr(cn, "launch") || strcasestr(cn, "startad") || strcasestr(cn, "openad") ||
-                    strcasestr(cn, "appdelegate") || strcasestr(cn, "scenedelegate") || strcasestr(cn, "startup")) {
-                    [classNames addObject:@(cn)];
+    // 3.10.52：全量类枚举只在运行时安全门放行后做（%ctor 阶段 objc_getClassList 会让
+    // Swift 类元数据过早实例化而崩溃）；之前只用 profile / hints 声明的具体类名。
+    if (FLEXingRuntimeIsReadyForClassScan()) {
+        unsigned int cap = objc_getClassList(NULL, 0);
+        if (cap > 0) {
+            Class *all = (Class *)malloc(sizeof(Class) * cap);
+            if (all) {
+                unsigned int n = objc_getClassList(all, cap);
+                if (n > cap) n = cap;
+                for (unsigned int i = 0; i < n; i++) {
+                    const char *cn = class_getName(all[i]);
+                    if (!cn || FLEXingLFSIsSystemClassName(cn) || strncmp(cn, "FLEX", 4) == 0 || cn[0] == '_') continue;
+                    if (strcasestr(cn, "splash") || strcasestr(cn, "kaiping") || strcasestr(cn, "launchad") ||
+                        strcasestr(cn, "launch") || strcasestr(cn, "startad") || strcasestr(cn, "openad") ||
+                        strcasestr(cn, "appdelegate") || strcasestr(cn, "scenedelegate") || strcasestr(cn, "startup")) {
+                        [classNames addObject:@(cn)];
+                    }
                 }
+                free(all);
             }
-            free(all);
         }
     }
     NSArray<NSString *> *sortedClasses = [[classNames allObjects] sortedArrayUsingSelector:@selector(compare:)];
@@ -1521,6 +1525,21 @@ void FLEXingLaunchFlowSkipperInstallForBundle(NSString *bundleID) {
     NSInteger routes = FLEXingLFSInstallRouteGuards();
     NSInteger methods = FLEXingLFSRunCandidateInstallPass(b);
     FLEXingLFSPublishWindowOpen(YES);
+    if (!FLEXingRuntimeIsReadyForClassScan()) {
+        // 首次安装发生在 %ctor：类名全量枚举被安全门挡回后，等运行时就绪在主队列补跑一次，
+        // 把尚未加载 / 尚未暴露的开屏类补齐（不依赖网络、只做元数据枚举）。
+        NSString *readyBundle = b;
+        FLEXingRunWhenRuntimeReady(^{
+            if (!gLFSWindowOpen) return;
+            NSString *cur = gLFSBundleID;
+            if (cur.length == 0 || ![cur isEqualToString:readyBundle]) return;
+            if (!FLEXingLaunchFlowSkipperShouldEnableForBundle(cur)) return;
+            NSInteger added = FLEXingLFSRunCandidateInstallPass(cur);
+            FLEXingLFSNote(@"launchflow.ready.scan",
+                [NSString stringWithFormat:@"added=%ld total=%lu", (long)added,
+                 (unsigned long)gLFSHooks.count]);
+        });
+    }
 
     NSUInteger total = 0;
     [gLFSLock lock];

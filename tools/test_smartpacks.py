@@ -3705,6 +3705,34 @@ def main() -> int:
           "gJBCRawDladdr" not in pack_m and "dladdrFn" not in pack_m,
           "C 层路径过滤缺少调用方豁免区间表（rootless 下藏掉 /var/jb 会让 libroothide 的 jbroot() 断言 abort）")
 
+    # ── 3.10.52 启动期类枚举安全门（途虎 7.85 Swift 崩溃：后台 objc_getClassList 与主线程竞争） ──
+    cfg_h = (ROOT / "Shared/FLEXingConfig.h").read_text(encoding="utf-8")
+    cfg_m = (ROOT / "Shared/FLEXingConfig.m").read_text(encoding="utf-8")
+    df_m = (ROOT / "Patches/FLEXingFeedAdDataFilter.m").read_text(encoding="utf-8")
+    hider_m = (ROOT / "Patches/FLEXingFeedAdHider.m").read_text(encoding="utf-8")
+    lfs_m = (ROOT / "Patches/FLEXingLaunchFlowSkipper.m").read_text(encoding="utf-8")
+    lat_m = (ROOT / "Patches/FLEXingLaunchAdTerminator.m").read_text(encoding="utf-8")
+    check("FLEXingRuntimeIsReadyForClassScan" in cfg_h and
+          "FLEXingRunWhenRuntimeReady" in cfg_h and
+          "FLEXingRuntimeIsReadyForClassScan" in cfg_m and
+          "FLEXingRunWhenRuntimeReady" in cfg_m and
+          "gFLEXingRuntimeClassScanReady" in cfg_m and
+          "dispatch_get_main_queue" in cfg_m and
+          "0.35 * NSEC_PER_SEC" in cfg_m,
+          "FLEXingConfig 缺少启动期类枚举安全门（主队列 runloop 启动 + 0.35s 后才放行）")
+    check("FLEXingRunWhenRuntimeReady" in df_m and
+          "static void FLEXingDFScheduleScans(void) {\n    // 3.10.52" in df_m and
+          "FLEXingRunWhenRuntimeReady" in hider_m and
+          "dispatch_async(gFeedAdScanQueue" in hider_m and
+          "FLEXingRunWhenRuntimeReady" in hider_m,
+          "启动期扫描（数据过滤 / 信息流兜底隐藏）未经运行时安全门直接派发后台类枚举")
+    check("FLEXingRuntimeIsReadyForClassScan()" in lfs_m and
+          "FLEXingRunWhenRuntimeReady" in lfs_m and
+          "FLEXingRuntimeIsReadyForClassScan()" in lat_m and
+          "FLEXingRunWhenRuntimeReady" in lat_m and
+          "if (!FLEXingRuntimeIsReadyForClassScan()) return 0;" in lat_m,
+          "启动流程跳过 / 开屏终结器仍在 %ctor 阶段直接 objc_getClassList")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 

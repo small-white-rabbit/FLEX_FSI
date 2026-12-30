@@ -455,6 +455,57 @@ BOOL FLEXingDiagnosticsEnabled(void) {
     return YES;
 }
 
+// ─── 3.10.52 启动期类枚举安全门 ─────────────────────────────────────────────
+// 只能做「原子标志 + 主队列 dispatch」：可能在 %ctor / dyld 初始化器里被调用，
+// 不能阻塞、不能同步等待、不能做任何类枚举。
+static int gFLEXingRuntimeClassScanReady = 0;
+
+// 不用轻量泛型：dispatch_block_t 是块类型，不能作为泛型参数。
+static NSMutableArray *FLEXingRuntimeReadyBlocks(void) {
+    static NSMutableArray *blocks;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ blocks = [NSMutableArray array]; });
+    return blocks;
+}
+
+BOOL FLEXingRuntimeIsReadyForClassScan(void) {
+    if (__atomic_load_n(&gFLEXingRuntimeClassScanReady, __ATOMIC_ACQUIRE)) return YES;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // %ctor 阶段主线程正跑 dyld 初始化器：投递到主队列的块只会在
+        // UIApplicationMain 进入 runloop 后才执行，从而天然晚于所有初始化器；
+        // 再等 0.35s 让 App 自己的类（尤其 Swift 类元数据）先完成实例化。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                __atomic_store_n(&gFLEXingRuntimeClassScanReady, 1, __ATOMIC_RELEASE);
+                NSArray *pending = nil;
+                NSMutableArray *blocks = FLEXingRuntimeReadyBlocks();
+                @synchronized (blocks) {
+                    pending = [blocks copy];
+                    [blocks removeAllObjects];
+                }
+                for (dispatch_block_t b in pending) b();
+            });
+        });
+    });
+    return NO;
+}
+
+void FLEXingRunWhenRuntimeReady(dispatch_block_t block) {
+    if (!block) return;
+    dispatch_block_t copied = [block copy];
+    NSMutableArray *blocks = FLEXingRuntimeReadyBlocks();
+    @synchronized (blocks) {
+        if (__atomic_load_n(&gFLEXingRuntimeClassScanReady, __ATOMIC_ACQUIRE)) {
+            dispatch_async(dispatch_get_main_queue(), copied);
+            return;
+        }
+        [blocks addObject:copied];
+    }
+    (void)FLEXingRuntimeIsReadyForClassScan();
+}
+
 void FLEXingTraceLaunch(NSString *event, NSString *detail) {
     // 诊断 trace 恒开（2.3.62）：不再检查历史开关，保证每次冷启动都有记录。
     NSCharacterSet *newlines = [NSCharacterSet newlineCharacterSet];

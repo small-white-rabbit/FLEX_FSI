@@ -13,6 +13,7 @@
 #import <string.h>
 #import "FLEXingAdMemory.h"
 #import "FLEXingHookRegistry.h"
+#import "Shared/FLEXingConfig.h"
 
 /// 一条被接管的方法记录。class_addMethod 装上去的 IMP 无法撤除，所以 stop 时
 /// 只把「原本就存在」的方法实现换回去；记录表保留，钩子函数仍能找回原实现。
@@ -760,17 +761,25 @@ static void FLEXingDFScheduleScansThrottled(void) {
 }
 
 static void FLEXingDFScheduleScans(void) {
-    dispatch_async(gDFQueue, ^{
-        FLEXingDFScanAllClasses();
-    });
-    // 有些 dataSource / adapter 类在首屏数据回来后才加载，补扫几次（零常驻开销）。
-    for (NSNumber *delay in @[@1.0, @3.0, @7.0]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                     (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                       gDFQueue, ^{
-            FLEXingDFScanAllClasses();
+    // 3.10.52：冷启动时 startForBundle: 在 %ctor（dyld 初始化器阶段）被调用，此时直接
+    // 在后台队列 objc_getClassList 会迫使 Swift 类元数据过早实例化，在
+    // _swift_updateClassMetadataImpl 崩溃，并把正在解析规则 JSON 的主线程一并带崩
+    // （途虎 7.85 的 .ips 栈）。统一推迟到运行时安全门放行之后（主队列 runloop 已开始
+    // 且 App 自身类元数据已实例化），再放回后台队列扫描。
+    FLEXingRunWhenRuntimeReady(^{
+        if (!gDFEnabled) return;
+        dispatch_async(gDFQueue, ^{
+            if (gDFEnabled) FLEXingDFScanAllClasses();
         });
-    }
+        // 有些 dataSource / adapter 类在首屏数据回来后才加载，补扫几次（零常驻开销）。
+        for (NSNumber *delay in @[@1.0, @3.0, @7.0]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                           gDFQueue, ^{
+                if (gDFEnabled) FLEXingDFScanAllClasses();
+            });
+        }
+    });
 }
 
 #pragma mark - 公开接口
@@ -826,8 +835,11 @@ static void FLEXingDFScheduleScans(void) {
     NSLog(@"[FlexPatch] 信息流广告数据层过滤：%@ 启动，开始接管列表数据出口", bundleIdentifier);
     if (gDFBundleID.length > 0) {
         // 预热：把记忆集合读进内存，避免第一帧列表在主线程做磁盘 IO。
-        dispatch_async(gDFQueue, ^{
-            (void)FLEXingAdMemoryConfirmedClasses(gDFBundleID);
+        // 同样放到运行时安全门之后，不在 %ctor 阶段派后台任务。
+        FLEXingRunWhenRuntimeReady(^{
+            dispatch_async(gDFQueue, ^{
+                if (gDFBundleID.length > 0) (void)FLEXingAdMemoryConfirmedClasses(gDFBundleID);
+            });
         });
     }
     FLEXingDFScheduleScansThrottled();
