@@ -13,6 +13,7 @@
 #import "FLEXingFeedAdDataFilter.h"
 #import "FLEXingPullPosterGuard.h"
 #import "FLEXingMotionAdShield.h"
+#import "FLEXingJailbreakShield.h"
 #import "FLEXingLaunchGuard.h"
 #import "FLEXingLazyLoadController.h"
 #import "FLEXingNetworkAdBlocker.h"
@@ -500,6 +501,13 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // AdSkipFallbackEnabled 显式关闭与 launchFlow 画像/开关默认。
     // 注意它故意不放进 _teardownAllModulesOnMain 清单，避免未准入分支随后把它拆掉。
     FLEXingLaunchFlowSkipperInstallForBundle(bundleID);
+    // 开关式越狱检测屏蔽（JailbreakShield）：与启动流程跳过同属「单 App 开关独立于
+    // 规则授权」的模块 —— 带越狱检测的 App 往往一进就闪退、规则根本无从添加，所以必须
+    // 在 admission 门禁之前武装。它同样故意不放进 _teardownAllModulesOnMain 清单：
+    // 未准入分支随后会跑 teardown，屏蔽是否关闭由自身开关驱动（热重载时再次调用
+    // startForBundle:，开关关闭即等价 stop）。C 层路径过滤复用 FLEXingPackRuntime，
+    // 其 stop 已改为只撤扩展包画像、屏蔽开关仍开启时保留内置隐藏路径。
+    [[FLEXingJailbreakShield sharedShield] startForBundle:bundleID];
 
     // ── 序 1：总准入（1.7.28 显式授权）────────────────────────────────────
     // 这里必须用 FLEXingIsBundleAdmittedForPatches 而不是
@@ -514,9 +522,22 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
         BOOL adskipOnly = (FLEXingIsAdSkipFallbackEnabledForBundle(bundleID) ||
                            FLEXingLaunchFlowSkipperShouldEnableForBundle(bundleID)) &&
                           !FLEXingIsBundleEnabled(bundleID);
-        if (adskipOnly) {
-            FLEXingTraceLaunch(@"launch.summary", @"注入成功：仅启用开屏备用跳过（0 条规则）");
-            FLEXingTraceLaunchResult(@"adskip", 0, 0, 0, 0, 1);
+        // 3.10.47：只开「越狱检测屏蔽」、未授权规则的 App 也会走到这里 —— 上面的屏蔽钩子
+        // 已经武装，旧文案仍写「未授权 / 已跳过」会把实际在跑的屏蔽说成被跳过。
+        BOOL shieldOnly = FLEXingIsJailbreakShieldEnabledForBundle(bundleID) &&
+                          !FLEXingIsBundleEnabled(bundleID);
+        if (adskipOnly || shieldOnly) {
+            NSString *summary = nil;
+            if (shieldOnly && adskipOnly) {
+                summary = @"注入成功：仅启用开屏备用跳过 + 越狱检测屏蔽（0 条规则）";
+            } else if (shieldOnly) {
+                summary = @"注入成功：仅启用越狱检测屏蔽（0 条规则）";
+            } else {
+                summary = @"注入成功：仅启用开屏备用跳过（0 条规则）";
+            }
+            FLEXingTraceLaunch(@"launch.summary", summary);
+            FLEXingTraceLaunchResult(shieldOnly ? @"jbshield" : @"adskip",
+                                     0, 0, 0, 0, adskipOnly ? 1 : 0);
         } else {
             // 1.9.16：未授权是「保存规则后热重载没反应」最常见的原因 —— 规则根本没装。
             //         给一句清晰结论，诊断页一眼就能定位。
@@ -801,6 +822,9 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     // 开关 / 包生效状态变化统一先调和流程跳过器（不满足条件时它会自行卸载）。
     // 冷启动窗口外 Install 会判定 late 并保持关闭，不会运行中追加新钩子。
     FLEXingLaunchFlowSkipperInstallForBundle(bundleID);
+    // 越狱检测屏蔽同样是独立开关：未授权规则的 App 也要在运行中跟随开关启停。
+    // startForBundle: 内部读开关，关闭时等价 stop，开启时幂等补扫；teardown 清单不含它。
+    [[FLEXingJailbreakShield sharedShield] startForBundle:bundleID];
 
     // 运行中撤销授权（关闭规则开关 / 取消应用加载勾选）时立即卸载，
     // 而不是等下次启动。门禁与 installForCurrentBundle 保持一致。
@@ -930,6 +954,7 @@ static dispatch_queue_t FLEXingRuleReloadQueue(void) {
     FLEXingAdConfigRewriterStart();
     [[FLEXingPullPosterGuard sharedGuard] startForBundle:bundleID];
     [[FLEXingMotionAdShield sharedShield] startForBundle:bundleID];
+    [[FLEXingJailbreakShield sharedShield] startForBundle:bundleID];
     [[FLEXingFeedAdDataFilter sharedFilter] startForBundle:bundleID];
     [[FLEXingPageAdSlotTakeover sharedTakeover] startForBundle:bundleID];
     if (FLEXingIsAdSkipFallbackEnabledForBundle(bundleID)) {

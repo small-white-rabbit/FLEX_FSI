@@ -149,6 +149,22 @@ NSNumber * _Nullable FLEXingGetAdMotionShieldOverride(NSString *bundleIdentifier
 BOOL FLEXingSaveAdMotionShieldOverride(NSString *bundleIdentifier, BOOL enabled);
 BOOL FLEXingIsAdMotionShieldEnabledForBundle(NSString *bundleIdentifier);
 
+// ─── 越狱检测屏蔽（可选，按 App 开关，默认关闭）───────────────────────────────
+// 很多带越狱检测的 App 一打开就闪退 / 卡在检测页，根本进不去界面，规则也无从添加。
+// 开启后在本 App 进程内以「开关式」整体屏蔽常见越狱检测（文件 / C 层路径、越狱 URL
+// Scheme、DYLD 环境变量、dyld 镜像枚举、sysctl P_TRACED、越狱命名的布尔 / 容器检测
+// 方法、越狱提示弹窗、自身类与符号可见性），不写常驻规则、不改宿主配置；
+// 关闭 / 撤销授权 / 热重载即还原全部钩子。默认关闭，只对本 App 生效。
+NSNumber * _Nullable FLEXingGetJailbreakShieldOverride(NSString *bundleIdentifier);
+BOOL FLEXingSaveJailbreakShieldOverride(NSString *bundleIdentifier, BOOL enabled);
+BOOL FLEXingIsJailbreakShieldEnabledForBundle(NSString *bundleIdentifier);
+
+/// 越狱检测屏蔽内置隐藏路径（ObjC 文件探测与 C 层路径过滤共用，不区分大小写子串匹配）。
+/// 含 FLEXing / libFLEX / reflex 的自身路径在匹配前统一豁免，保证插件自身仍能读到规则与框架。
+NSArray<NSString *> *FLEXingJailbreakShieldHiddenPaths(void);
+/// 越狱检测屏蔽内置隐藏 URL Scheme 前缀（UIApplication canOpenURL: 探测用）。
+NSArray<NSString *> *FLEXingJailbreakShieldHiddenSchemes(void);
+
 // ─── 写入函数 ──────────────────────────────────────────────────────────────
 
 BOOL FLEXingSavePatchesEnabled(NSString *bundleIdentifier, BOOL enabled);

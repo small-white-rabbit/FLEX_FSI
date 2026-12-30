@@ -65,6 +65,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Patches/FLEXingRuleAudit.m \
 	Patches/FLEXingPullPosterGuard.m \
 	Patches/FLEXingMotionAdShield.m \
+	Patches/FLEXingJailbreakShield.m \
 	Patches/FLEXingLaunchGuard.m \
 	Patches/FLEXingRuleInstaller.m \
 	Patches/FLEXingLazyLoadController.m \

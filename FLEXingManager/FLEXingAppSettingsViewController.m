@@ -79,6 +79,7 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 @property (nonatomic, strong) UISwitch *adSkipFallbackSwitch;
 @property (nonatomic, strong) UISwitch *placeholderHealSwitch;
 @property (nonatomic, strong) UISwitch *motionShieldSwitch;
+@property (nonatomic, strong) UISwitch *jailbreakShieldSwitch;
 /// 规则行的固定高度：避免动态行高在长列表滚动时反复做自适应布局。
 @property (nonatomic, assign) CGFloat ruleRowHeight;
 /// 本次进入页面时读取的命中统计；为空表示尚未加载。
@@ -97,6 +98,7 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 @property (nonatomic, copy) NSNumber *cachedHealOverride;
 @property (nonatomic, assign) BOOL cachedHealEffectiveOn;
 @property (nonatomic, assign) BOOL cachedMotionShieldOn;
+@property (nonatomic, assign) BOOL cachedJailbreakShieldOn;
 // 批量选择
 @property (nonatomic, strong) UIBarButtonItem *selectBarButton;
 @property (nonatomic, strong) UIBarButtonItem *doneBarButton;
@@ -336,6 +338,7 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
     self.cachedHealEffectiveOn = FLEXingIsPlaceholderHealEnabledForBundle(bundleID);
 
     self.cachedMotionShieldOn = FLEXingIsAdMotionShieldEnabledForBundle(bundleID);
+    self.cachedJailbreakShieldOn = FLEXingIsJailbreakShieldEnabledForBundle(bundleID);
 }
 
 - (void)adSkipFallbackSwitchChanged:(UISwitch *)sender {
@@ -387,6 +390,22 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
                                     enabled ? @"开启" : @"关闭"]];
     [self persistLaunchSwitchChange:^{
         FLEXingSaveAdMotionShieldOverride(bundleID, enabled);
+    }];
+}
+
+/// 越狱检测屏蔽（可选，默认关闭）。改完写共享配置；目标 App 下次启动或热重载时
+/// 由注入侧安装 / 还原屏蔽钩子。带越狱检测的 App 常常一开就闪退，因此该开关
+/// 独立于规则授权：只开它、不授权规则也能生效。
+- (void)jailbreakShieldSwitchChanged:(UISwitch *)sender {
+    NSString *bundleID = self.applicationInfo[FLEXingAppBundleIDKey] ?: @"";
+    if (bundleID.length == 0) return;
+    BOOL enabled = sender.isOn;
+    self.cachedJailbreakShieldOn = enabled;
+    [self updateLaunchDetailForRow:5
+                              text:[NSString stringWithFormat:@"本 App：%@",
+                                    enabled ? @"开启" : @"关闭"]];
+    [self persistLaunchSwitchChange:^{
+        FLEXingSaveJailbreakShieldOverride(bundleID, enabled);
     }];
 }
 
@@ -1030,8 +1049,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         case FLEXingAppSettingsSectionControl: return 1;
         case FLEXingAppSettingsSectionLaunch: {
             // 0 引擎 / 1 加载时机 / 2 备用跳过（开启即自动学习）/ 3 列表占位自愈
-            // 4 摇一摇 / 传感器互动广告屏蔽（可选）
-            return 5;
+            // 4 摇一摇 / 传感器互动广告屏蔽（可选）/ 5 越狱检测屏蔽（可选）
+            return 6;
         }
         case FLEXingAppSettingsSectionRules:   return MAX(self.rules.count, (NSUInteger)1);
         case FLEXingAppSettingsSectionNotes:   return 1;
@@ -1168,6 +1187,19 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             }
             self.motionShieldSwitch.on = self.cachedMotionShieldOn;
             cell.accessoryView = self.motionShieldSwitch;
+        } else if (indexPath.row == 5) {
+            cell.textLabel.text = @"越狱检测屏蔽";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"本 App：%@（默认关闭）",
+                                         self.cachedJailbreakShieldOn ? @"开启" : @"关闭"];
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            if (!self.jailbreakShieldSwitch) {
+                self.jailbreakShieldSwitch = [[UISwitch alloc] init];
+                [self.jailbreakShieldSwitch addTarget:self
+                                               action:@selector(jailbreakShieldSwitchChanged:)
+                                     forControlEvents:UIControlEventValueChanged];
+            }
+            self.jailbreakShieldSwitch.on = self.cachedJailbreakShieldOn;
+            cell.accessoryView = self.jailbreakShieldSwitch;
         }
         return cell;
     }
@@ -1336,6 +1368,11 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 2) {
         [self showAlertWithTitle:@"启动广告处理"
                          message:@"本 App 开关，没有全局总开关。\n\n开启后按优先级处理启动广告：\n1. 流程直达（LaunchFlowSkipper）：扩展包 launchFlow 模式 + App 方法线索定位准入判断（adGate）、阶段入口（stageEntry）、首页路由（homeTransition）与结束回调（completion）。命中后跳过开屏阶段，依次尝试 completion block、delegate 回调，仍未进首页再调 homeTransition；支持多套开屏顺序衔接（默认 12 秒窗口 / 8 次预算）。另对开屏 present 和覆盖首页 rootViewController 做窄门禁拦截。\n2. S0/S1/S2 预防与收场：拦截已知 SDK 开屏加载/展示、推进倒计时与结束方法。\n3. 备用点击与位置记忆：10 秒基准（最长 20 秒）识别跳过按钮并合成点击，默认自动学习坐标。\n\n带精确 launchFlow bundleProfiles 画像的 App 默认开启流程直达；显式关闭本开关（AdSkipFallbackEnabled=NO）会全部停用并清除已学习坐标。不写入常驻规则。"];
+        return;
+    }
+    if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 5) {
+        [self showAlertWithTitle:@"越狱检测屏蔽"
+                         message:@"可选屏蔽，本 App 开关，默认关闭。\n\n不少带越狱检测的 App 点开即闪退 / 卡在检测页，界面进不去、规则也无从添加。开启后注入侧在目标 App 启动最早期安装屏蔽钩子：文件与路径探测返回不存在、越狱 URL Scheme 判定为不可打开、环境变量去掉 DYLD_* / JB_*、sysctl 清除 P_TRACED、镜像与符号列表隐藏越狱 / 注入组件、越狱命名的检测方法返回「未越狱」、越狱提示弹窗不弹出。\n\n该开关独立于规则授权：只开它、不授权去广告 / Hook 规则也能生效，不写入常驻规则。关闭后（或目标 App 下次启动 / 热重载时）立即还原全部钩子。\n\n边界：不处理服务端风控、设备指纹、强完整性 / 证书校验与硬件级检测。"];
         return;
     }
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 4) {

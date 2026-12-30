@@ -924,9 +924,14 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     BOOL currentBundleAllowsAdSkipFallback =
         FLEXingIsAdSkipFallbackEnabledForBundle(currentBundleIdentifier) ||
         FLEXingLaunchFlowSkipperShouldEnableForBundle(currentBundleIdentifier);
+    // 3.10.47：开关式越狱检测屏蔽与备用跳过同属「单 App 开关独立于规则授权」。
+    // 带越狱检测的 App 常常一进就闪退，用户没机会加规则，所以只要这个开关开着，
+    // 即使未启用 FLEX、未授权规则，也必须进入 installer 在 %ctor 最早期武装屏蔽钩子。
+    BOOL currentBundleAllowsJailbreakShield =
+        FLEXingIsJailbreakShieldEnabledForBundle(currentBundleIdentifier);
 
     FLEXingTraceLaunch(@"settings",
-        [NSString stringWithFormat:@"prefs=%@ exists=%@ enabled=%@ patches=%@ admitted=%@ admitReason=%@ autoShow=%@ adSkipFallback=%@",
+        [NSString stringWithFormat:@"prefs=%@ exists=%@ enabled=%@ patches=%@ admitted=%@ admitReason=%@ autoShow=%@ adSkipFallback=%@ jbShield=%@",
             FLEXingPreferencesPath(),
             FLEXingPathExists(FLEXingPreferencesPath()) ? @"YES" : @"NO",
             FLEXingIsBundleEnabled(currentBundleIdentifier) ? @"YES" : @"NO",
@@ -934,14 +939,17 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
             FLEXingIsBundleAdmittedForPatches(currentBundleIdentifier) ? @"YES" : @"NO",
             FLEXingPatchesAdmissionReason(currentBundleIdentifier),
             FLEXingShouldAutoShowBundle(currentBundleIdentifier) ? @"YES" : @"NO",
-            currentBundleAllowsAdSkipFallback ? @"YES" : @"NO"]);
+            currentBundleAllowsAdSkipFallback ? @"YES" : @"NO",
+            currentBundleAllowsJailbreakShield ? @"YES" : @"NO"]);
     if (!currentBundleAllowsFLEX && !currentBundleAllowsPatches) {
-        if (currentBundleAllowsAdSkipFallback) {
-            // 只开备用跳过：不加载 FLEX UI、不装规则、不改 flexpatchRulesActive，
-            // 仅在进程最早期同步调一次 installer，把 watcher + 事件钩子武装起来。
+        if (currentBundleAllowsAdSkipFallback || currentBundleAllowsJailbreakShield) {
+            // 只开备用跳过 / 越狱检测屏蔽：不加载 FLEX UI、不装规则、不改 flexpatchRulesActive，
+            // 仅在进程最早期同步调一次 installer，把 watcher、事件钩子与屏蔽钩子武装起来。
             FLEXingTraceLaunch(@"adskip.ctor.only",
-                [NSString stringWithFormat:@"%@ processElapsed=%.2f",
-                 currentBundleIdentifier, FLEXingProcessElapsedSinceLaunch()]);
+                [NSString stringWithFormat:@"%@ processElapsed=%.2f adskip=%@ jbshield=%@",
+                 currentBundleIdentifier, FLEXingProcessElapsedSinceLaunch(),
+                 currentBundleAllowsAdSkipFallback ? @"YES" : @"NO",
+                 currentBundleAllowsJailbreakShield ? @"YES" : @"NO"]);
             [[FLEXingRuleInstaller sharedInstaller] installForCurrentBundle];
             return;
         }
@@ -1091,7 +1099,8 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     // 备用跳过是独立路径：上面的 FLEX / 规则分支之外（例如勾了 FLEX UI 但 libFLEX
     // 没加载成功且规则未开），只要本 App 开了备用跳过，也要确保 installer 被调用
     // 一次把 watcher 武装起来（installer 内部幂等，前面已走过不会重复执行）。
-    if (currentBundleAllowsAdSkipFallback) {
+    // 越狱检测屏蔽同理：勾了 FLEX UI 但未授权规则、只开屏蔽开关时，同样要进 installer。
+    if (currentBundleAllowsAdSkipFallback || currentBundleAllowsJailbreakShield) {
         [[FLEXingRuleInstaller sharedInstaller] installForCurrentBundle];
     }
 

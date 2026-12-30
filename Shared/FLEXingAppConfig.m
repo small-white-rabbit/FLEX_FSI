@@ -38,6 +38,8 @@ static NSString * const kAdSkipLearnedPoints    = @"AdSkipLearnedPoints";
 static NSString * const kPlaceholderHeal        = @"PlaceholderHealEnabled";
 // 摇一摇 / 传感器互动广告屏蔽：只有 Applications[bundleID] 级开关。默认 NO（可选屏蔽）。
 static NSString * const kAdMotionShield         = @"AdMotionShieldEnabled";
+// 越狱检测屏蔽：只有 Applications[bundleID] 级开关。默认 NO（可选屏蔽）。
+static NSString * const kJailbreakShield        = @"JailbreakShieldEnabled";
 static NSString * const FLEXingAdSkipPointsFile =
     @"com.github.devnoname120.flexing.adskippoints.plist";
 
@@ -696,6 +698,94 @@ BOOL FLEXingIsAdMotionShieldEnabledForBundle(NSString *bundleIdentifier) {
 BOOL FLEXingSaveAdMotionShieldOverride(NSString *bundleIdentifier, BOOL enabled) {
     if (bundleIdentifier.length == 0) return NO;
     return _saveBundleKey(bundleIdentifier, kAdMotionShield, @(enabled));
+}
+
+// ─── 越狱检测屏蔽（可选）──────────────────────────────────────────────────────
+// 只有单 App 开关，没有全局总开关。未设置时默认关闭：它会改变宿主对运行环境的判断，
+// 必须用户在单 App 设置里显式开启；关闭即还原注入侧全部钩子。
+
+NSNumber *FLEXingGetJailbreakShieldOverride(NSString *bundleIdentifier) {
+    if (bundleIdentifier.length == 0) return nil;
+    id value = _appDict(bundleIdentifier)[kJailbreakShield];
+    return [value isKindOfClass:NSNumber.class] ? value : nil;
+}
+
+BOOL FLEXingIsJailbreakShieldEnabledForBundle(NSString *bundleIdentifier) {
+    NSNumber *override = FLEXingGetJailbreakShieldOverride(bundleIdentifier);
+    return override ? override.boolValue : NO;
+}
+
+BOOL FLEXingSaveJailbreakShieldOverride(NSString *bundleIdentifier, BOOL enabled) {
+    if (bundleIdentifier.length == 0) return NO;
+    return _saveBundleKey(bundleIdentifier, kJailbreakShield, @(enabled));
+}
+
+/// 内置隐藏路径表：覆盖越狱根 / 包管理器目录、越狱工具与 ssh / apt 痕迹、注入与 hook 框架痕迹。
+/// 只放「正常 App 不会访问、越狱检测必查」的高信号路径；像裸的 Dopamine / Serotonin 这类
+/// 会误伤正常资源名的词只保留带 .app 的形态，避免把宿主自己的文件藏掉。
+NSArray<NSString *> *FLEXingJailbreakShieldHiddenPaths(void) {
+    static NSArray<NSString *> *paths;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        paths = @[
+            // 越狱根 / 包管理器目录（/var/jb 前缀同时覆盖其下全部子路径）
+            @"/var/jb",
+            @".jbroot",
+            @"/var/binpack",
+            @"/Applications/Cydia.app",
+            @"/Applications/Sileo.app",
+            @"/Applications/Zebra.app",
+            @"/Applications/Filza.app",
+            @"/Applications/Installer.app",
+            @"/Applications/blackra1n.app",
+            @"/Applications/Dopamine.app",
+            @"/Applications/Serotonin.app",
+            // 越狱工具 / ssh / apt 痕迹
+            @"/usr/sbin/sshd",
+            @"/usr/bin/ssh",
+            @"/usr/libexec/ssh-keysign",
+            @"/usr/libexec/sftp-server",
+            @"/bin/bash",
+            @"/etc/apt",
+            @"/etc/ssh",
+            @"/var/lib/dpkg",
+            @"/private/var/lib/dpkg",
+            @"/var/lib/cydia",
+            @"/var/cache/apt",
+            @"/var/log/apt",
+            @"/var/tmp/cydia.log",
+            @"/etc/launchd.conf",
+            @"/etc/rc.d",
+            @"/var/mobile/Library/SBSettings",
+            @"/var/mobile/Library/Preferences/com.saurik.Cydia.plist",
+            @"/var/stash",
+            // 注入 / hook 框架痕迹
+            @"TweakInject",
+            @"MobileSubstrate",
+            @"Substrate.framework",
+            @"SubstrateLoader",
+            @"CydiaSubstrate",
+            @"libhooker",
+            @"libsubstitute",
+            @"libsubstrate",
+            @"ellekit",
+            @"checkproxybypass",
+        ];
+    });
+    return paths;
+}
+
+NSArray<NSString *> *FLEXingJailbreakShieldHiddenSchemes(void) {
+    static NSArray<NSString *> *schemes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        schemes = @[
+            @"cydia://", @"sileo://", @"zbra://", @"zebra://", @"filza://", @"installer://",
+            @"undecimus://", @"unc0ver://", @"checkra1n://", @"taurine://", @"dopamine://",
+            @"odyssey://", @"jailbreak://", @"activator://", @"newterm://", @"mobileterminal://",
+        ];
+    });
+    return schemes;
 }
 
 // ─── 可读描述 ─────────────────────────────────────────────────────────────────

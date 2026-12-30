@@ -1961,11 +1961,13 @@ static int FLEXingJBCShouldHidePath(const char *path) {
     if (!path || path[0] != '/') return 0;
     FLEXingJBCFilterTable *table = __atomic_load_n(&gJBCFilterTable, __ATOMIC_ACQUIRE);
     if (!table || !table->enabled || table->count <= 0) return 0;
-    // 绝不隐藏 FLEXing 自身配置 / FLEX 框架路径，否则连工具自己都读不到规则和 libFLEX。
+    // 绝不隐藏 FLEXing 自身配置 / FLEX / Reflex 框架路径，否则连工具自己都读不到规则和 libFLEX。
     if (strcasestr(path, "flexing") || strcasestr(path, "flexpatch") ||
-        strcasestr(path, "libflex") || strcasestr(path, "flex.framework")) return 0;
+        strcasestr(path, "libflex") || strcasestr(path, "flex.framework") ||
+        strcasestr(path, "reflex")) return 0;
     for (int i = 0; i < table->count; i++) {
-        if (table->items[i] && strstr(path, table->items[i]) != NULL) return 1;
+        // 不区分大小写：宿主把路径转小写后再探测时同样命中（如 /applications/cydia.app）。
+        if (table->items[i] && strcasestr(path, table->items[i]) != NULL) return 1;
     }
     return 0;
 }
@@ -2000,7 +2002,9 @@ static DIR *FLEXingHookedOpendir(const char *path) {
 }
 static char *FLEXingHookedGetenv(const char *name) {
     FLEXingJBCFilterTable *table = __atomic_load_n(&gJBCFilterTable, __ATOMIC_ACQUIRE);
-    if (table && table->enabled && name && strcmp(name, "DYLD_INSERT_LIBRARIES") == 0) return NULL;
+    if (table && table->enabled && name &&
+        (strncmp(name, "DYLD_", 5) == 0 || strncasecmp(name, "JB_", 3) == 0 ||
+         strcasecmp(name, "JBROOT") == 0)) return NULL;
     return origGetenvFn ? origGetenvFn(name) : NULL;
 }
 
@@ -2071,7 +2075,9 @@ static void FLEXingPublishJBCFilter(NSArray<NSString *> *paths, BOOL enabled) {
 
 + (void)stop {
     @synchronized (self) { gJBCStarted = NO; }
-    FLEXingPublishJBCFilter(@[], NO);
+    // 开关式越狱检测屏蔽独立于规则授权：规则停机只撤扩展包画像，屏蔽开关仍开启时
+    // 由 reload 保留内置隐藏路径（见 reload 的 shieldOn 分支），不能直接清空过滤表。
+    [self reload];
 }
 
 + (void)reload {
@@ -2081,13 +2087,26 @@ static void FLEXingPublishJBCFilter(NSArray<NSString *> *paths, BOOL enabled) {
         bundle = gJBCBundleID;
         started = gJBCStarted;
     }
+    // 开关式「越狱检测屏蔽」：只开这一个开关（不授权规则、也不加载 FLEX）时也要启用 C 层路径过滤，
+    // 把内置隐藏路径并入过滤表；开关关闭后自动回落为仅扩展包画像（没有画像则空表放行）。
+    BOOL shieldOn = bundle.length > 0 && FLEXingIsJailbreakShieldEnabledForBundle(bundle);
     BOOL admitted = started && bundle.length > 0 && FLEXingIsBundleAdmittedForPatches(bundle);
     NSDictionary *profile = admitted
         ? [[FLEXingPackManager sharedManager] _jailbreakPathProfileForBundle:bundle]
         : @{@"paths": @[], @"enabled": @NO};
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (NSString *p in profile[@"paths"] ?: @[]) {
+        if ([p isKindOfClass:NSString.class] && p.length > 0 && ![paths containsObject:p]) [paths addObject:p];
+    }
     BOOL enabled = [profile[@"enabled"] boolValue];
+    if (shieldOn) {
+        for (NSString *p in FLEXingJailbreakShieldHiddenPaths()) {
+            if (p.length > 0 && ![paths containsObject:p]) [paths addObject:p];
+        }
+        enabled = paths.count > 0;
+    }
     if (enabled) FLEXingInstallJBCFilterHooksIfNeeded();
-    FLEXingPublishJBCFilter(profile[@"paths"] ?: @[], enabled && gJBCHooksInstalled);
+    FLEXingPublishJBCFilter(paths, enabled && gJBCHooksInstalled);
 }
 
 + (BOOL)isCPathFilterActive {

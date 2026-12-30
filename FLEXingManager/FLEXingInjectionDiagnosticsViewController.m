@@ -381,7 +381,10 @@ static void FLEXingDiagClassifySession(NSMutableDictionary *session) {
         // 旧日志回退：按 launch.summary 中文文案判定
         fromLegacySummary = YES;
         if ([summary hasPrefix:@"注入成功"]) {
-            if ([summary containsString:@"仅启用开屏备用跳过"] || [summary containsString:@"仅备用跳过"]) {
+            if ([summary containsString:@"仅启用越狱检测屏蔽"]) {
+                status = @"jbshield";
+                if ([summary containsString:@"开屏备用跳过"]) adskip = YES;
+            } else if ([summary containsString:@"仅启用开屏备用跳过"] || [summary containsString:@"仅备用跳过"]) {
                 status = @"adskip";
                 adskip = YES;
             } else {
@@ -419,6 +422,17 @@ static void FLEXingDiagClassifySession(NSMutableDictionary *session) {
             if (l1Fail > 0) headline = [headline stringByAppendingFormat:@"（%ld 条未装上）", (long)l1Fail];
         } else {
             headline = @"注入成功 · 暂无启用规则";
+        }
+    } else if ([status isEqualToString:@"jbshield"]) {
+        category = FLEXingDiagCategorySuccess;
+        if (adskip) {
+            headline = rules > 0
+                ? [NSString stringWithFormat:@"注入成功 · 越狱检测屏蔽 + 备用跳过 · 规则 %ld 条", (long)rules]
+                : @"注入成功 · 越狱检测屏蔽 + 备用跳过";
+        } else {
+            headline = rules > 0
+                ? [NSString stringWithFormat:@"注入成功 · 越狱检测屏蔽 · 规则 %ld 条", (long)rules]
+                : @"注入成功 · 仅越狱检测屏蔽";
         }
     } else if ([status isEqualToString:@"adskip"]) {
         category = FLEXingDiagCategorySuccess;
@@ -505,6 +519,9 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
     }
     if ([session[@"adskip"] integerValue] != 0) {
         [out appendString:@"开屏处理：仅备用跳过（未加载规则）\n"];
+    }
+    if ([session[@"status"] isEqualToString:@"jbshield"]) {
+        [out appendString:@"越狱检测屏蔽：已开启（仅屏蔽检测，未加载规则）\n"];
     }
     if ([session[@"partial"] boolValue]) {
         [out appendString:@"注意：本次 trace 曾被裁剪，部分步骤可能缺失。\n"];
@@ -879,6 +896,11 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
         } else {
             tailText = @"暂无规则";
         }
+    } else if ([status isEqualToString:@"jbshield"]) {
+        stateText = @"越狱屏蔽";
+        stateColor = green;
+        coloredState = YES;
+        tailText = [session[@"adskip"] integerValue] != 0 ? @"+ 备用跳过" : @"仅屏蔽检测";
     } else if ([status isEqualToString:@"adskip"]) {
         stateText = @"备用跳过";
         stateColor = green;

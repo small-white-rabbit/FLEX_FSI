@@ -3609,6 +3609,61 @@ def main() -> int:
           "prioritizeToolbarTablePan:" not in probe_source,
           "公共导航容器应保护智能识别中心、Ads/Net 和切换后的列表，同时保留边缘返回手势")
 
+    # ── 3.10.47 开关式越狱检测屏蔽（JailbreakShield）──
+    jb_h = (ROOT / "Patches/FLEXingJailbreakShield.h").read_text(encoding="utf-8")
+    jb_m = (ROOT / "Patches/FLEXingJailbreakShield.m").read_text(encoding="utf-8")
+    usage_m = (ROOT / "FLEXingManager/FLEXingUsageViewController.m").read_text(encoding="utf-8")
+    injdiag_m = (ROOT / "FLEXingManager/FLEXingInjectionDiagnosticsViewController.m").read_text(encoding="utf-8")
+    pack_m = (ROOT / "Shared/FLEXingPackManager.m").read_text(encoding="utf-8")
+    check("FLEXingJailbreakShield" in jb_h and
+          "- (void)startForBundle:" in jb_h and "- (void)stop;" in jb_h and
+          "- (NSDictionary<NSString *, id> *)diagnostics;" in jb_h,
+          "FLEXingJailbreakShield.h 缺少开关式启停 / 诊断入口声明")
+    check("FLEXingIsJailbreakShieldEnabledForBundle" in jb_m and
+          "FLEXingPackRuntime startForBundle:" in jb_m and
+          "method_setImplementation" in jb_m and
+          "_dyld_register_func_for_add_image" in jb_m,
+          "FLEXingJailbreakShield 缺少开关门禁、ObjC 钩子还原记录或 dyld 补扫逻辑")
+    check(all(tok in jb_m for tok in ("fileExistsAtPath:", "canOpenURL:", "environment",
+                                      "sysctl", "_dyld_image_count", "dlsym",
+                                      "NSClassFromString", "objc_getClassList",
+                                      "presentViewController:animated:completion:")),
+          "FLEXingJailbreakShield 屏蔽范围不完整（文件 / URL Scheme / 环境 / 镜像符号 / 检测方法 / 提示弹窗）")
+    check("kJailbreakShield" in appcfg_m and '@"JailbreakShieldEnabled"' in appcfg_m and
+          "FLEXingIsJailbreakShieldEnabledForBundle" in appcfg_h and
+          "FLEXingSaveJailbreakShieldOverride" in appcfg_h and
+          "FLEXingJailbreakShieldHiddenPaths" in appcfg_h and
+          "FLEXingJailbreakShieldHiddenSchemes" in appcfg_h and
+          "return override ? override.boolValue : NO;" in appcfg_m,
+          "AppConfig 缺少越狱检测屏蔽的单 App 开关（默认必须关闭，属于可选屏蔽）")
+    check("Patches/FLEXingJailbreakShield.m" in mk_m,
+          "Makefile 未把 FLEXingJailbreakShield.m 加入 Tweak 编译集")
+    check("[[FLEXingJailbreakShield sharedShield] startForBundle:bundleID]" in installer_m and
+          installer_m.index("FLEXingLaunchFlowSkipperInstallForBundle(bundleID);") <
+          installer_m.index("[[FLEXingJailbreakShield sharedShield] startForBundle:bundleID]") and
+          "[[FLEXingJailbreakShield sharedShield] stop]" not in installer_m,
+          "规则安装器未在 admission 门禁之前启动越狱检测屏蔽（或误放进 teardown 清单）")
+    check("currentBundleAllowsJailbreakShield" in tweak_m and
+          "FLEXingIsJailbreakShieldEnabledForBundle(currentBundleIdentifier)" in tweak_m and
+          "if (currentBundleAllowsAdSkipFallback || currentBundleAllowsJailbreakShield)" in tweak_m,
+          "Tweak.xm 门禁未允许「只开越狱检测屏蔽、未授权规则」的 App 进入安装流程")
+    check("shieldOn" in pack_m and "FLEXingJailbreakShieldHiddenPaths()" in pack_m and
+          "+ (void)stop {\n    @synchronized (self) { gJBCStarted = NO; }\n" in pack_m and
+          "[self reload];" in pack_m,
+          "PackRuntime 未把越狱检测屏蔽开关并入 C 层路径过滤（或 stop 会误清屏蔽开关的过滤表）")
+    appsettings_m = (ROOT / "FLEXingManager/FLEXingAppSettingsViewController.m").read_text(encoding="utf-8")
+    check("jailbreakShieldSwitch" in appsettings_m and
+          "jailbreakShieldSwitchChanged:" in appsettings_m and
+          "FLEXingSaveJailbreakShieldOverride" in appsettings_m and
+          "越狱检测屏蔽" in appsettings_m and
+          "return 6;" in appsettings_m,
+          "管理 App 设置页缺少越狱检测屏蔽的可选开关（Hook 与加载分区第 6 行）")
+    check("jbshield" in installer_m and "jbshield" in injdiag_m and
+          "仅启用越狱检测屏蔽" in installer_m and "仅越狱检测屏蔽" in injdiag_m,
+          "仅开越狱检测屏蔽的启动结论未接入注入诊断（jbshield）")
+    check("越狱检测屏蔽" in usage_m and "1 + 6 + 规则 + 1 行" in usage_m,
+          "使用说明未同步越狱检测屏蔽开关与单 App 设置行数")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 
