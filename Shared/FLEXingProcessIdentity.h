@@ -68,6 +68,60 @@ static inline BOOL FLEXingProcessBundleIdentifierLooksUnsafe(NSString *bundleIde
     return NO;
 }
 
+/// 内置系统应用（App Store / Safari / 设置等）的已知 bundle id。
+/// 系统应用正常都位于 .app bundle 内，已被路径判定放行；这里用于路径被系统规范化成
+/// 非 .app 形态时的兜底，避免在「com.apple.* 一律不走 fallback」的规则下被误杀。
+static inline BOOL FLEXingProcessBundleIdentifierIsKnownSystemApp(NSString *bundleIdentifier) {
+    static NSArray<NSString *> *knownSystemApps = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        knownSystemApps = @[
+            @"com.apple.AppStore",
+            @"com.apple.mobilesafari",
+            @"com.apple.Preferences",
+            @"com.apple.MobileSMS",
+            @"com.apple.mobilemail",
+            @"com.apple.mobilecal",
+            @"com.apple.mobiletimer",
+            @"com.apple.mobilephone",
+            @"com.apple.MobileAddressBook",
+            @"com.apple.mobilenotes",
+            @"com.apple.reminders",
+            @"com.apple.mobileslideshow",
+            @"com.apple.camera",
+            @"com.apple.Maps",
+            @"com.apple.Health",
+            @"com.apple.Home",
+            @"com.apple.Music",
+            @"com.apple.podcasts",
+            @"com.apple.iBooks",
+            @"com.apple.news",
+            @"com.apple.tv",
+            @"com.apple.tips",
+            @"com.apple.stocks",
+            @"com.apple.weather",
+            @"com.apple.calculator",
+            @"com.apple.compass",
+            @"com.apple.measure",
+            @"com.apple.VoiceMemos",
+            @"com.apple.DocumentsApp",
+            @"com.apple.facetime",
+            @"com.apple.findmy",
+            @"com.apple.Passbook",
+            @"com.apple.Bridge",
+            @"com.apple.shortcuts",
+            @"com.apple.Translate",
+            @"com.apple.freeform",
+            @"com.apple.Passwords",
+            @"com.apple.MobileStore",
+            @"com.apple.Videos",
+            @"com.apple.springboard"
+        ];
+    });
+    if (bundleIdentifier.length == 0) return NO;
+    return [knownSystemApps containsObject:bundleIdentifier];
+}
+
 /// 路径看起来像一个真正的前台 App bundle（.app 或 /Bundle/Application/ 容器），
 /// 且不是扩展。
 static inline BOOL FLEXingProcessPathLooksLikeAppBundle(NSString *path) {

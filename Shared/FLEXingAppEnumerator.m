@@ -202,6 +202,16 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
     addRoot(@"/var/containers/Bundle/Application", 2);
     addRoot(@"/private/var/containers/Bundle/Application", 2);
     addRoot(@"/System/Applications", 0);
+    // 真实 rootfs 的系统应用目录（App Store / Safari / 设置等）。在 rootless / roothide 下
+    // FLEXING_ROOT_PATH_NS(@"/Applications") 只会落到 jbroot 里的 Applications（越狱应用），
+    // 不再等于真实 /Applications，必须显式加上，否则系统应用会从列表里漏掉。
+    addRoot(@"/Applications", 0);
+    // iOS 16+ 的 App Store / Safari 等内置应用放进独立更新的 App cryptex，
+    // 目录为 /System/Cryptexes/<名称>/System/Applications，逐个枚举补齐。
+    addRoot(@"/System/Cryptexes/App/System/Applications", 0);
+    for (NSString *cryptex in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/System/Cryptexes" error:nil]) {
+        addRoot([NSString stringWithFormat:@"/System/Cryptexes/%@/System/Applications", cryptex], 0);
+    }
     // SpringBoard.app lives here, so the status bar host can be whitelisted too.
     addRoot(@"/System/Library/CoreServices", 0);
 
@@ -353,6 +363,15 @@ static NSString *FLEXingCleanDisplayName(NSArray<NSString *> *candidates, NSStri
             if ([proxy respondsToSelector:urlSelector]) {
                 id url = [proxy performSelector:urlSelector];
                 if ([url isKindOfClass:NSURL.class]) application.bundlePath = [(NSURL *)url path];
+            }
+            // LS 回退条目（系统应用等）也需要可执行文件名，才能判断运行状态。
+            if (application.bundlePath.length > 0) {
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                    [application.bundlePath stringByAppendingPathComponent:@"Info.plist"]];
+                NSString *executable = [info isKindOfClass:NSDictionary.class] ? info[@"CFBundleExecutable"] : nil;
+                if ([executable isKindOfClass:NSString.class] && executable.length > 0) {
+                    application.executableName = executable;
+                }
             }
             results[bundleIdentifier] = application;
         }

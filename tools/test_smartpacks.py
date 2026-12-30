@@ -327,6 +327,25 @@ def assert_detail_and_icon_safety() -> None:
           and "defaultWorkspace" not in trace_candidates
           and "contentsOfDirectoryAtPath:root" in trace_candidates,
           "启动 trace 候选发现不得调用 LSApplicationWorkspace 枚举全部应用")
+    check('@"/var/mobile"' in trace_candidates and 'stringByAppendingPathComponent:@"tmp"' in trace_candidates,
+          "trace 候选路径必须覆盖系统 App 的 /var/mobile/Library/Preferences 与 tmp")
+    filter_plist = (ROOT / "FLEXing.plist").read_text(encoding="utf-8")
+    for token in ("com.apple.UIKit", "com.apple.UIKitCore", "com.apple.springboard",
+                  "com.apple.AppStore", "com.apple.mobilesafari"):
+        check(token in filter_plist, f"FLEXing.plist 注入过滤器缺少 {token}")
+    option_a_script = (ROOT / "tools/flex4-autoflex-option-a.py").read_text(encoding="utf-8")
+    check("com.apple.springboard" in option_a_script and "com.apple.AppStore" in option_a_script
+          and "leaving existing filter intact" in option_a_script,
+          "构建脚本不得把 FLEXing.plist 覆盖回仅 UIKit/UIKitCore 的旧过滤器")
+    enumerator = (ROOT / "Shared/FLEXingAppEnumerator.m").read_text(encoding="utf-8")
+    check('addRoot(@"/Applications", 0)' in enumerator
+          and "/System/Cryptexes/App/System/Applications" in enumerator,
+          "应用枚举必须覆盖 rootfs /Applications 与 cryptex 系统应用目录")
+    identity = (ROOT / "Shared/FLEXingProcessIdentity.h").read_text(encoding="utf-8")
+    check("FLEXingProcessBundleIdentifierIsKnownSystemApp" in identity
+          and "com.apple.mobilesafari" in identity
+          and "FLEXingProcessBundleIdentifierIsKnownSystemApp" in tweak,
+          "系统应用路径兜底必须用已知系统应用白名单放行")
     snippets = config.split("FLEXingLaunchTraceFileSnippets(void)")[-1].split("FLEXingClearLaunchTrace(void)")[0]
     check("st_mtime" in snippets and "seenInodes" in snippets and "S_ISREG" in snippets,
           "trace 读取必须跳过过期文件并按 inode 去重")

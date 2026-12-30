@@ -160,8 +160,11 @@ inline bool isLikelyUIProcess() {
 
     // Last safe fallback for unusual app launchers: require a bundle id and UIApplication runtime.
     // This helps app-like processes whose paths are normalized differently, but keeps daemons out.
+    // 已知系统应用（App Store / Safari / 设置等）也放行，避免其路径不规范时被 com.apple.* 规则误杀。
     Class applicationClass = NSClassFromString(@"UIApplication");
-    if (applicationClass && bundleIdentifier.length > 0 && ![bundleIdentifier hasPrefix:@"com.apple."]) {
+    if (applicationClass && bundleIdentifier.length > 0 &&
+        (![bundleIdentifier hasPrefix:@"com.apple."] ||
+         FLEXingProcessBundleIdentifierIsKnownSystemApp(bundleIdentifier))) {
         return YES;
     }
 

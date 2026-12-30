@@ -789,6 +789,16 @@ static NSArray<NSString *> *FLEXingLaunchTraceCandidatePaths(void) {
             if (FLEXingPathExists(tmp)) add(tmp);
         }
     }
+    // 系统 App（App Store / Safari / 设置等）的 dataContainerURL 经常直接就是 /var/mobile，
+    // 没有独立数据容器；它们在沙盒内写出的 trace 会落到真实 /var/mobile/Library/Preferences
+    // 或 /var/mobile/tmp，既不在 Application 容器列表里，也不在 jbroot 里。
+    // 这里直接补两条固定位置（同样不调用 LSApplicationWorkspace，避免诊断页打开卡顿）。
+    NSString *systemPref = [[@"/var/mobile" stringByAppendingPathComponent:@"Library/Preferences"]
+                            stringByAppendingPathComponent:FLEXingLaunchTraceFileName];
+    if (FLEXingPathExists(systemPref)) add(systemPref);
+    NSString *systemTmp = [[@"/var/mobile" stringByAppendingPathComponent:@"tmp"]
+                           stringByAppendingPathComponent:FLEXingLaunchTraceFileName];
+    if (FLEXingPathExists(systemTmp)) add(systemTmp);
 #endif
     add(FLEXingLaunchTraceTmpPath());
     return paths;

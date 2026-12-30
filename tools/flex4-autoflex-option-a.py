@@ -11,17 +11,65 @@ plist_text = '''{
     Filter =     {
         Bundles =         (
             "com.apple.UIKit",
-            "com.apple.UIKitCore"
+            "com.apple.UIKitCore",
+            "com.apple.springboard",
+            "com.apple.AppStore",
+            "com.apple.mobilesafari",
+            "com.apple.Preferences",
+            "com.apple.MobileSMS",
+            "com.apple.mobilemail",
+            "com.apple.mobilecal",
+            "com.apple.mobiletimer",
+            "com.apple.mobilephone",
+            "com.apple.MobileAddressBook",
+            "com.apple.mobilenotes",
+            "com.apple.reminders",
+            "com.apple.mobileslideshow",
+            "com.apple.camera",
+            "com.apple.Maps",
+            "com.apple.Health",
+            "com.apple.Home",
+            "com.apple.Music",
+            "com.apple.podcasts",
+            "com.apple.iBooks",
+            "com.apple.news",
+            "com.apple.tv",
+            "com.apple.tips",
+            "com.apple.stocks",
+            "com.apple.weather",
+            "com.apple.calculator",
+            "com.apple.compass",
+            "com.apple.measure",
+            "com.apple.VoiceMemos",
+            "com.apple.DocumentsApp",
+            "com.apple.facetime",
+            "com.apple.findmy",
+            "com.apple.Passbook",
+            "com.apple.Bridge",
+            "com.apple.shortcuts",
+            "com.apple.Translate",
+            "com.apple.freeform",
+            "com.apple.Passwords",
+            "com.apple.MobileStore",
+            "com.apple.Videos"
         );
     };
 }
 '''
-if plist.read_text() != plist_text:
+required_plist_tokens = (
+    'com.apple.UIKit',
+    'com.apple.UIKitCore',
+    'com.apple.springboard',
+    'com.apple.AppStore',
+    'com.apple.mobilesafari',
+)
+plist_current = plist.read_text() if plist.exists() else ''
+if not all(token in plist_current for token in required_plist_tokens):
     plist.write_text(plist_text)
     changed = True
-    print('Patched FLEXing.plist to rootless-safe UIKit/UIKitCore filter')
+    print('Seeded FLEXing.plist with UIKit + system app filter')
 else:
-    print('FLEXing.plist already uses rootless-safe UIKit/UIKitCore filter')
+    print('FLEXing.plist already covers UIKit + system app filter; leaving existing filter intact')
 
 tweak = Path('Tweak.xm')
 text = tweak.read_text()
