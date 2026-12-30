@@ -3622,13 +3622,13 @@ def main() -> int:
     check("FLEXingIsJailbreakShieldEnabledForBundle" in jb_m and
           "FLEXingPackRuntime startForBundle:" in jb_m and
           "method_setImplementation" in jb_m and
-          "_dyld_register_func_for_add_image" in jb_m,
-          "FLEXingJailbreakShield 缺少开关门禁、ObjC 钩子还原记录或 dyld 补扫逻辑")
+          "FLEXingJBSInstallObjCHooksLocked" in jb_m and
+          "FLEXingJBSRestoreHooksLocked" in jb_m,
+          "FLEXingJailbreakShield 缺少开关门禁、ObjC 钩子安装 / 还原逻辑")
     check(all(tok in jb_m for tok in ("fileExistsAtPath:", "canOpenURL:", "environment",
-                                      "sysctl", "_dyld_image_count", "dlsym",
-                                      "NSClassFromString", "objc_getClassList",
+                                      "sysctl", "_dyld_get_image_name", "objc_copyImageNames",
                                       "presentViewController:animated:completion:")),
-          "FLEXingJailbreakShield 屏蔽范围不完整（文件 / URL Scheme / 环境 / 镜像符号 / 检测方法 / 提示弹窗）")
+          "FLEXingJailbreakShield 屏蔽范围不完整（文件 / URL Scheme / 环境 / 镜像名 / 提示弹窗）")
     check("kJailbreakShield" in appcfg_m and '@"JailbreakShieldEnabled"' in appcfg_m and
           "FLEXingIsJailbreakShieldEnabledForBundle" in appcfg_h and
           "FLEXingSaveJailbreakShieldOverride" in appcfg_h and
@@ -3664,10 +3664,10 @@ def main() -> int:
     check("越狱检测屏蔽" in usage_m and "1 + 6 + 规则 + 1 行" in usage_m,
           "使用说明未同步越狱检测屏蔽开关与单 App 设置行数")
     check(all(tok in jb_m for tok in ("faccessat", "fstatat", "readlink", "realpath", "statfs",
-                                      "syscall", "fork", "posix_spawn", "dlopen",
-                                      "objc_copyImageNames", "class_getImageName", "dladdr",
-                                      "CFNetworkCopySystemProxySettings", "getifaddrs")),
-          "FLEXingJailbreakShield 缺少常见越狱 / 代理检测入口（syscall 直调、fork/posix_spawn、dlopen、镜像归属、代理/VPN 检测）")
+                                      "syscall", "fork", "openat",
+                                      "objc_copyImageNames",
+                                      "CFNetworkCopySystemProxySettings")),
+          "FLEXingJailbreakShield 缺少常见越狱 / 代理检测入口（syscall 直调、fork、镜像枚举、代理设置伪装）")
     check(all(tok in jb_m for tok in ("createFileAtPath:contents:attributes:",
                                       "checkResourceIsReachableAndReturnError:",
                                       "writeToFile:atomically:encoding:error:",
@@ -3681,28 +3681,29 @@ def main() -> int:
                                           "frida", "cycript", "substitute", "rocketbootstrap",
                                           "com.ikey.bbot", "/etc/master.passwd")),
           "AppConfig 内置隐藏路径未覆盖常见 rootless / 越狱工具探针（Dopamine / palera1n / TrollStore / Frida / Cycript 等）")
-    check("FLEXingJBSSelectorLooksLikeProxyCheck" in jb_m and
-          "FLEXingJBSClassNameLooksLikeJailbreakDetector" in jb_m and
-          "FLEXingJBSFakeProxyResult" in jb_m and
-          "FLEXingJBSIsVirtualInterface" in jb_m,
-          "越狱检测屏蔽缺少代理 / VPN 检测伪装、类名检测器兜底或虚拟网卡过滤")
+    # 3.10.51 稳定性重写：不得再 hook ObjC 运行时 / dyld / dlsym / dladdr 等自举热路径，
+    # 也不得在启动期做全量类扫描（会触发 Swift 类元数据过早实例化 / 递归 dispatch_once）。
+    check(all(bad not in jb_m for bad in ("gOrigObjcGetClass", "gOrigDlsym", "objc_getClassList",
+                                          "FLEXingJBSDladdr", "gOrigClassGetImageName",
+                                          "gOrigDlopen", "FLEXingJBSUIApplicationMain",
+                                          "FLEXingJBSSelectorLooksLikeProxyCheck",
+                                          "FLEXingJBSClassNameLooksLikeJailbreakDetector")),
+          "越狱检测屏蔽仍包含高危运行时钩子或启动期全量类扫描（Swift App / 递归 dispatch_once 崩溃根因）")
+    check("__atomic_load_n(&gJBSProxyEmptySettings, __ATOMIC_ACQUIRE)" in jb_m and
+          "CFRetain(empty)" in jb_m,
+          "代理设置伪装未使用预建空字典 + CFRetain（避免每次调用泄露 CFDictionary）")
     check("_MSSafeMode" in pack_m and "_SafeMode" in pack_m and
           'strcasestr(path, "reflex")' in pack_m,
           "C 层 getenv 过滤未覆盖 _MSSafeMode / _SafeMode 或缺少 Reflex 路径豁免")
-    # ── 3.10.50 %ctor 崩溃修复：延迟类扫描 + rootless 调用方豁免 ──
-    check("UIApplicationMain" in jb_m and "gJBSRuntimeReady" in jb_m and
-          "FLEXingJBSPerformScanIfNeeded" in jb_m and "scan=%@" in jb_m and
-          "不在回调线程上碰 ObjC / Swift 运行时" in jb_m and
-          "FLEXingJBSScheduleInitialScan" in jb_m,
-          "越狱检测屏蔽未把全量类扫描推迟到 UIApplicationMain / 延时兜底（%ctor 同步 objc_getClassList 会导致 Swift App 崩溃）")
+    # ── 3.10.50/3.10.51 rootless 调用方豁免：改为启动时预计算地址区间表（纯 C，无 dladdr） ──
     check("FLEXingJBCCallerShouldBypassPathHiding" in pack_m and
           "FLEXingJBCCallerShouldBypassPathHiding" in (ROOT / "Shared/FLEXingPackManager.h").read_text(encoding="utf-8") and
           "FLEXingJBCCallerShouldBypassPathHiding(caller)" in jb_m and
           "__builtin_return_address(0)" in jb_m and
           '"roothide"' in pack_m and '"libroot"' in pack_m and
-          "__builtin_return_address(0)" in pack_m and
-          "gJBCRawDladdr" in pack_m,
-          "C 层路径过滤缺少调用方豁免（rootless 下藏掉 /var/jb 会让 libroothide 的 jbroot() 断言 abort）")
+          "gJBCExemptRanges" in pack_m and "FLEXingJBCBuildExemptRanges" in pack_m and
+          "gJBCRawDladdr" not in pack_m and "dladdrFn" not in pack_m,
+          "C 层路径过滤缺少调用方豁免区间表（rootless 下藏掉 /var/jb 会让 libroothide 的 jbroot() 断言 abort）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

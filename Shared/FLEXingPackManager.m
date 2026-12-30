@@ -26,6 +26,9 @@
 #import <strings.h>
 #import <unistd.h>
 #import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
+#import <stdint.h>
 
 #ifndef FLEXING_MANAGER_APP
 #define DISABLE_ROOTLESS_COMPAT_WARNING 1
@@ -1943,8 +1946,90 @@ static NSString *gJBCBundleID = nil;
 static BOOL gJBCStarted = NO;
 static BOOL gJBCHooksInstalled = NO;
 static NSLock *gJBCHookInstallLock = nil;
-typedef int (*FLEXingJBCRawDladdrFn)(const void *, Dl_info *);
-static FLEXingJBCRawDladdrFn gJBCRawDladdr = NULL;
+// 3.10.51：调用方豁免改为「启动时一次性预计算镜像地址区间表」的纯 C 查表。
+// 以前每次命中隐藏路径都调 dladdr —— 它可能拿 dyld 锁；在 dyld 初始化器 / stat 热路径里
+// 再进 dyld 有死锁与重入风险（农行 rootless 曾因此类路径崩溃）。区间表建好后只做
+// 指针比较，无锁、无分配、无 ObjC。
+typedef struct {
+    uintptr_t start;
+    uintptr_t end;
+} FLEXingJBCRange;
+
+#define FLEXING_JBC_MAX_EXEMPT_RANGES 512
+static FLEXingJBCRange gJBCExemptRanges[FLEXING_JBC_MAX_EXEMPT_RANGES];
+static int gJBCExemptRangeCount = 0;   // 原子发布；0 = 尚未建表（按 NON-EXEMPT 处理）
+
+static int FLEXingJBCImageNameIsExempt(const char *name) {
+    if (!name || !name[0]) return 0;
+    static const char *tokens[] = {
+        "flexing", "flexpatch", "libflex", "flex.framework", "reflex",
+        "roothide", "libroot", "libinjector", "ellekit", "substrate",
+        "substitute", "libhooker", "systemhook",
+        "dyld", "libsystem", "libobjc", "libswift", "libdispatch",
+    };
+    for (size_t i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
+        if (strcasestr(name, tokens[i]) != NULL) return 1;
+    }
+    return 0;
+}
+
+static int FLEXingJBCAppendImageRange(const struct mach_header *header,
+                                      const char *name, int written) {
+    if (!header || !name || written >= FLEXING_JBC_MAX_EXEMPT_RANGES) return written;
+    if (!FLEXingJBCImageNameIsExempt(name)) return written;
+    if (header->magic != MH_MAGIC_64) return written;
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)header;
+    const struct load_command *cmd = (const struct load_command *)(mh + 1);
+    uintptr_t textVmaddr = 0;
+    int haveText = 0;
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        if (cmd->cmdsize < sizeof(struct load_command)) break;
+        if (cmd->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmd;
+            if (strncmp(seg->segname, "__TEXT", 16) == 0) {
+                textVmaddr = (uintptr_t)seg->vmaddr;
+                haveText = 1;
+            }
+        }
+        cmd = (const struct load_command *)((const uint8_t *)cmd + cmd->cmdsize);
+    }
+    if (!haveText) return written;
+    uintptr_t slide = (uintptr_t)header - textVmaddr;
+    uintptr_t minStart = UINTPTR_MAX;
+    uintptr_t maxEnd = 0;
+    cmd = (const struct load_command *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        if (cmd->cmdsize < sizeof(struct load_command)) break;
+        if (cmd->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmd;
+            if (seg->vmsize > 0) {
+                uintptr_t start = slide + (uintptr_t)seg->vmaddr;
+                uintptr_t end = start + (uintptr_t)seg->vmsize;
+                if (start < minStart) minStart = start;
+                if (end > maxEnd) maxEnd = end;
+            }
+        }
+        cmd = (const struct load_command *)((const uint8_t *)cmd + cmd->cmdsize);
+    }
+    if (minStart < maxEnd) {
+        gJBCExemptRanges[written].start = minStart;
+        gJBCExemptRanges[written].end = maxEnd;
+        written++;
+    }
+    return written;
+}
+
+static void FLEXingJBCBuildExemptRanges(void) {
+    if (__atomic_load_n(&gJBCExemptRangeCount, __ATOMIC_ACQUIRE) > 0) return;
+    uint32_t total = _dyld_image_count();
+    int written = 0;
+    for (uint32_t i = 0; i < total && written < FLEXING_JBC_MAX_EXEMPT_RANGES; i++) {
+        const char *name = _dyld_get_image_name(i);
+        const struct mach_header *header = _dyld_get_image_header(i);
+        written = FLEXingJBCAppendImageRange(header, name, written);
+    }
+    __atomic_store_n(&gJBCExemptRangeCount, written, __ATOMIC_RELEASE);
+}
 
 typedef int (*FLEXingStatFn)(const char *, struct stat *);
 typedef int (*FLEXingAccessFn)(const char *, int);
@@ -1967,21 +2052,11 @@ static FLEXingGetenvFn origGetenvFn = NULL;
 /// 宿主 App 的越狱探测一起藏掉。宿主 App 直接发起的调用返回地址在 App 自身镜像，
 /// 不在豁免名单内，仍然照常隐藏。
 BOOL FLEXingJBCCallerShouldBypassPathHiding(void *returnAddress) {
-    if (!returnAddress) return NO;
-    FLEXingJBCRawDladdrFn dladdrFn = gJBCRawDladdr;
-    if (!dladdrFn) return NO;
-    Dl_info info;
-    memset(&info, 0, sizeof(info));
-    if (dladdrFn(returnAddress, &info) == 0 || info.dli_fname == NULL) return NO;
-    const char *name = info.dli_fname;
-    static const char *tokens[] = {
-        "flexing", "flexpatch", "libflex", "flex.framework", "reflex",
-        "roothide", "libroot", "libinjector", "ellekit", "substrate",
-        "substitute", "libhooker", "systemhook",
-        "dyld", "libsystem", "libobjc", "libswift", "libdispatch",
-    };
-    for (size_t i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
-        if (strcasestr(name, tokens[i]) != NULL) return YES;
+    uintptr_t addr = (uintptr_t)returnAddress;
+    if (addr == 0) return NO;
+    int count = __atomic_load_n(&gJBCExemptRangeCount, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < count; i++) {
+        if (addr >= gJBCExemptRanges[i].start && addr < gJBCExemptRanges[i].end) return YES;
     }
     return NO;
 }
@@ -2045,9 +2120,6 @@ static char *FLEXingHookedGetenv(const char *name) {
 static void FLEXingInstallJBCFilterHooksIfNeeded(void) {
     if (!gJBCHookInstallLock) gJBCHookInstallLock = [NSLock new];
     [gJBCHookInstallLock lock];
-    // 在挂钩子之前先拿到真实 dladdr 做调用方豁免（shield 后续也会 hook dladdr，
-    // 这里缓存原始指针，避免热路径递归进 hook）。
-    if (!gJBCRawDladdr) gJBCRawDladdr = (FLEXingJBCRawDladdrFn)dlsym(RTLD_DEFAULT, "dladdr");
     if (gJBCHooksInstalled) { [gJBCHookInstallLock unlock]; return; }
 
     typedef void (*MSHookFunctionFn)(void *, void *, void **);
@@ -2107,6 +2179,7 @@ static void FLEXingPublishJBCFilter(NSArray<NSString *> *paths, BOOL enabled) {
         gJBCBundleID = [bundleID copy];
         gJBCStarted = YES;
     }
+    FLEXingJBCBuildExemptRanges();
     [self reload];
 }
 
