@@ -7,7 +7,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#环境要求)
-[![Version](https://img.shields.io/badge/version-3.10.49-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.10.50-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -356,6 +356,7 @@ BSD-3-Clause，第三方组件许可见 [Licenses](Licenses)。仅用于调试�
 - **检测方法**：App 自身镜像里越狱命名的零参检测方法（`jail` / `prison` / `cydia` / `rooted` / `checkRoot` / `rootStatus` / `dangerousEnv` / `dangerousLink` / `dangerousImage` 等，兼容 `isJailbreak`、`phoneIsJailBreak`、`p_checkPrisonBreak`、`jailbreakTools`、`getJailbreakInfos`）按返回类型返回 NO / 空容器 / nil / 0；类名本身像越狱检测器（`JailbreakChecker` 等）时，类里零参 BOOL 方法一并兜底（覆盖随机命名的检测方法）。
 - **代理 / VPN 环境**：`CFNetworkCopySystemProxySettings` 返回空设置、`NSURLSessionConfiguration -connectionProxyDictionary` 返回 nil、`getifaddrs` 摘掉 `utun` / `tun` / `tap` / `ppp` / `ipsec` / `wg` 虚拟网卡；App 自身镜像里 `proxy` / `vpn` 且带 `status` / `check` / `detect` / `alert` / `isProxy` / `hasProxy` 等语义的检测方法返回「未检测到代理」（布尔 / 整数 0，对象返回 `{checked:NO, detail:[], action:0, …}`，`proxyDetectionAndShowAlert` 这类空实现直接不执行）。
 - **提示弹窗**：`UIAlertController` 标题或正文含越狱 / 设备风险 / 代理 / VPN / 模拟器 / 注入等关键词时吞掉 present（FLEXing 自己的弹窗放行）。
+- **稳定性**：类 / 方法扫描推迟到 `UIApplicationMain` 入口（另 0.35s 兜底），避免 `%ctor` 阶段触发 Swift 类元数据过早实例化导致闪退；C 层路径过滤命中隐藏路径时先豁免越狱加载器 / 注入框架 / 自身工具 / 系统运行时调用方（`libroothide` 的 `jbroot()` 中 `stat("/var/jb")` 断言等），宿主 App 自身调用照常隐藏。
 - **边界与还原**：不处理服务端风控、设备指纹、强完整性 / 证书校验、`MSHookFunction` prologue 校验（本模块 C 钩子走 inline hook，符号地址与 `dlsym` 归属仍为系统库，可过 `stat` 归属检查；但专门的 prologue 篡改检测与 inline `svc` 直调无法拦截）与硬件级检测。不写常驻规则；关闭开关 / 热重载即还原全部 ObjC 钩子（C 层钩子保留但 `active=0` 直接透传），`FLEXingPackRuntime stop` 只撤扩展包画像、不会清掉屏蔽开关仍需要的路径表。启动 trace 记录 `jbshield.start` / `jbshield.stop` / `jbshield.c-hooks` / `jbshield.alert.swallowed`，诊断页按 `jbshield` 状态展示「越狱屏蔽」。
 
 ---

@@ -3689,6 +3689,20 @@ def main() -> int:
     check("_MSSafeMode" in pack_m and "_SafeMode" in pack_m and
           'strcasestr(path, "reflex")' in pack_m,
           "C 层 getenv 过滤未覆盖 _MSSafeMode / _SafeMode 或缺少 Reflex 路径豁免")
+    # ── 3.10.50 %ctor 崩溃修复：延迟类扫描 + rootless 调用方豁免 ──
+    check("UIApplicationMain" in jb_m and "gJBSRuntimeReady" in jb_m and
+          "FLEXingJBSPerformScanIfNeeded" in jb_m and "scan=%@" in jb_m and
+          "不在回调线程上碰 ObjC / Swift 运行时" in jb_m and
+          "FLEXingJBSScheduleInitialScan" in jb_m,
+          "越狱检测屏蔽未把全量类扫描推迟到 UIApplicationMain / 延时兜底（%ctor 同步 objc_getClassList 会导致 Swift App 崩溃）")
+    check("FLEXingJBCCallerShouldBypassPathHiding" in pack_m and
+          "FLEXingJBCCallerShouldBypassPathHiding" in (ROOT / "Shared/FLEXingPackManager.h").read_text(encoding="utf-8") and
+          "FLEXingJBCCallerShouldBypassPathHiding(caller)" in jb_m and
+          "__builtin_return_address(0)" in jb_m and
+          '"roothide"' in pack_m and '"libroot"' in pack_m and
+          "__builtin_return_address(0)" in pack_m and
+          "gJBCRawDladdr" in pack_m,
+          "C 层路径过滤缺少调用方豁免（rootless 下藏掉 /var/jb 会让 libroothide 的 jbroot() 断言 abort）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

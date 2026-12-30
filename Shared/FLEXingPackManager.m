@@ -1925,6 +1925,8 @@ BOOL FLEXingPackHasLaunchFlowProfileForBundle(NSString *bundleID) {
 + (BOOL)isCPathFilterActive { return NO; }
 @end
 
+BOOL FLEXingJBCCallerShouldBypassPathHiding(void *returnAddress) { return NO; }
+
 #else
 
 // 热路径只做「一次原子指针读 + C 字符串 strstr」：不创建 NSString、不分配 ObjC 对象、不抛异常。
@@ -1941,6 +1943,8 @@ static NSString *gJBCBundleID = nil;
 static BOOL gJBCStarted = NO;
 static BOOL gJBCHooksInstalled = NO;
 static NSLock *gJBCHookInstallLock = nil;
+typedef int (*FLEXingJBCRawDladdrFn)(const void *, Dl_info *);
+static FLEXingJBCRawDladdrFn gJBCRawDladdr = NULL;
 
 typedef int (*FLEXingStatFn)(const char *, struct stat *);
 typedef int (*FLEXingAccessFn)(const char *, int);
@@ -1957,7 +1961,32 @@ static FLEXingFopenFn origFopenFn = NULL;
 static FLEXingOpendirFn origOpendirFn = NULL;
 static FLEXingGetenvFn origGetenvFn = NULL;
 
-static int FLEXingJBCShouldHidePath(const char *path) {
+/// 调用方是否属于「越狱加载器 / 注入框架 / 自身工具 / 系统运行时」——
+/// 这些代码在 rootless 下必须能正常 stat/open `/var/jb`（例如 libroothide 的
+/// `jbroot()` 内部 `stat(JBROOT)` 断言失败会直接 abort 整个进程），不能把它们也当成
+/// 宿主 App 的越狱探测一起藏掉。宿主 App 直接发起的调用返回地址在 App 自身镜像，
+/// 不在豁免名单内，仍然照常隐藏。
+BOOL FLEXingJBCCallerShouldBypassPathHiding(void *returnAddress) {
+    if (!returnAddress) return NO;
+    FLEXingJBCRawDladdrFn dladdrFn = gJBCRawDladdr;
+    if (!dladdrFn) return NO;
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    if (dladdrFn(returnAddress, &info) == 0 || info.dli_fname == NULL) return NO;
+    const char *name = info.dli_fname;
+    static const char *tokens[] = {
+        "flexing", "flexpatch", "libflex", "flex.framework", "reflex",
+        "roothide", "libroot", "libinjector", "ellekit", "substrate",
+        "substitute", "libhooker", "systemhook",
+        "dyld", "libsystem", "libobjc", "libswift", "libdispatch",
+    };
+    for (size_t i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
+        if (strcasestr(name, tokens[i]) != NULL) return YES;
+    }
+    return NO;
+}
+
+static int FLEXingJBCShouldHidePath(const char *path, void *caller) {
     if (!path || path[0] != '/') return 0;
     FLEXingJBCFilterTable *table = __atomic_load_n(&gJBCFilterTable, __ATOMIC_ACQUIRE);
     if (!table || !table->enabled || table->count <= 0) return 0;
@@ -1967,37 +1996,41 @@ static int FLEXingJBCShouldHidePath(const char *path) {
         strcasestr(path, "reflex")) return 0;
     for (int i = 0; i < table->count; i++) {
         // 不区分大小写：宿主把路径转小写后再探测时同样命中（如 /applications/cydia.app）。
-        if (table->items[i] && strcasestr(path, table->items[i]) != NULL) return 1;
+        if (table->items[i] && strcasestr(path, table->items[i]) != NULL) {
+            // 只在真正命中隐藏路径时才判调用方，热路径绝大多数调用不付这个开销。
+            if (FLEXingJBCCallerShouldBypassPathHiding(caller)) return 0;
+            return 1;
+        }
     }
     return 0;
 }
 
 static int FLEXingHookedStat(const char *path, struct stat *st) {
-    if (FLEXingJBCShouldHidePath(path)) { errno = ENOENT; return -1; }
+    if (FLEXingJBCShouldHidePath(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     return origStatFn ? origStatFn(path, st) : -1;
 }
 static int FLEXingHookedLstat(const char *path, struct stat *st) {
-    if (FLEXingJBCShouldHidePath(path)) { errno = ENOENT; return -1; }
+    if (FLEXingJBCShouldHidePath(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     return origLstatFn ? origLstatFn(path, st) : -1;
 }
 static int FLEXingHookedStat64(const char *path, struct stat *st) {
-    if (FLEXingJBCShouldHidePath(path)) { errno = ENOENT; return -1; }
+    if (FLEXingJBCShouldHidePath(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     return origStat64Fn ? origStat64Fn(path, st) : -1;
 }
 static int FLEXingHookedLstat64(const char *path, struct stat *st) {
-    if (FLEXingJBCShouldHidePath(path)) { errno = ENOENT; return -1; }
+    if (FLEXingJBCShouldHidePath(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     return origLstat64Fn ? origLstat64Fn(path, st) : -1;
 }
 static int FLEXingHookedAccess(const char *path, int mode) {
-    if (FLEXingJBCShouldHidePath(path)) { errno = ENOENT; return -1; }
+    if (FLEXingJBCShouldHidePath(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     return origAccessFn ? origAccessFn(path, mode) : -1;
 }
 static FILE *FLEXingHookedFopen(const char *path, const char *mode) {
-    if (FLEXingJBCShouldHidePath(path)) { errno = ENOENT; return NULL; }
+    if (FLEXingJBCShouldHidePath(path, __builtin_return_address(0))) { errno = ENOENT; return NULL; }
     return origFopenFn ? origFopenFn(path, mode) : NULL;
 }
 static DIR *FLEXingHookedOpendir(const char *path) {
-    if (FLEXingJBCShouldHidePath(path)) { errno = ENOENT; return NULL; }
+    if (FLEXingJBCShouldHidePath(path, __builtin_return_address(0))) { errno = ENOENT; return NULL; }
     return origOpendirFn ? origOpendirFn(path) : NULL;
 }
 static char *FLEXingHookedGetenv(const char *name) {
@@ -2012,6 +2045,9 @@ static char *FLEXingHookedGetenv(const char *name) {
 static void FLEXingInstallJBCFilterHooksIfNeeded(void) {
     if (!gJBCHookInstallLock) gJBCHookInstallLock = [NSLock new];
     [gJBCHookInstallLock lock];
+    // 在挂钩子之前先拿到真实 dladdr 做调用方豁免（shield 后续也会 hook dladdr，
+    // 这里缓存原始指针，避免热路径递归进 hook）。
+    if (!gJBCRawDladdr) gJBCRawDladdr = (FLEXingJBCRawDladdrFn)dlsym(RTLD_DEFAULT, "dladdr");
     if (gJBCHooksInstalled) { [gJBCHookInstallLock unlock]; return; }
 
     typedef void (*MSHookFunctionFn)(void *, void *, void **);

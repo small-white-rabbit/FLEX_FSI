@@ -57,6 +57,13 @@ static NSMutableArray<FLEXingJBSHookRecord *> *gJBSAutoMethodHooks = nil;  // �
 static NSString *gJBSBundleID = nil;
 static int gJBSActive = 0;                  // 原子读写：1 = 屏蔽生效中
 static BOOL gJBSDyldCallbackRegistered = NO;
+// 类 / 方法自动扫描时机：%ctor 阶段 ObjC 运行时尚未完成 dyld 初始化，强行 objc_getClassList
+// 会触发 Swift 类元数据过早实例化而崩溃（途虎 7.85 案例）。因此扫描一律推迟到
+// UIApplicationMain 入口（或延时兜底）这类运行时完全就绪的时刻。
+static int gJBSRuntimeReady = 0;
+static int gJBSNeedsScan = 1;
+static int gJBSRescanScheduled = 0;
+static void FLEXingJBSPerformScanIfNeeded(void);
 
 static void FLEXingJBSEnsureState(void) {
     static dispatch_once_t once;
@@ -107,21 +114,27 @@ static BOOL FLEXingJBSIsExemptPath(const char *path) {
 }
 
 /// C 层越狱路径判定：只匹配绝对路径；不区分大小写子串匹配；自身路径放行。
-static int FLEXingJBSCPathHidden(const char *path) {
+/// caller 为 C 钩子的调用方返回地址（ObjC 钩子传 NULL）：rootless 下 libroothide 的
+/// `jbroot()` 会因 `stat("/var/jb")` 被藏而断言 abort，加载器 / 注入框架 / 自身工具 /
+/// 系统运行时的调用必须放行，宿主 App 自己的调用照常隐藏。
+static int FLEXingJBSCPathHidden(const char *path, void *caller) {
     if (!path || path[0] != '/') return 0;
     if (FLEXingJBSIsExemptPath(path)) return 0;
     int count = __atomic_load_n(&gJBSHiddenPathCount, __ATOMIC_ACQUIRE);
     if (count <= 0) return 0;
     for (int i = 0; i < count; i++) {
         char *item = gJBSHiddenPathCStrings[i];
-        if (item && strcasestr(path, item) != NULL) return 1;
+        if (item && strcasestr(path, item) != NULL) {
+            if (caller && FLEXingJBCCallerShouldBypassPathHiding(caller)) return 0;
+            return 1;
+        }
     }
     return 0;
 }
 
 static BOOL FLEXingJBSPathShouldHide(NSString * _Nullable path) {
     if (![path isKindOfClass:NSString.class] || path.length == 0) return NO;
-    return FLEXingJBSCPathHidden(path.UTF8String) != 0;
+    return FLEXingJBSCPathHidden(path.UTF8String, NULL) != 0;
 }
 
 static BOOL FLEXingJBSSchemeShouldHide(NSURL * _Nullable url) {
@@ -250,6 +263,7 @@ typedef const char *(*FLEXingJBSClassGetImageNameFn)(Class);
 typedef int (*FLEXingJBSDladdrFn)(const void *, Dl_info *);
 typedef CFDictionaryRef (*FLEXingJBSCopySystemProxySettingsFn)(void);
 typedef int (*FLEXingJBSGetifaddrsFn)(struct ifaddrs **);
+typedef int (*FLEXingJBSUIApplicationMainFn)(int, char **, id, id);
 
 static BOOL gJBSCHooksInstalled = NO;
 static FLEXingJBSOpenFn gOrigOpen = NULL;
@@ -292,7 +306,7 @@ static int FLEXingJBSOpen(const char *path, int oflag, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) {
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) {
         errno = ENOENT;
         return -1;
     }
@@ -307,7 +321,7 @@ static int FLEXingJBSOpenat(int dirfd, const char *path, int oflag, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) {
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) {
         errno = ENOENT;
         return -1;
     }
@@ -516,22 +530,22 @@ static Class *FLEXingJBSObjcCopyClassList(unsigned int *outCount) {
 
 // ── 文件路径类扩展：faccessat / fstatat / readlink / realpath / statfs / syscall / fork ──
 static int FLEXingJBSFaccessat(int dirfd, const char *path, int mode, int flags) {
-    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return -1; }
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     return gOrigFaccessat ? gOrigFaccessat(dirfd, path, mode, flags) : -1;
 }
 
 static int FLEXingJBSFstatat(int dirfd, const char *path, struct stat *st, int flags) {
-    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return -1; }
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     return gOrigFstatat ? gOrigFstatat(dirfd, path, st, flags) : -1;
 }
 
 static ssize_t FLEXingJBSReadlink(const char *path, char *buf, size_t bufsize) {
-    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return -1; }
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     return gOrigReadlink ? gOrigReadlink(path, buf, bufsize) : -1;
 }
 
 static char *FLEXingJBSRealpath(const char *path, char *resolved) {
-    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return NULL; }
+    if (FLEXingJBSIsActive() && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) { errno = ENOENT; return NULL; }
     return gOrigRealpath ? gOrigRealpath(path, resolved) : NULL;
 }
 
@@ -594,7 +608,7 @@ static long FLEXingJBSSyscall(int number, ...) {
         if (number == SYS_fstatat64) pathArg = 1;
 #endif
         const char *path = pathArg == 0 ? (const char *)a0 : (pathArg == 1 ? (const char *)a1 : NULL);
-        if (path && FLEXingJBSCPathHidden(path)) { errno = ENOENT; return -1; }
+        if (path && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) { errno = ENOENT; return -1; }
     }
     return gOrigSyscall ? gOrigSyscall(number, a0, a1, a2, a3, a4, a5) : -1;
 }
@@ -624,7 +638,8 @@ static int FLEXingJBSPosixSpawnp(pid_t *pid, const char *path,
 // dlopen(path, RTLD_NOLOAD) 探测越狱库：隐藏路径 / 镜像名直接当加载失败。
 static void *FLEXingJBSDlopen(const char *path, int mode) {
     if (FLEXingJBSIsActive() && path && path[0] &&
-        !FLEXingJBSIsExemptPath(path) && FLEXingJBSCImageHidden(path)) {
+        !FLEXingJBSIsExemptPath(path) && FLEXingJBSCImageHidden(path) &&
+        !FLEXingJBCCallerShouldBypassPathHiding(__builtin_return_address(0))) {
         return NULL;
     }
     return gOrigDlopen ? gOrigDlopen(path, mode) : NULL;
@@ -724,6 +739,16 @@ static int FLEXingJBSGetifaddrs(struct ifaddrs **ifap) {
     return result;
 }
 
+static FLEXingJBSUIApplicationMainFn gOrigUIApplicationMain = NULL;
+
+// App 进入 UIApplicationMain 时 dyld 初始化器已全部跑完、Swift/ObjC 运行时完全就绪，
+// 在这里同步做首次类扫描既安全又能赶在 AppDelegate / 业务代码之前装好检测方法钩子。
+static int FLEXingJBSUIApplicationMain(int argc, char **argv, id principal, id delegate) {
+    __atomic_store_n(&gJBSRuntimeReady, 1, __ATOMIC_RELEASE);
+    FLEXingJBSPerformScanIfNeeded();
+    return gOrigUIApplicationMain ? gOrigUIApplicationMain(argc, argv, principal, delegate) : 0;
+}
+
 static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     if (gJBSCHooksInstalled) return;
     gJBSCHooksInstalled = YES;
@@ -795,6 +820,8 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     if (sym) hookFn(sym, (void *)FLEXingJBSCopySystemProxySettings, (void **)&gOrigCopySystemProxySettings);
     sym = dlsym(RTLD_DEFAULT, "getifaddrs");
     if (sym) hookFn(sym, (void *)FLEXingJBSGetifaddrs, (void **)&gOrigGetifaddrs);
+    sym = dlsym(RTLD_DEFAULT, "UIApplicationMain");
+    if (sym) hookFn(sym, (void *)FLEXingJBSUIApplicationMain, (void **)&gOrigUIApplicationMain);
     // dlsym 放最后挂钩：上面的符号解析必须先走真实 dlsym。
     sym = dlsym(RTLD_DEFAULT, "dlsym");
     if (sym) hookFn(sym, (void *)FLEXingJBSdlsym, (void **)&gOrigDlsym);
@@ -1453,11 +1480,13 @@ static void FLEXingJBSTryAutoHookMethodLocked(Class cls, Method method, BOOL isC
 
 static void FLEXingJBSScanJailbreakMethodsLocked(void) {
     if (!FLEXingJBSIsActive()) return;
-    int capacity = objc_getClassList(NULL, 0);
+    // 直接走原始 objc_getClassList（本模块也 hook 了它），避免扫描自身套娃过滤。
+    FLEXingJBSObjcGetClassListFn getClassList = gOrigObjcGetClassList;
+    int capacity = getClassList ? getClassList(NULL, 0) : objc_getClassList(NULL, 0);
     if (capacity <= 0) return;
     Class *classes = (Class *)malloc(sizeof(Class) * (size_t)capacity);
     if (!classes) return;
-    int count = objc_getClassList(classes, capacity);
+    int count = getClassList ? getClassList(classes, capacity) : objc_getClassList(classes, capacity);
     for (int i = 0; i < count; i++) {
         @autoreleasepool {
             Class cls = classes[i];
@@ -1485,32 +1514,41 @@ static void FLEXingJBSScanJailbreakMethodsLocked(void) {
     free(classes);
 }
 
-#pragma mark - dyld 新镜像回调（去抖后补扫）
+#pragma mark - 扫描调度（dyld 回调只置位，安全时机再扫）+ 安全时机执行
 
-static NSLock *gJBSImageScheduleLock = nil;
-static BOOL gJBSImageRescanScheduled = NO;
+static void FLEXingJBSPerformScanIfNeeded(void) {
+    if (!FLEXingJBSIsActive()) return;
+    if (!__atomic_exchange_n(&gJBSNeedsScan, 0, __ATOMIC_ACQ_REL)) return;
+    FLEXingJBSEnsureState();
+    [gJBSLock lock];
+    if (FLEXingJBSIsActive()) FLEXingJBSScanJailbreakMethodsLocked();
+    [gJBSLock unlock];
+}
+
+static void FLEXingJBSScheduleInitialScan(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // 非 UIApplicationMain 入口（或钩子没装上）时的兜底：启动 0.35s 后在主线程补扫。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __atomic_store_n(&gJBSRuntimeReady, 1, __ATOMIC_RELEASE);
+            FLEXingJBSPerformScanIfNeeded();
+        });
+    });
+}
 
 static void FLEXingJBSImageAdded(const struct mach_header *mh, intptr_t slide) {
     if (!FLEXingJBSIsActive()) return;
-    // 回调处于 dyld 内部锁内：只做去抖，不在回调线程上碰 ObjC 运行时。
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ gJBSImageScheduleLock = [NSLock new]; });
-    [gJBSImageScheduleLock lock];
-    BOOL schedule = !gJBSImageRescanScheduled;
-    gJBSImageRescanScheduled = YES;
-    [gJBSImageScheduleLock unlock];
-    if (!schedule) return;
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
-                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        [gJBSImageScheduleLock lock];
-        gJBSImageRescanScheduled = NO;
-        [gJBSImageScheduleLock unlock];
-        if (!FLEXingJBSIsActive()) return;
-        FLEXingJBSEnsureState();
-        [gJBSLock lock];
-        if (FLEXingJBSIsActive()) FLEXingJBSScanJailbreakMethodsLocked();
-        [gJBSLock unlock];
+    __atomic_store_n(&gJBSNeedsScan, 1, __ATOMIC_RELEASE);
+    // 回调处于 dyld 内部锁内：%ctor 注册回调时会立刻对已有镜像同步回调，且此时
+    // 运行时还没就绪，只置位；只有在 UIApplicationMain 之后（运行时已就绪）才允许
+    // 派发延时补扫，绝不在回调线程上碰 ObjC / Swift 运行时。
+    if (!__atomic_load_n(&gJBSRuntimeReady, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_exchange_n(&gJBSRescanScheduled, 1, __ATOMIC_ACQ_REL)) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __atomic_store_n(&gJBSRescanScheduled, 0, __ATOMIC_RELEASE);
+        FLEXingJBSPerformScanIfNeeded();
     });
 }
 
@@ -1557,19 +1595,28 @@ static void FLEXingJBSImageAdded(const struct mach_header *mh, intptr_t slide) {
             gJBSDyldCallbackRegistered = YES;
             _dyld_register_func_for_add_image(FLEXingJBSImageAdded);
         }
+        FLEXingJBSScheduleInitialScan();
     }
 
-    // 初始全量扫描；运行中再次调用也补扫新加载的类（幂等，已挂的方法不会重复挂）。
+    // 注意：这里绝不能在 %ctor 阶段同步做 objc_getClassList 全量扫描 ——
+    // 途虎 7.85（Swift）在 dyld 初始化器里被迫实例化 Swift 类元数据直接 SIGSEGV。
+    // 只置位，等 UIApplicationMain 入口或 0.35s 兜底（运行时完全就绪）再扫；
+    // 热重载 / 启动后再开时运行时已就绪，这里会立即补扫。
+    __atomic_store_n(&gJBSNeedsScan, 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&gJBSRuntimeReady, __ATOMIC_ACQUIRE)) {
+        FLEXingJBSPerformScanIfNeeded();
+    }
+
     [gJBSLock lock];
-    if (FLEXingJBSIsActive()) FLEXingJBSScanJailbreakMethodsLocked();
     NSUInteger objcHookCount = gJBSMethodHooks.count;
     NSUInteger autoHookCount = gJBSAutoMethodHooks.count;
     [gJBSLock unlock];
 
     FLEXingTraceLaunch(@"jbshield.start",
-        [NSString stringWithFormat:@"bundle=%@ objcHooks=%lu methodHooks=%lu cPathFilter=%@",
+        [NSString stringWithFormat:@"bundle=%@ objcHooks=%lu methodHooks=%lu cPathFilter=%@ scan=%@",
             bundleIdentifier, (unsigned long)objcHookCount, (unsigned long)autoHookCount,
-            [FLEXingPackRuntime isCPathFilterActive] ? @"YES" : @"NO"]);
+            [FLEXingPackRuntime isCPathFilterActive] ? @"YES" : @"NO",
+            __atomic_load_n(&gJBSRuntimeReady, __ATOMIC_ACQUIRE) ? @"sync" : @"deferred"]);
 }
 
 - (void)stop {

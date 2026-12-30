@@ -91,6 +91,10 @@ BOOL FLEXingPackHasLaunchFlowProfileForBundle(NSString * _Nullable bundleID);
 + (BOOL)isCPathFilterActive;
 @end
 
+/// 调用方是否属于越狱加载器 / 注入框架 / 自身工具 / 系统运行时（热路径 C 钩子用）。
+/// 这些代码在 rootless 下访问 `/var/jb`（如 libroothide 的 `jbroot()` 内部 stat 断言）必须放行。
+FOUNDATION_EXPORT BOOL FLEXingJBCCallerShouldBypassPathHiding(void * _Nullable returnAddress);
+
 @interface FLEXingPackManager : NSObject
 
 + (instancetype)sharedManager;
