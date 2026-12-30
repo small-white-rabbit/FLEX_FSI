@@ -737,8 +737,13 @@ static NSString *FLEXingDiagDetailTextForSession(NSDictionary *session) {
             [out appendFormat:@"（已启用的 %lu 个 App 均有注入记录）\n", (unsigned long)enabledBundles.count];
         } else {
             for (NSString *bundleID in missingBundles) {
-                [out appendFormat:@"· %@（%@）\n", FLEXingDiagAppNameForBundle(bundleID), bundleID];
+                BOOL inFilter = [FLEXingAppEnumerator injectionFilterContainsBundleIdentifier:bundleID];
+                [out appendFormat:@"· %@（%@）· 注入过滤器：%@\n",
+                 FLEXingDiagAppNameForBundle(bundleID), bundleID,
+                 inFilter ? @"已包含" : @"未包含（过滤器文件可能不可写）"];
             }
+            [out appendFormat:@"注入过滤器文件：%@\n",
+                [FLEXingAppEnumerator injectionFilterPath] ?: @"(未知)"];
             [out appendString:@"以上 App 已启用但最近 7 天没有任何启动 trace：说明 tweak 没有加载进该进程，"
                               @"不是 FLEX 面板或规则的问题。请先确认已从后台彻底退出并重新打开该 App；"
                               @"仍无记录时检查 roothide 的 App 级「tweak 注入」开关是否把该 App 排除了"

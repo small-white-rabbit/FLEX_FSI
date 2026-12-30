@@ -359,9 +359,23 @@ def assert_detail_and_icon_safety() -> None:
     check("BOOL showGroup = hasSelectedApp && (ordered.count > 0 || tokens.count == 0);" in patch_list
           and "_sectionDetailForRules" in patch_list,
           "测试台选中无规则 App 也必须建立分组以显示三段式 FLEX 开关")
+    check("widthAnchor constraintEqualToConstant:flexPrefixWidth" in patch_list
+          and "UILayoutPriorityRequired" in patch_list and "_flexPrefixLabel" in patch_list,
+          "分组头 Flex 前缀必须有固定宽度与必需抗压缩优先级，不能被详情文案挤掉")
     apps_vc = (ROOT / "FLEXingManager/FLEXingAppsViewController.m").read_text(encoding="utf-8")
     check(apps_vc.count("boolForKey:FLEXingShowSystemAppsKey") >= 2,
           "应用加载页每次出现都必须重读「显示系统应用」开关")
+    enumerator_impl = (ROOT / "Shared/FLEXingAppEnumerator.m").read_text(encoding="utf-8")
+    enumerator_header = (ROOT / "Shared/FLEXingAppEnumerator.h").read_text(encoding="utf-8")
+    check("syncSystemAppInjectionFilter" in enumerator_impl
+          and "syncSystemAppInjectionFilter" in enumerator_header
+          and "FLEXing.plist" in enumerator_impl
+          and "isSystemApplication" in enumerator_impl,
+          "管理端必须把本机枚举到的系统应用写进注入过滤器 FLEXing.plist")
+    check("syncSystemAppInjectionFilter" in app
+          and "syncSystemAppInjectionFilter" in apps_vc
+          and "syncSystemAppInjectionFilter" in settings,
+          "启动、启用应用与打开「显示系统应用」时都必须刷新注入过滤器")
     snippets = config.split("FLEXingLaunchTraceFileSnippets(void)")[-1].split("FLEXingClearLaunchTrace(void)")[0]
     check("st_mtime" in snippets and "seenInodes" in snippets and "S_ISREG" in snippets,
           "trace 读取必须跳过过期文件并按 inode 去重")
@@ -372,6 +386,9 @@ def assert_detail_and_icon_safety() -> None:
     check("已启用但没有注入记录的 App" in diag and "FLEXingEnabledBundleIdentifiers" in diag
           and "traceBundles" in diag,
           "排查页必须列出已启用但无任何注入记录的 App 并提示检查 tweak 注入开关")
+    check("injectionFilterContainsBundleIdentifier" in diag
+          and "注入过滤器：" in diag,
+          "排查页对无注入记录的 App 必须显示其是否已在注入过滤器里")
 
     # 生命周期模型：页面持有的图标与共享缓存分别管理。
     retained = set()

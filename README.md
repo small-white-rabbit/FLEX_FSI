@@ -7,7 +7,7 @@
 [![Build roothide DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-roothide-deb.yml)
 [![Build rootless DEB](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml/badge.svg)](https://github.com/small-white-rabbit/FLEX_FSI/actions/workflows/build-rootless-deb.yml)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B-blue)](#环境要求)
-[![Version](https://img.shields.io/badge/version-3.10.43-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
+[![Version](https://img.shields.io/badge/version-3.10.44-green)](https://github.com/small-white-rabbit/FLEX_FSI/releases/latest)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)](Licenses/FLEXing_LICENSE)
 
 **FLEX4 UI inspection × Flex3-style runtime method hooks × ad blocking — a jailbroken iOS tweak with its own manager app.**
@@ -658,6 +658,8 @@ FLEX_FSI/
 
 **某些 App（如淘宝、中国移动）里 FLEX 完全不出现，也没有任何报错？**
 先检查越狱环境是否对该 App **关闭了 tweak 注入**：roothide 的 App 级「tweak 注入」开关一旦把目标 App 勾上（禁用 / 排除），注入器根本不会把任何 tweak 加载进该进程，`dlopen` 都不执行，所以不崩溃、不报错、也没有任何日志。这与 FLEX 面板、规则逻辑、`FLEXing.plist` 的 Filter 都无关，需要在 roothide 里取消对该 App 的勾选，再从后台彻底退出并重新打开 App。
+
+系统应用（设置 / App Store / Safari 等）还多两道门槛：注入过滤器 `FLEXing.plist` 必须列出它的 bundle id，且越狱环境必须允许向系统应用（平台二进制）注入 tweak。管理 App 启动、打开「显示系统应用」或在「应用加载」里启用应用时，会把本机实际枚举到的全部系统应用 bundle id 合并写回 `FLEXing.plist`（保留已有条目）；「注入诊断 → 排查」第五部分会逐个列出已启用但没有任何注入记录的 App，并标明它是否已在过滤器里。若过滤器已包含、App 也已彻底重启仍无任何 `ctor.reached` 记录，说明当前越狱环境没有把 tweak 加载进系统应用进程，只能关闭「显示系统应用」停用该能力。
 
 **启动 trace 在哪里 / 怎么判定注入失败？**
 打开「FLEXing → 设置 → 数据与诊断 → 注入诊断」，首屏是每次冷启动的结果行（时间 · App · 注入成功·规则数 / 已跳过 / 注入中断）。点开一行看本次启动步骤，最后停在 `ctor.reached` 说明启动链中途崩溃；列表里完全没有某个 App 的记录，说明 tweak 没进该进程，先查 roothide 是否对其关闭了 tweak 注入。页面底部「排查」有各容器 trace 文件清单、路径自检与最近 3 个文件的末尾 30 行原始日志。trace 文件位于各 App 容器 `Library/Preferences/com.github.devnoname120.flexing.launchtrace.log`（兜底容器 `tmp`），恒开，单文件超过 400 行或 256KB 时保留最近 300 行。

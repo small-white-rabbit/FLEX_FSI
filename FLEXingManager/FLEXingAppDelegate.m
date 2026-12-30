@@ -271,7 +271,9 @@ static void FLEXingManagerUncaughtExceptionHandler(NSException *exception) {
         FLEXingManagerSyncNetworkRulesFromContainers();
         FLEXingManagerSyncAdMemoryPublicLibrary();
         // 应用枚举要遍历多个 bundle 目录，首次较慢；后台预热缓存，用户点「+」时通常已命中。
+        // 同时把本机实际枚举到的系统应用写进注入过滤器，补齐静态列表漏掉的机型/系统版本内置应用。
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            [FLEXingAppEnumerator syncSystemAppInjectionFilter];
             [FLEXingAppEnumerator installedApplications];
         });
         // 蜂窝数据 / WLAN 权限（越狱 App 专用补全）：等权限登记完成后再触发系统授权询问。

@@ -295,7 +295,13 @@ static NSString * const FLEXingAutoShowMigrationKey = @"AutoShowMigrationV2";
     [self writeSnapshotPatches:enabled forBundleIdentifier:bundleIdentifier];
     [self persistPreferences];
 
-    if (enabled) [self maybeShowRestartNotice];
+    if (enabled) {
+        [self maybeShowRestartNotice];
+        // 启用后把本机系统应用写进注入过滤器（系统应用能否被注入取决于 Filter 是否命中）。
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            [FLEXingAppEnumerator syncSystemAppInjectionFilter];
+        });
+    }
 }
 
 + (NSArray<FLEXingAppInfo *> *)collectApplicationsWithPreferences:(NSDictionary *)preferences {

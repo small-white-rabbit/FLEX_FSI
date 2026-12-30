@@ -12,6 +12,7 @@
 #import "../Patches/FLEXingRuleModel.h"
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingAppConfig.h"
+#import "../Shared/FLEXingAppEnumerator.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingShareCenter.h"
 #import <UIKit/UIKit.h>
@@ -151,6 +152,13 @@ static NSString *FLEXingBuildDateString(void) {
 
 - (void)systemAppsSwitchChanged:(UISwitch *)sender {
     [NSUserDefaults.standardUserDefaults setBool:sender.isOn forKey:@"FLEXingPrefsShowSystemApps"];
+    if (sender.isOn) {
+        // 打开系统应用列表时同步刷新注入过滤器：把本机枚举到的系统应用全部写进
+        // FLEXing.plist，确保之后启动的系统应用能命中 Filter。
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            [FLEXingAppEnumerator syncSystemAppInjectionFilter];
+        });
+    }
 }
 
 - (void)autoImportSwitchChanged:(UISwitch *)sender {

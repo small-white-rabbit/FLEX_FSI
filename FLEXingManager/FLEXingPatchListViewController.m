@@ -129,6 +129,14 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
         _flexPrefixLabel.text = @"Flex";
         _flexPrefixLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
         _flexPrefixLabel.textColor = UIColor.secondaryLabelColor;
+        // 3.10.44：「Flex」前缀必须完整显示。以前没有宽度约束、抗压缩优先级又与右侧详情
+        // 详情相同（750），小屏/长详情文案时被 Auto Layout 压成 0 宽或只留一两个字母。
+        _flexPrefixLabel.lineBreakMode = NSLineBreakByClipping;
+        [_flexPrefixLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                         forAxis:UILayoutConstraintAxisHorizontal];
+        [_flexPrefixLabel setContentHuggingPriority:UILayoutPriorityRequired
+                                             forAxis:UILayoutConstraintAxisHorizontal];
+        CGFloat flexPrefixWidth = ceil(_flexPrefixLabel.intrinsicContentSize.width) + 1.0;
 
         _flexStateControl = [[UISegmentedControl alloc] initWithItems:@[@"关闭", @"开启", @"自动打开"]];
         _flexStateControl.translatesAutoresizingMaskIntoConstraints = NO;
@@ -148,7 +156,7 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
         _flexDetailLabel.textColor = UIColor.tertiaryLabelColor;
         _flexDetailLabel.textAlignment = NSTextAlignmentRight;
         // 小屏下允许详情略收缩，避免和左侧三段控件互相顶开。
-        [_flexDetailLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh
+        [_flexDetailLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
                                                          forAxis:UILayoutConstraintAxisHorizontal];
 
         _flexChevronView = [[UIImageView alloc] init];
@@ -184,6 +192,7 @@ static NSString *FLEXingRuleChangeFingerprint(NSArray<FLEXingRule *> *rules) {
 
             [_flexPrefixLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
             [_flexPrefixLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+            [_flexPrefixLabel.widthAnchor constraintEqualToConstant:flexPrefixWidth],
 
             [_flexStateControl.leadingAnchor constraintEqualToAnchor:_flexPrefixLabel.trailingAnchor constant:4],
             [_flexStateControl.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
