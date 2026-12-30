@@ -10,8 +10,10 @@ run-name: FlexPatch roothide (Ubuntu) / manual / ${{ github.sha }}
 #     不会取消正在运行的主 roothide 构建，也不会被主构建取消；
 #   · 缓存：theos 缓存 key 用 theos-roothide-ubuntu-manual-v1，与主工作流的
 #     theos-roothide-Linux-v1 分开，不会互相覆盖同一个缓存条目；
-#   · 产物：artifact 名带 -ubuntu- 前缀；不创建 Release、不推 gh-pages，避免和主工作流的
-#     Release tag、越狱源里同版本同架构的 deb 相互覆盖，只上传构建附件供人工下载验证。
+#   · 产物：artifact 名带 -ubuntu- 前缀；同样会发布 Release 并把 deb 推送到越狱源（gh-pages），
+#     但 macOS 优先：同一版本如果已经有 macOS 工作流发布过 Release 或推进过 gh-pages 的
+#     同名 deb，Ubuntu 构建就跳过对应发布（不改写 macOS 产物）；只有该版本还没有 macOS
+#     发布时，才由 Ubuntu 构建发布到 Release / 越狱源。
 #   · 构建内容与主工作流一致：同样的 checkout / FLEX 修订选择 / 构建命令 / 校验项 / SHA256SUMS。
 #
 # 环境说明：固定 ubuntu-22.04（与 CNB 上已验证通过的 ubuntu:22.04 一致）。roothide/theos 的
@@ -27,15 +29,20 @@ on:
         required: false
         default: 'master'
         type: string
+      publish_release:
+        description: 'Publish the .deb to a GitHub Release and the jailbreak repo (gh-pages). If the same version was already published by the macOS workflow, publishing is skipped (macOS takes priority).'
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   # 独立分组 + 不取消进行中的构建：只约束本工作流自己，绝不会动到 build-roothide-deb.yml。
   group: build-roothide-deb-ubuntu-${{ github.ref }}
   cancel-in-progress: false
 
-# 只读权限：本工作流不发布 Release、不推 gh-pages，只需要拉代码和上传构建附件。
+# 发布（Release / gh-pages）与拉代码都需要写权限；是否真正发布由下面的 gate 步骤决定。
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -405,6 +412,117 @@ jobs:
           sha256sum ./*.deb > SHA256SUMS
           cat SHA256SUMS
 
+      - name: Check whether this version is already published (macOS takes priority)
+        id: publish-gate
+        shell: bash
+        env:
+          PUBLISH_REQUESTED: ${{ inputs.publish_release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deb="$(find packages -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          [ -n "$deb" ] || { echo "::error::no .deb found in packages/"; exit 1; }
+          deb_name="$(basename "$deb")"
+          ver="$(dpkg-deb -f "$deb" Version)"
+          requested="${PUBLISH_REQUESTED:-true}"
+          echo "Version: $ver"
+          echo "deb file: $deb_name"
+          echo "Publish requested: $requested"
+
+          publish_release=false
+          publish_repo=false
+          release_note="publish disabled by publish_release=false"
+          repo_note="publish disabled by publish_release=false"
+
+          if [ "$requested" = "true" ]; then
+            # 1) Release 门槛：同版本只要已经存在 Release（macOS 的 roothide-v<ver>-r<run>、
+            #    三合一的 v<ver>-all-r<run>，或之前 Ubuntu 自己的 roothide-v<ver>-ubuntu-r<run>），
+            #    就跳过，不改写 / 不重复发布。macOS 永远优先。
+            releases_json="$RUNNER_TEMP/releases.json"
+            release_api="https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=100"
+            release_decision=""
+            for i in 1 2 3; do
+              if curl -fsSL --connect-timeout 15 --max-time 60 --retry 1 \
+                   -H "Authorization: Bearer ${GH_TOKEN}" \
+                   -H "Accept: application/vnd.github+json" \
+                   "$release_api" -o "$releases_json"; then
+                release_decision="$(python3 - "$releases_json" "$ver" <<'PY'
+          import json, re, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          ver = sys.argv[2]
+          mac, other = [], []
+          for rel in data:
+              tag = rel.get("tag_name") or ""
+              body = rel.get("body") or ""
+              if re.fullmatch(r"roothide-v%s-r\d+" % re.escape(ver), tag):
+                  # 主工作流 macOS 构建的 Release 正文带 "Runner | macOS / Xcode clang"；
+                  # 没有这个标记的同版本 Release 视为 Ubuntu 自己之前发布的。
+                  (mac if "macOS" in body else other).append(tag)
+              elif re.fullmatch(r"v%s-all-r\d+" % re.escape(ver), tag):
+                  mac.append(tag)
+              elif re.fullmatch(r"roothide-v%s-ubuntu-r\d+" % re.escape(ver), tag):
+                  other.append(tag)
+          if mac:
+              print("skip:macOS release already exists for v%s (%s)" % (ver, mac[0]))
+          elif other:
+              print("skip:release already exists for v%s (%s)" % (ver, other[0]))
+          else:
+              print("go:")
+          PY
+          )" && break
+              release_decision=""
+              echo "::warning::listing releases failed (try ${i}/3)"
+              sleep $((i * 5))
+              fi
+            done
+            case "$release_decision" in
+              go:*)
+                publish_release=true
+                release_note="no existing release for v${ver}"
+                ;;
+              skip:*)
+                publish_release=false
+                release_note="${release_decision#skip:}"
+                ;;
+              *)
+                # 查不到 Release 列表时保守跳过：宁可少发一次，也不覆盖 macOS 的发布。
+                publish_release=false
+                release_note="could not list releases; skipped to avoid overriding a macOS release"
+                echo "::warning::${release_note}"
+                ;;
+            esac
+
+            # 2) 越狱源门槛：gh-pages 的 debs/ 里已经有同名 deb（版本号相同 → 文件名相同，
+            #    不管它是 macOS 还是之前 Ubuntu 推的）就不覆盖；没有才由 Ubuntu 推送。
+            repo_note="no existing deb ${deb_name} in gh-pages"
+            if git fetch --no-tags --depth=1 origin \
+                 gh-pages:refs/remotes/origin/flexing-gh-pages-check 2>/dev/null; then
+              if git cat-file -e "refs/remotes/origin/flexing-gh-pages-check:debs/${deb_name}" 2>/dev/null; then
+                publish_repo=false
+                repo_note="same-version deb already in gh-pages/debs (${deb_name}); keeping existing build"
+              else
+                publish_repo=true
+              fi
+            else
+              # gh-pages 还不存在（首次发布）：没有同版本包，可以推。
+              publish_repo=true
+              repo_note="gh-pages branch not found yet; will create it"
+            fi
+          fi
+
+          echo "publish_release=$publish_release"
+          echo "publish_repo=$publish_repo"
+          echo "release_note=$release_note"
+          echo "repo_note=$repo_note"
+          echo "Publish Release: $publish_release ($release_note)"
+          echo "Publish gh-pages: $publish_repo ($repo_note)"
+          {
+            echo "publish_release=$publish_release"
+            echo "publish_repo=$publish_repo"
+            echo "release_note=$release_note"
+            echo "repo_note=$repo_note"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload DEB artifact
         uses: actions/upload-artifact@v4
         with:
@@ -413,6 +531,63 @@ jobs:
           path: packages/*.deb
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish release (Ubuntu)
+        # 仅当 publish_release 开关打开且该版本还没有任何 Release（macOS / Ubuntu）时执行。
+        if: ${{ steps.publish-gate.outputs.publish_release == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          # 带 -ubuntu- 标记，与 macOS 主工作流的 roothide-v<版本>-r<run> 区分开。
+          tag_name: roothide-v${{ steps.verify.outputs.deb_version }}-ubuntu-r${{ github.run_number }}
+          name: FLEX 4 Beta v${{ steps.verify.outputs.deb_version }} · roothide (Ubuntu) r${{ github.run_number }}
+          body: |
+            roothide build of FlexPatch Beta, produced on Ubuntu with `THEOS_PACKAGE_SCHEME=roothide`.
+
+            同版本若已有 macOS 构建发布，本工作流会自动跳过发布（macOS 优先）；本 Release 仅在该版本还没有 macOS 发布时创建。
+
+            | Field | Value |
+            | --- | --- |
+            | Package | `com.roothide.flexpatch` |
+            | Version | `${{ steps.verify.outputs.deb_version }}` |
+            | Architecture | `${{ steps.verify.outputs.deb_arch }}` |
+            | Runner | Ubuntu (`ubuntu-22.04`) / roothide/theos Linux toolchain (clang 11 + bundled ldid) |
+            | FLEX core | `FLEXTool/FLEX` submodule |
+            | Commit | `${{ github.sha }}` |
+            | Build | run #${{ github.run_number }} |
+
+            **FlexPatch Beta** = FLEX4 UI 识别 × Flex3 式方法 Hook × 去广告 × roothide
+
+            设备端安装：
+
+            ```
+            apt install ./com.roothide.flexpatch_..._iphoneos-arm64e.deb
+            ```
+
+            安装后 respring。打开桌面上的「FLEXing」独立 App：在「补丁」页新建/启停规则，在「导入导出」页导入规则，在「设置 → 应用管理」勾选需要加载 FLEX 的应用，然后从后台彻底退出并重新打开目标应用。
+            在目标应用的 FLEX 面板中选择「FlexPatch 规则」也可管理该应用的 Hook 规则（规则导入导出统一在独立 App 的「导入导出」页管理）。
+
+            安装前请用 `SHA256SUMS` 校验下载文件。
+          make_latest: true
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: |
+            packages/*.deb
+            packages/SHA256SUMS
+
+      - name: Publish to jailbreak repo (gh-pages)
+        # 仅当该版本的同名 deb 还不在 gh-pages/debs 里时执行：macOS 已推送的同版本包不会被覆盖。
+        if: ${{ steps.publish-gate.outputs.publish_repo == 'true' }}
+        shell: bash
+        env:
+          REPO_PUSH_TOKEN: ${{ github.token }}
+          REPO_BRANCH: gh-pages
+          REPO_KEEP: '2'
+        run: |
+          set -euo pipefail
+          deb="$(find packages -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          [ -n "$deb" ] || { echo "::error::no .deb found in packages/"; exit 1; }
+          REPO_COMMIT_MESSAGE="Publish $(basename "$deb") (roothide ubuntu r${{ github.run_number }})" \
+            bash tools/publish_repo.sh "$deb"
 
       - name: Summary
         shell: bash
@@ -428,5 +603,9 @@ jobs:
             echo "| Architecture | \`${{ steps.verify.outputs.deb_arch }}\` |"
             echo "| Runner | Ubuntu / roothide/theos Linux toolchain (clang 11 + bundled ldid) |"
             echo "| Commit | \`${{ github.sha }}\` |"
-            echo "| Artifact | \`flexing-roothide-deb-ubuntu-${{ github.run_number }}\`（仅构建附件，不发布 Release / 不推越狱源） |"
+            echo "| Artifact | \`flexing-roothide-deb-ubuntu-${{ github.run_number }}\` |"
+            echo "| Publish Release | \`${{ steps.publish-gate.outputs.publish_release }}\` — ${{ steps.publish-gate.outputs.release_note }} |"
+            echo "| Publish gh-pages | \`${{ steps.publish-gate.outputs.publish_repo }}\` — ${{ steps.publish-gate.outputs.repo_note }} |"
+            echo ""
+            echo "> 发布规则：macOS 优先。同版本已有 macOS 发布（Release 或 gh-pages 同名 deb）时跳过对应发布，不改写 macOS 产物；否则由 Ubuntu 构建发布。"
           } >> "$GITHUB_STEP_SUMMARY"
