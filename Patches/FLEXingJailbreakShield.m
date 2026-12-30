@@ -19,6 +19,7 @@
 #import <stdlib.h>
 #import <stdarg.h>
 #import <stdint.h>
+#import <stddef.h>
 #import <stdio.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -320,6 +321,7 @@ typedef int (*FLEXingJBSSystemFn)(const char *);
 typedef FILE *(*FLEXingJBSPopenFn)(const char *, const char *);
 typedef struct dirent *(*FLEXingJBSReaddirFn)(DIR *);
 typedef int (*FLEXingJBSReaddirRFn)(DIR *, struct dirent *, struct dirent **);
+typedef ssize_t (*FLEXingJBSGetDirentries64Fn)(int, void *, size_t, int64_t *);
 typedef int (*FLEXingJBSChdirFn)(const char *);
 typedef int (*FLEXingJBSDladdrFn)(const void *, Dl_info *);
 typedef const void *(*FLEXingJBSDyldGetImageHeaderFn)(uint32_t);
@@ -350,7 +352,10 @@ static FLEXingJBSCopySystemProxySettingsFn gOrigCopySystemProxySettings = NULL;
 static FLEXingJBSSystemFn gOrigSystem = NULL;
 static FLEXingJBSPopenFn gOrigPopen = NULL;
 static FLEXingJBSReaddirFn gOrigReaddir = NULL;
+static FLEXingJBSReaddirFn gOrigReaddir64 = NULL;
 static FLEXingJBSReaddirRFn gOrigReaddirR = NULL;
+static FLEXingJBSReaddirRFn gOrigReaddirR64 = NULL;
+static FLEXingJBSGetDirentries64Fn gOrigGetDirentries64 = NULL;
 static FLEXingJBSChdirFn gOrigChdir = NULL;
 static FLEXingJBSDladdrFn gOrigDladdr = NULL;
 static FLEXingJBSDyldGetImageHeaderFn gOrigDyldGetImageHeader = NULL;
@@ -359,6 +364,7 @@ static FLEXingJBSDyldGetAllImageInfosFn gOrigDyldGetAllImageInfos = NULL;
 static FLEXingJBSIteratePhdrFn gOrigIteratePhdr = NULL;
 static FLEXingJBSNSGetEnvironFn gOrigNSGetEnviron = NULL;
 static FLEXingJBSScandirFn gOrigScandir = NULL;
+static FLEXingJBSScandirFn gOrigScandir64 = NULL;
 static const void *gJBSBenignImageHeader = NULL;
 static intptr_t gJBSBenignImageSlide = 0;
 static char **gJBSFilteredEnviron = NULL;
@@ -444,12 +450,15 @@ static int FLEXingJBSSysctl(int *name, u_int namelen, void *oldp, size_t *oldlen
     int result = gOrigSysctl ? gOrigSysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
     if (result == 0 && oldp && oldlenp && name && namelen >= 3 && FLEXingJBSIsActive() &&
         name[0] == CTL_KERN) {
-        if (name[1] == KERN_PROC) {
-            FLEXingJBSClearTracedFlag(oldp, oldlenp);
-            FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctl:kern.proc");
-        } else if (name[1] == KERN_PROCARGS2) {
+        // KERN_PROCARGS2 是 KERN_PROC 的子选择器（mib = {CTL_KERN, KERN_PROC, KERN_PROCARGS2, pid}），
+        // 必须先判断 name[2]，否则会被下面通用的 kern.proc 分支吞掉：不仅原始环境块没清理，
+        // 还会把 procargs 字符串缓冲区当成 kinfo_proc 数组去清 P_TRACED 位，破坏解析。
+        if (name[1] == KERN_PROC && name[2] == KERN_PROCARGS2) {
             FLEXingJBSScrubProcArgs(*oldlenp, oldp);
             FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctl:kern.procargs2");
+        } else if (name[1] == KERN_PROC) {
+            FLEXingJBSClearTracedFlag(oldp, oldlenp);
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctl:kern.proc");
         }
     }
     return result;
@@ -699,12 +708,12 @@ static long FLEXingJBSSyscall(int number, ...) {
             void *ctlOld = a2;
             size_t *ctlOldLen = (size_t *)a3;
             if (rc == 0 && ctlName && ctlOld && ctlOldLen && ctlLen >= 3 && ctlName[0] == CTL_KERN) {
-                if (ctlName[1] == KERN_PROC) {
-                    FLEXingJBSClearTracedFlag(ctlOld, ctlOldLen);
-                    FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "syscall:sysctl:kern.proc");
-                } else if (ctlName[1] == KERN_PROCARGS2) {
+                if (ctlName[1] == KERN_PROC && ctlName[2] == KERN_PROCARGS2) {
                     FLEXingJBSScrubProcArgs(*ctlOldLen, ctlOld);
                     FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "syscall:sysctl:kern.procargs2");
+                } else if (ctlName[1] == KERN_PROC) {
+                    FLEXingJBSClearTracedFlag(ctlOld, ctlOldLen);
+                    FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "syscall:sysctl:kern.proc");
                 }
             }
             return rc;
@@ -809,6 +818,39 @@ static int FLEXingJBSScandir(const char *dirname, struct dirent ***namelist,
     return kept;
 }
 
+// __getdirentries64：libsystem_c 里 readdir / readdir$INODE64 / fts / glob 的底层公共入口。
+// 3.10.57 途虎/农行/工行 trace 里 App 仍能拿到精确的 `.jbroot-<hash>`：现代 SDK 编译的
+// App 调用带 `$INODE64` 后缀的 readdir 变体（hook 的裸 readdir 拦不到），或者直接用
+// libc 私有入口 getdirentries。这里在原始返回缓冲区里就地压缩，把隐藏条目移出，
+// 返回压缩后的字节数（调用方只按返回值遍历，无需改动任何结构）。
+static ssize_t FLEXingJBSGetDirentries64(int fd, void *buf, size_t nbytes, int64_t *basep) {
+    if (!gOrigGetDirentries64) return -1;
+    ssize_t count = gOrigGetDirentries64(fd, buf, nbytes, basep);
+    if (count <= 0 || !buf || !FLEXingJBSIsActive()) return count;
+    char *bytes = (char *)buf;
+    size_t offset = 0;
+    size_t written = 0;
+    size_t nameOffset = offsetof(struct dirent, d_name);
+    while (offset + nameOffset + 1 <= (size_t)count) {
+        struct dirent *entry = (struct dirent *)(bytes + offset);
+        size_t reclen = entry->d_reclen;
+        if (reclen <= nameOffset || offset + reclen > (size_t)count) break;
+        size_t maxName = reclen - nameOffset;
+        size_t nameLength = entry->d_namlen;
+        if (nameLength == 0) nameLength = strnlen(entry->d_name, maxName);
+        if (nameLength > maxName) nameLength = maxName;
+        if (nameLength > 0 &&
+            FLEXingJBSDirEntryNameHidden(entry->d_name, nameLength)) {
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindPath, entry->d_name);
+        } else {
+            if (written != offset) memmove(bytes + written, bytes + offset, reclen);
+            written += reclen;
+        }
+        offset += reclen;
+    }
+    return (ssize_t)written;
+}
+
 // ── dladdr：反调试 / 反篡改常用 dladdr(IMP) 看实现落在哪个 dylib；命中隐藏镜像词
 // 一律返回 0（无符号信息），避免暴露 FLEXing / substrate 注入。 ──
 static int FLEXingJBSDladdr(const void *addr, Dl_info *info) {
@@ -863,6 +905,7 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     gJBSCHooksInstalled = YES;
     FLEXingJBSMSHookFunctionFn hookFn = (FLEXingJBSMSHookFunctionFn)msHook;
     void *sym = NULL;
+    void *hookedTargets[48];
     int hooked = 0;
     // 3.10.56：把解析 / 安装失败的符号名写进 trace（3.10.55 途虎 installed=23/24，但看不出
     // 缺的是哪一个；_NSGetEnviron / scandir 这类补洞钩子缺一个都会让 App 直接读到原始环境）。
@@ -871,8 +914,16 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
 #define FLEXING_JBS_HOOK_C(symbolName, replacementFn, origVar) \
     do { \
         sym = FLEXingResolveSymbol(symbolName); \
-        if (sym) { hookFn(sym, (void *)(replacementFn), (void **)&(origVar)); hooked++; } \
-        else { [missing addObject:@(symbolName)]; } \
+        if (sym) { \
+            int duplicate = 0; \
+            for (int ti = 0; ti < hooked; ti++) { \
+                if (hookedTargets[ti] == sym) { duplicate = 1; break; } \
+            } \
+            if (!duplicate) { \
+                hookFn(sym, (void *)(replacementFn), (void **)&(origVar)); \
+                hookedTargets[hooked++] = sym; \
+            } \
+        } else { [missing addObject:@(symbolName)]; } \
     } while (0)
 
     // 先在原函数未被 patch 前挑一个无害系统镜像头（供 _dyld_get_image_header 替换用）。
@@ -922,7 +973,10 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXING_JBS_HOOK_C("system", FLEXingJBSSystem, gOrigSystem);
     FLEXING_JBS_HOOK_C("popen", FLEXingJBSPopen, gOrigPopen);
     FLEXING_JBS_HOOK_C("readdir", FLEXingJBSReaddir, gOrigReaddir);
+    FLEXING_JBS_HOOK_C("readdir$INODE64", FLEXingJBSReaddir, gOrigReaddir64);
     FLEXING_JBS_HOOK_C("readdir_r", FLEXingJBSReaddirR, gOrigReaddirR);
+    FLEXING_JBS_HOOK_C("readdir_r$INODE64", FLEXingJBSReaddirR, gOrigReaddirR64);
+    FLEXING_JBS_HOOK_C("__getdirentries64", FLEXingJBSGetDirentries64, gOrigGetDirentries64);
     FLEXING_JBS_HOOK_C("chdir", FLEXingJBSChdir, gOrigChdir);
     FLEXING_JBS_HOOK_C("dladdr", FLEXingJBSDladdr, gOrigDladdr);
     FLEXING_JBS_HOOK_C("_dyld_get_image_header", FLEXingJBSDyldGetImageHeader, gOrigDyldGetImageHeader);
@@ -931,6 +985,7 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXING_JBS_HOOK_C("dl_iterate_phdr", FLEXingJBSIteratePhdr, gOrigIteratePhdr);
     FLEXING_JBS_HOOK_C("_NSGetEnviron", FLEXingJBSNSGetEnviron, gOrigNSGetEnviron);
     FLEXING_JBS_HOOK_C("scandir", FLEXingJBSScandir, gOrigScandir);
+    FLEXING_JBS_HOOK_C("scandir$INODE64", FLEXingJBSScandir, gOrigScandir64);
 #undef FLEXING_JBS_HOOK_C
 
     FLEXingTraceLaunch(@"jbshield.c-hooks",
@@ -997,6 +1052,101 @@ static void FLEXingJBSSetNoSuchFileError(NSError * __autoreleasing *error, NSStr
                                  code:NSFileReadNoSuchFileError
                              userInfo:@{NSFilePathErrorKey: path ?: @""}];
 }
+
+/// 3.10.58：NSFileManager `enumeratorAtPath:` / `enumeratorAtURL:` 的返回值是逐项惰性
+/// 枚举的 NSDirectoryEnumerator，之前只检查了根路径、没有过滤每一项，导致 Swift
+/// `FileManager.enumerator(atPath: "/var/containers/Bundle/Application")` 仍能拿到
+/// `.jbroot-<hash>` 目录名。这里用轻量代理包一层：nextObject 跳过越狱条目并跳过其子树，
+/// 其余 NSDirectoryEnumerator 方法（fileAttributes / level / skipDescendents…）转发给原对象。
+@interface FLEXingJBSFilteredEnumerator : NSObject
+@property (nonatomic, strong) NSEnumerator *enumerator;
+@property (nonatomic, assign) BOOL urlMode;
+- (instancetype)initWithEnumerator:(NSEnumerator *)enumerator urlMode:(BOOL)urlMode;
+@end
+
+@implementation FLEXingJBSFilteredEnumerator
+
+- (instancetype)initWithEnumerator:(NSEnumerator *)enumerator urlMode:(BOOL)urlMode {
+    self = [super init];
+    if (self) {
+        _enumerator = enumerator;
+        _urlMode = urlMode;
+    }
+    return self;
+}
+
+- (void)flexing_skipDescendentsOfEnumerator {
+    if ([self.enumerator respondsToSelector:@selector(skipDescendents)]) {
+        [(id)self.enumerator skipDescendents];
+    }
+}
+
+- (id)nextObject {
+    while (1) {
+        id item = [self.enumerator nextObject];
+        if (!item) return nil;
+        NSString *name = nil;
+        if (self.urlMode) {
+            if ([item isKindOfClass:NSURL.class]) name = ((NSURL *)item).lastPathComponent;
+        } else if ([item isKindOfClass:NSString.class]) {
+            name = (NSString *)item;
+        }
+        if (name.length == 0 || !FLEXingJBSRelativePathHidden(name.UTF8String)) return item;
+        FLEXingJBProbeRecordHit(FLEXingJBProbeKindPath, name.UTF8String);
+        FLEXingJBSLogHotHit(@"dir", name);
+        [self flexing_skipDescendentsOfEnumerator];
+    }
+}
+
+- (NSArray *)allObjects {
+    NSMutableArray *items = [NSMutableArray array];
+    id item = nil;
+    while ((item = [self nextObject]) != nil) [items addObject:item];
+    return [items copy];
+}
+
+- (void)skipDescendents {
+    [self flexing_skipDescendentsOfEnumerator];
+}
+
+- (NSDictionary *)fileAttributes {
+    if ([self.enumerator respondsToSelector:@selector(fileAttributes)]) {
+        return [(id)self.enumerator fileAttributes];
+    }
+    return nil;
+}
+
+- (NSDictionary *)directoryAttributes {
+    if ([self.enumerator respondsToSelector:@selector(directoryAttributes)]) {
+        return [(id)self.enumerator directoryAttributes];
+    }
+    return nil;
+}
+
+- (NSUInteger)level {
+    if ([self.enumerator respondsToSelector:@selector(level)]) {
+        return [(id)self.enumerator level];
+    }
+    return 0;
+}
+
+- (BOOL)isEnumeratingDirectoryPostOrder {
+    if ([self.enumerator respondsToSelector:@selector(isEnumeratingDirectoryPostOrder)]) {
+        return [(id)self.enumerator isEnumeratingDirectoryPostOrder];
+    }
+    return NO;
+}
+
+- (BOOL)respondsToSelector:(SEL)aSelector {
+    return [super respondsToSelector:aSelector] || [self.enumerator respondsToSelector:aSelector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+    if ([self.enumerator respondsToSelector:aSelector]) return self.enumerator;
+    return [super forwardingTargetForSelector:aSelector];
+}
+
+@end
 
 /// 弹窗文本是否像越狱 / 设备风险提示。关键词来自声明式探针目录（FLEXingJailbreakProbes）。
 static BOOL FLEXingJBSAlertTextShouldSwallow(NSString * _Nullable title, NSString * _Nullable message) {
@@ -1157,7 +1307,11 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
             replacement = imp_implementationWithBlock(^id(__unsafe_unretained id selfObj,
                                                          __unsafe_unretained NSString *path) {
                 if (FLEXingJBSIsActive() && FLEXingJBSPathShouldHide(path)) return nil;
-                return ((id (*)(id, SEL, NSString *))gJBSOrigEnumeratorAtPath)(selfObj, sel, path);
+                id result = ((id (*)(id, SEL, NSString *))gJBSOrigEnumeratorAtPath)(selfObj, sel, path);
+                if (FLEXingJBSIsActive() && result) {
+                    return [[FLEXingJBSFilteredEnumerator alloc] initWithEnumerator:result urlMode:NO];
+                }
+                return result;
             });
             FLEXingJBSInstallMethodHookLocked(fmClass, NSStringFromSelector(sel), replacement);
         }
@@ -1250,7 +1404,11 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
                                                          __unsafe_unretained id errorHandler) {
                 if (FLEXingJBSIsActive() && [url isKindOfClass:NSURL.class] &&
                     FLEXingJBSPathShouldHide(url.path)) return nil;
-                return ((id (*)(id, SEL, NSURL *, NSArray *, NSDirectoryEnumerationOptions, id))gJBSOrigEnumeratorAtURL)(selfObj, sel, url, keys, options, errorHandler);
+                id result = ((id (*)(id, SEL, NSURL *, NSArray *, NSDirectoryEnumerationOptions, id))gJBSOrigEnumeratorAtURL)(selfObj, sel, url, keys, options, errorHandler);
+                if (FLEXingJBSIsActive() && result) {
+                    return [[FLEXingJBSFilteredEnumerator alloc] initWithEnumerator:result urlMode:YES];
+                }
+                return result;
             });
             FLEXingJBSInstallMethodHookLocked(fmClass, NSStringFromSelector(sel), replacement);
         }

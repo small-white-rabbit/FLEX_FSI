@@ -8,7 +8,9 @@
 > 3.10.56 把 `JBROOT` 一并物理脱敏、清理 `kern.procargs2` 原始环境块、镜像 header/slide 改为成对且仅对
 > App 调用方伪装（恢复崩溃栈帧）、`jbshield.c-hooks` 列出缺失符号名，
 > 3.10.57 为 `FLEXingResolveSymbol` 增加共享缓存库句柄兜底（`dl_iterate_phdr` 终于装上）、崩溃现场补
-> `crash.signal.ctx` 寄存器与 `crash.walk.frame` 帧指针回溯、`syscall(SYS_sysctl)` 补洞、`_dyld_get_all_image_infos` 探针）。
+> `crash.signal.ctx` 寄存器与 `crash.walk.frame` 帧指针回溯、`syscall(SYS_sysctl)` 补洞、`_dyld_get_all_image_infos` 探针，
+> 3.10.58 修正 `kern.procargs2` 的 mib 子选择器判断顺序、补齐 `$INODE64` 目录枚举变体与 `__getdirentries64`、
+> `NSFileManager` 枚举器逐项过滤）。
 > 本文只描述机制、维护方式与边界，不针对任何具体 App 写死行为。
 
 ---
@@ -221,6 +223,40 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
    `dyld_all_image_infos` 结构体的 `imageFilePath` 绕过所有镜像枚举钩子，若该命中出现再实现伪造过滤。
 5. **重入保护**：`FLEXingJBSCallerIsAppCode` 内 `gOrigDladdr` 调用期间加线程局部重入标志，
    防止 `dladdr` 内部回调被 hook 的 dyld API 造成无限递归。
+
+## 4.5 3.10.58：`kern.procargs2` 子选择器修正与 `$INODE64` 目录枚举补洞
+
+3.10.57 的途虎 / 农行 / 工行 trace 有两处关键事实：
+
+- `jbshield.c-hooks` 为 `installed=24 missing=_dyld_get_all_image_infos,dl_iterate_phdr`：这两个符号在 iOS
+  上并未导出，`missing=` 属正常，不是补洞失效；
+- 途虎 `crash.probe` 仍能探 `.jbroot-<hash>/usr/lib/TweakInject/*.plist` 与 `.thebootstrapped`，
+  说明 jbroot 哈希仍然泄漏；`crash.signal.ctx` 全为 `0xfa`（新增 `code=` 便于后续判断 `si_code`）。
+
+定位到两个互相独立的漏点：
+
+1. **`kern.procargs2` mib 判断顺序错误**：`sysctl` 钩子先判断 `name[1] == KERN_PROC`，而
+   `KERN_PROCARGS2` 是 `KERN_PROC` 的子选择器（mib = `{CTL_KERN, KERN_PROC, KERN_PROCARGS2, pid}`），
+   永远进不了 `FLEXingJBSScrubProcArgs` 分支（`syscall(SYS_sysctl)` 分支同样写错）。`unsetenv` 只改用户态
+   `environ` 数组，内核 `KERN_PROCARGS2` 读的是进程原始栈上的 argv/env 字符串，App 从这里仍能拿到
+   `JBROOT` / `DYLD_INSERT_LIBRARIES` 中的精确 jbroot 哈希；更糟的是通用分支把 procargs 字符缓冲区当成
+   `kinfo_proc` 数组去清 `P_TRACED` 位，会随机破坏原始字符串。修正为先判断 `name[2] == KERN_PROCARGS2`。
+2. **目录枚举变体漏钩**：现代 iOS SDK 编译的 App 调用 `readdir$INODE64` / `readdir_r$INODE64` /
+   `scandir$INODE64`，以及 libc 私有入口 `__getdirentries64`；只 hook 裸 `readdir` 拦不到，枚举
+   `/var/containers/Bundle/Application` 时 `.jbroot-<hash>` 目录项直接漏出。另外
+   `NSFileManager -enumeratorAtPath:` / `-enumeratorAtURL:` 之前只检查了根路径，逐项返回的结果未过滤。
+
+3.10.58 改动：
+
+- `sysctl` / `syscall(SYS_sysctl)` 的 `kern.procargs2` 分支顺序修正（`sysctl:kern.procargs2` /
+  `syscall:sysctl:kern.procargs2` 命中才可观测）；
+- 新增 `readdir$INODE64`、`readdir_r$INODE64`、`scandir$INODE64`、`__getdirentries64` 钩子；
+  `__getdirentries64` 在返回的 dirent 缓冲区就地压缩，移除隐藏条目并按压缩后的字节数返回，
+  不改动调用方传入的任何其他状态；同一地址的符号别名不重复 `MSHookFunction`；
+- `NSFileManager` 两个 enumerator 方法返回值包 `FLEXingJBSFilteredEnumerator` 代理：`-nextObject`
+  跳过越狱条目并调用 `skipDescendents`，`fileAttributes` / `directoryAttributes` / `level` /
+  `skipDescendents` 等目录枚举方法转发给被包装的 `NSDirectoryEnumerator`；
+- `crash.signal.ctx` 追加 `code=`（`siginfo.si_code`）。
 
 ## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 

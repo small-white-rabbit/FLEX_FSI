@@ -895,10 +895,11 @@ static void FLEXingCrashSignalHandler(int sig, siginfo_t *info, void *context) {
             faultSP = uc->uc_mcontext->__ss.__sp;
             hasContext = 1;
             char ctxLine[256];
-            snprintf(ctxLine, sizeof(ctxLine), "pc=0x%llx lr=0x%llx fp=0x%llx sp=0x%llx fault=0x%lx",
+            snprintf(ctxLine, sizeof(ctxLine), "pc=0x%llx lr=0x%llx fp=0x%llx sp=0x%llx fault=0x%lx code=%d",
                 (unsigned long long)faultPC, (unsigned long long)faultLR,
                 (unsigned long long)faultFP, (unsigned long long)faultSP,
-                (unsigned long)(info ? (uintptr_t)info->si_addr : 0));
+                (unsigned long)(info ? (uintptr_t)info->si_addr : 0),
+                (int)(info ? info->si_code : 0));
             FLEXingCrashWriteTimestampedLine("crash.signal.ctx", ctxLine);
         }
     }

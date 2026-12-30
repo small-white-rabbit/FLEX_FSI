@@ -3947,6 +3947,31 @@ def main() -> int:
           "inCallerCheck" in jb_m,
           "缺少 dyld_all_image_infos 探针或 FLEXingJBSCallerIsAppCode 重入保护")
 
+    # ── 3.10.58：kern.procargs2 mib 分支顺序修正 + $INODE64 目录枚举钩子 + NSFileManager 枚举器过滤 ──
+    check("name[2] == KERN_PROCARGS2" in jb_m and
+          "ctlName[2] == KERN_PROCARGS2" in jb_m and
+          "name[1] == KERN_PROCARGS2" not in jb_m and
+          "ctlName[1] == KERN_PROCARGS2" not in jb_m and
+          jb_m.find("name[2] == KERN_PROCARGS2") < jb_m.find("} else if (name[1] == KERN_PROC)") and
+          jb_m.find("ctlName[2] == KERN_PROCARGS2") < jb_m.find("} else if (ctlName[1] == KERN_PROC)"),
+          "sysctl/syscall 钩子未先判断 name[2]==KERN_PROCARGS2（KERN_PROCARGS2 是 KERN_PROC 的子选择器，按旧顺序永远进不了 scrub 分支，原始环境块继续泄漏 JBROOT/DYLD_*）")
+    check('FLEXING_JBS_HOOK_C("readdir$INODE64"' in jb_m and
+          'FLEXING_JBS_HOOK_C("readdir_r$INODE64"' in jb_m and
+          'FLEXING_JBS_HOOK_C("scandir$INODE64"' in jb_m and
+          'FLEXING_JBS_HOOK_C("__getdirentries64"' in jb_m and
+          "FLEXingJBSGetDirentries64" in jb_m and
+          "entry->d_reclen" in jb_m and
+          "memmove(bytes + written, bytes + offset, reclen)" in jb_m,
+          "目录枚举未挂 $INODE64 变体与 __getdirentries64（现代 SDK 编译的 App 调 readdir$INODE64，裸 readdir 钩子拦不到，.jbroot-<hash> 目录项直接漏出）")
+    check("FLEXingJBSFilteredEnumerator" in jb_m and
+          "initWithEnumerator:result urlMode:NO" in jb_m and
+          "initWithEnumerator:result urlMode:YES" in jb_m and
+          "- (id)nextObject" in jb_m and
+          "flexing_skipDescendentsOfEnumerator" in jb_m,
+          "NSFileManager enumeratorAtPath:/enumeratorAtURL: 返回值未包过滤枚举器（只检查根路径，逐项枚举仍会吐出 .jbroot-* 目录项）")
+    check("code=%d" in cfg_m and "info->si_code" in cfg_m,
+          "crash.signal.ctx 未记录 si_code（无法判断 SIGBUS 是坏地址跳转还是对齐/对象错误）")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 
