@@ -38,9 +38,13 @@ BOOL initialized = NO;
 id manager = nil;
 SEL show = nil;
 BOOL didAutoShowExplorer = NO;
+BOOL didNotifyJailbreakShieldAutoShowSkipped = NO;
 NSString *currentBundleIdentifier = nil;
 BOOL currentBundleAllowsFLEX = NO;
 BOOL currentBundleShouldAutoShow = NO;
+/// 3.10.59：本 App 是否打开了「越狱检测屏蔽」。打开时启动阶段不自动弹出 FLEX 面板
+/// （见 -[UIWindow becomeKeyWindow] 钩子里的说明）。
+BOOL currentBundleJailbreakShieldEnabled = NO;
 
 static NSHashTable *windowsWithGestures = nil;
 // 只有目标 App 的新模块启动完成后才在 UIView 热路径上做 L2/L3 规则匹配，
@@ -577,7 +581,18 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
     }
 
     BOOL isFLEXWindow = FLXWindowClass && [self isKindOfClass:FLXWindowClass()];
-    BOOL shouldAutoShow = !didAutoShowExplorer && !isSpringBoardProcess() && currentBundleAllowsFLEX && currentBundleShouldAutoShow;
+    // 3.10.59：开了「越狱检测屏蔽」的 App 启动时不自动弹出 FLEX 面板 —— 加固 / 风控 App
+    // 常把启动阶段凭空多出来的窗口（FLEX 窗口 level=1999、非宿主 UIWindow 子类）当作
+    // 注入 / 浮窗篡改证据。工行 3.10.58 trace：`autoShow=YES`，1.48s `flex.window.shown`
+    // → 7.5s 宿主窗口抢回 key → 7.9s 退后台 → 8.4s 进程无信号静默退出；同一版本农行
+    // `autoShow=NO` 全程正常。屏蔽开关打开时不抢启动窗口，仍可用状态栏长按 / 手势调出面板。
+    BOOL jbShieldAutoShowBlocked = currentBundleShouldAutoShow && currentBundleJailbreakShieldEnabled;
+    if (jbShieldAutoShowBlocked && !didNotifyJailbreakShieldAutoShowSkipped) {
+        didNotifyJailbreakShieldAutoShowSkipped = YES;
+        FLEXingTraceLaunch(@"flex.autoshow.skipped", @"jbShield=YES");
+    }
+    BOOL shouldAutoShow = !didAutoShowExplorer && !isSpringBoardProcess() && currentBundleAllowsFLEX &&
+        currentBundleShouldAutoShow && !jbShieldAutoShowBlocked;
 
     if (shouldAutoShow && !isFLEXWindow && manager && show) {
         didAutoShowExplorer = YES;
@@ -929,6 +944,7 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     // 即使未启用 FLEX、未授权规则，也必须进入 installer 在 %ctor 最早期武装屏蔽钩子。
     BOOL currentBundleAllowsJailbreakShield =
         FLEXingIsJailbreakShieldEnabledForBundle(currentBundleIdentifier);
+    currentBundleJailbreakShieldEnabled = currentBundleAllowsJailbreakShield;
 
     FLEXingTraceLaunch(@"settings",
         [NSString stringWithFormat:@"prefs=%@ exists=%@ enabled=%@ patches=%@ admitted=%@ admitReason=%@ autoShow=%@ adSkipFallback=%@ jbShield=%@",

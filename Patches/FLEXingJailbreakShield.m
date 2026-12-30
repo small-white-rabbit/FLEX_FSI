@@ -372,6 +372,127 @@ static __thread FLEXingJBSPhdrCallbackFn gJBSPhdrCbStack[4];
 static __thread int gJBSPhdrCbDepth = 0;
 static CFDictionaryRef gJBSProxyEmptySettings = NULL;
 
+// ─── 3.10.59 镜像伪装「封面表」──────────────────────────────────────────────
+// 3.10.55–3.10.58 把所有隐藏镜像的 `_dyld_get_image_name` 一律替成同一个 Foundation 路径，
+// header / slide 也全指向同一个「无害镜像」。加固 SDK 只要检查「镜像名是否重复 / 名字与
+// header 里的 LC_ID_DYLIB 是否对得上 / 两个 index 是否拿到同一个 header」就能反推被 hook。
+// 这里启动时从真实系统库（/usr/lib、/System/Library 下、非隐藏）挑一组不同的「封面」，
+// 隐藏镜像按 index 取模分配：名字、header、slide 三者始终来自同一个真实系统镜像，且
+// 不同 index 尽量落到不同封面。无封面可用时仍退回旧的无害单例。
+#define FLEXING_JBS_COVER_MAX 16
+typedef struct {
+    char *name;
+    const void *header;
+    intptr_t slide;
+} FLEXingJBSCoverImage;
+static FLEXingJBSCoverImage gJBSCoverImages[FLEXING_JBS_COVER_MAX];
+static int gJBSCoverImageCount = 0;
+
+static int FLEXingJBSCoverSlotForIndex(uint32_t index) {
+    int count = __atomic_load_n(&gJBSCoverImageCount, __ATOMIC_ACQUIRE);
+    if (count <= 0) return -1;
+    return (int)(index % (uint32_t)count);
+}
+
+static const char * _Nullable FLEXingJBSCoverNameForIndex(uint32_t index) {
+    int slot = FLEXingJBSCoverSlotForIndex(index);
+    return slot >= 0 ? gJBSCoverImages[slot].name : NULL;
+}
+
+static const void * _Nullable FLEXingJBSCoverHeaderForIndex(uint32_t index) {
+    int slot = FLEXingJBSCoverSlotForIndex(index);
+    return slot >= 0 ? gJBSCoverImages[slot].header : NULL;
+}
+
+static intptr_t FLEXingJBSCoverSlideForIndex(uint32_t index) {
+    int slot = FLEXingJBSCoverSlotForIndex(index);
+    return slot >= 0 ? gJBSCoverImages[slot].slide : 0;
+}
+
+// 崩溃处理器内不得做 ObjC 日志：进程退出类钩子在信号上下文里触发时直接跳过。
+static int FLEXingJBSInCrashContext(void) {
+    return FLEXingCrashHandlerIsActive();
+}
+
+// ─── 3.10.59 进程静默退出取证 ───────────────────────────────────────────────
+// 工行 3.10.58 trace 跑到 8.382s 后没有任何 crash.signal / crash.exception 行就没了：
+// 不是内存崩溃，而是进程自己 exit()/_exit()/abort()/kill(self)/raise() 或被自己 kill。
+// 这里记录调用方镜像 + 偏移 + 前几帧，用来区分「App 风控判定后主动退出」与「被系统杀掉」。
+typedef void (*FLEXingJBSExitFn)(int);
+typedef void (*FLEXingJBSAbortFn)(void);
+typedef int (*FLEXingJBSKillFn)(pid_t, int);
+typedef int (*FLEXingJBSRaiseFn)(int);
+extern int backtrace(void **buffer, int size) __attribute__((weak_import));
+
+static FLEXingJBSExitFn gOrigExit = NULL;
+static FLEXingJBSExitFn gOrigUnderscoreExit = NULL;
+static FLEXingJBSAbortFn gOrigAbort = NULL;
+static FLEXingJBSKillFn gOrigKill = NULL;
+static FLEXingJBSRaiseFn gOrigRaise = NULL;
+static int gJBSDeathLogCount = 0;
+
+static void FLEXingJBSLogProcDeath(const char *fn, const char *argText, void *caller) {
+    if (FLEXingJBSInCrashContext()) return;
+    static __thread int inDeathLog = 0;
+    if (inDeathLog) return;
+    if (__atomic_load_n(&gJBSDeathLogCount, __ATOMIC_RELAXED) >= 12) return;
+    inDeathLog = 1;
+    char detail[512];
+    Dl_info info;
+    const char *image = "?";
+    unsigned long offset = 0;
+    if (caller && gOrigDladdr && gOrigDladdr(caller, &info) && info.dli_fname) {
+        const char *base = strrchr(info.dli_fname, '/');
+        image = base ? base + 1 : info.dli_fname;
+        offset = (unsigned long)((uintptr_t)caller - (uintptr_t)info.dli_fbase);
+    }
+    int len = snprintf(detail, sizeof(detail), "fn=%s %s caller=%s+0x%lx",
+                       fn ? fn : "?", argText ? argText : "", image, offset);
+    if (backtrace) {
+        void *frames[8];
+        int n = backtrace(frames, 8);
+        for (int i = 0; i < n && i < 6; i++) {
+            if (len <= 0 || (size_t)len >= sizeof(detail) - 32) break;
+            len += snprintf(detail + len, sizeof(detail) - (size_t)len,
+                            " #%d=0x%lx", i, (unsigned long)(uintptr_t)frames[i]);
+        }
+    }
+    __atomic_fetch_add(&gJBSDeathLogCount, 1, __ATOMIC_RELAXED);
+    FLEXingTraceLaunch(@"jbshield.procdeath", [NSString stringWithUTF8String:detail] ?: @"");
+    inDeathLog = 0;
+}
+
+static void FLEXingJBSExit(int status) {
+    FLEXingJBSLogProcDeath("exit", [[NSString stringWithFormat:@"status=%d", status] UTF8String],
+                           __builtin_return_address(0));
+    if (gOrigExit) gOrigExit(status);
+    if (gOrigUnderscoreExit) gOrigUnderscoreExit(status);
+    syscall(SYS_exit, status);
+}
+static void FLEXingJBSExitFast(int status) {
+    FLEXingJBSLogProcDeath("_exit", [[NSString stringWithFormat:@"status=%d", status] UTF8String],
+                           __builtin_return_address(0));
+    if (gOrigUnderscoreExit) gOrigUnderscoreExit(status);
+    if (gOrigExit) gOrigExit(status);
+    syscall(SYS_exit, status);
+}
+static void FLEXingJBSAbort(void) {
+    FLEXingJBSLogProcDeath("abort", "", __builtin_return_address(0));
+    if (gOrigAbort) gOrigAbort();
+    if (gOrigUnderscoreExit) gOrigUnderscoreExit(134);
+    syscall(SYS_exit, 134);
+}
+static int FLEXingJBSKill(pid_t pid, int sig) {
+    FLEXingJBSLogProcDeath("kill", [[NSString stringWithFormat:@"pid=%d sig=%d", (int)pid, sig] UTF8String],
+                           __builtin_return_address(0));
+    return gOrigKill ? gOrigKill(pid, sig) : -1;
+}
+static int FLEXingJBSRaise(int sig) {
+    FLEXingJBSLogProcDeath("raise", [[NSString stringWithFormat:@"sig=%d", sig] UTF8String],
+                           __builtin_return_address(0));
+    return gOrigRaise ? gOrigRaise(sig) : -1;
+}
+
 // ── open / openat：越狱路径直接 ENOENT ──────────────────────────────────────
 static int FLEXingJBSOpen(const char *path, int oflag, ...) {
     mode_t mode = 0;
@@ -485,7 +606,8 @@ static const char *FLEXingJBSDyldGetImageName(uint32_t index) {
     const char *name = gOrigDyldGetImageName ? gOrigDyldGetImageName(index) : NULL;
     if (name && FLEXingJBSIsActive() && FLEXingJBSCImageHidden(name)) {
         FLEXingJBProbeRecordHit(FLEXingJBProbeKindImage, name);
-        return "/System/Library/Frameworks/Foundation.framework/Foundation";
+        const char *cover = FLEXingJBSCoverNameForIndex(index);
+        return cover ? cover : "/System/Library/Frameworks/Foundation.framework/Foundation";
     }
     return name;
 }
@@ -520,6 +642,8 @@ static const void *FLEXingJBSDyldGetImageHeader(uint32_t index) {
     if (!FLEXingJBSCallerIsAppCode(__builtin_return_address(0))) return header;
     const char *name = gOrigDyldGetImageName ? gOrigDyldGetImageName(index) : NULL;
     if (name && FLEXingJBSCImageHidden(name)) {
+        const void *cover = FLEXingJBSCoverHeaderForIndex(index);
+        if (cover) return cover;
         const void *benign = __atomic_load_n(&gJBSBenignImageHeader, __ATOMIC_ACQUIRE);
         return benign ? benign : header;
     }
@@ -535,9 +659,13 @@ static intptr_t FLEXingJBSDyldGetImageSlide(uint32_t index) {
     if (!FLEXingJBSIsActive() || !gOrigDyldGetImageHeader) return slide;
     if (!FLEXingJBSCallerIsAppCode(__builtin_return_address(0))) return slide;
     const char *name = gOrigDyldGetImageName ? gOrigDyldGetImageName(index) : NULL;
-    if (name && FLEXingJBSCImageHidden(name) &&
-        __atomic_load_n(&gJBSBenignImageHeader, __ATOMIC_ACQUIRE) != NULL) {
-        return __atomic_load_n(&gJBSBenignImageSlide, __ATOMIC_ACQUIRE);
+    if (name && FLEXingJBSCImageHidden(name)) {
+        if (FLEXingJBSCoverHeaderForIndex(index) != NULL) {
+            return FLEXingJBSCoverSlideForIndex(index);
+        }
+        if (__atomic_load_n(&gJBSBenignImageHeader, __ATOMIC_ACQUIRE) != NULL) {
+            return __atomic_load_n(&gJBSBenignImageSlide, __ATOMIC_ACQUIRE);
+        }
     }
     return slide;
 }
@@ -938,6 +1066,33 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
             (FLEXingJBSDyldGetImageSlideFn)FLEXingResolveSymbol("_dyld_get_image_vmaddr_slide");
         if (countFn && nameFn && headerFn) {
             uint32_t total = countFn();
+            // 3.10.59：先挑一组互不相同的真实系统库作为隐藏镜像的「封面」（name/header/slide
+            // 来自同一个真实镜像），隐藏镜像按 index 取模分配，避免「8 个镜像同名 Foundation、
+            // header 全指同一个地址」被加固 SDK 反推是伪装。
+            int covers = 0;
+            for (uint32_t i = 1; i < total && covers < FLEXING_JBS_COVER_MAX; i++) {
+                const char *name = nameFn(i);
+                if (!name || name[0] != '/') continue;
+                if (FLEXingJBSCImageHidden(name)) continue;
+                if (!strstr(name, "/usr/lib/") && !strstr(name, "/System/Library/")) continue;
+                if (!headerFn(i)) continue;
+                int duplicate = 0;
+                for (int c = 0; c < covers; c++) {
+                    if (gJBSCoverImages[c].name && strcmp(gJBSCoverImages[c].name, name) == 0) {
+                        duplicate = 1;
+                        break;
+                    }
+                }
+                if (duplicate) continue;
+                char *copy = strdup(name);
+                if (!copy) continue;
+                gJBSCoverImages[covers].name = copy;
+                gJBSCoverImages[covers].header = headerFn(i);
+                gJBSCoverImages[covers].slide = slideFn ? slideFn(i) : 0;
+                covers++;
+            }
+            __atomic_store_n(&gJBSCoverImageCount, covers, __ATOMIC_RELEASE);
+
             for (uint32_t i = 1; i < total; i++) {
                 const char *name = nameFn(i);
                 if (!name) continue;
@@ -986,6 +1141,12 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXING_JBS_HOOK_C("_NSGetEnviron", FLEXingJBSNSGetEnviron, gOrigNSGetEnviron);
     FLEXING_JBS_HOOK_C("scandir", FLEXingJBSScandir, gOrigScandir);
     FLEXING_JBS_HOOK_C("scandir$INODE64", FLEXingJBSScandir, gOrigScandir64);
+    // 3.10.59：进程静默退出取证（exit/_exit/abort/kill/raise 先记调用方与栈帧再转发）。
+    FLEXING_JBS_HOOK_C("exit", FLEXingJBSExit, gOrigExit);
+    FLEXING_JBS_HOOK_C("_exit", FLEXingJBSExitFast, gOrigUnderscoreExit);
+    FLEXING_JBS_HOOK_C("abort", FLEXingJBSAbort, gOrigAbort);
+    FLEXING_JBS_HOOK_C("kill", FLEXingJBSKill, gOrigKill);
+    FLEXING_JBS_HOOK_C("raise", FLEXingJBSRaise, gOrigRaise);
 #undef FLEXING_JBS_HOOK_C
 
     FLEXingTraceLaunch(@"jbshield.c-hooks",
@@ -1176,6 +1337,28 @@ static NSString * _Nullable FLEXingJBSAlertViewText(id alertView, const char *se
     if (!alertView || !selector || ![alertView respondsToSelector:selector]) return nil;
     id value = ((id (*)(id, SEL))objc_msgSend)(alertView, selector);
     return [value isKindOfClass:NSString.class] ? (NSString *)value : nil;
+}
+
+/// 3.10.59：没被吞掉的 UIAlertController 弹一次记一行 `jbshield.alert.seen`
+/// （宿主类 + 标题 + 正文，最多 6 条）。工行 trace 里 `alert=0` 但进程 8.4s 静默退出，
+/// 分不清「没弹窗直接 exit」还是「弹了带风险文案的弹窗但关键词没命中」，先记原文再谈吞不吞。
+static int gJBSAlertSeenCount = 0;
+
+static void FLEXingJBSLogAlertSeen(id presenter, id presented) {
+    if (FLEXingJBSInCrashContext() || !presented) return;
+    static __thread int inAlertSeen = 0;
+    if (inAlertSeen) return;
+    NSString *presenterClass = NSStringFromClass(object_getClass(presenter)) ?: @"";
+    if ([presenterClass hasPrefix:@"FLEX"]) return;
+    if (__atomic_load_n(&gJBSAlertSeenCount, __ATOMIC_RELAXED) >= 6) return;
+    inAlertSeen = 1;
+    UIAlertController *alert = (UIAlertController *)presented;
+    NSString *line = [NSString stringWithFormat:@"%@ | %@ | %@", presenterClass,
+                      alert.title ?: @"", alert.message ?: @""];
+    if (line.length > 200) line = [line substringToIndex:200];
+    __atomic_fetch_add(&gJBSAlertSeenCount, 1, __ATOMIC_RELAXED);
+    FLEXingTraceLaunch(@"jbshield.alert.seen", line);
+    inAlertSeen = 0;
 }
 
 static void FLEXingJBSInstallObjCHooksLocked(void) {
@@ -1610,6 +1793,9 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
                 FLEXingTraceLaunch(@"jbshield.alert.swallowed", @"jailbreak alert suppressed");
                 return;
             }
+            if (FLEXingJBSIsActive() && [presented isKindOfClass:UIAlertController.class]) {
+                FLEXingJBSLogAlertSeen(selfObj, presented);
+            }
             ((void (*)(id, SEL, id, BOOL, id))gJBSOrigPresentViewController)(selfObj, sel, presented, animated, completion);
         });
         FLEXingJBSInstallMethodHookLocked(vcClass, NSStringFromSelector(sel), replacement);
@@ -1708,12 +1894,19 @@ extern char **environ;
 // 直接读 environ 符号）才拿得到。JBROOT 留在物理环境里就是活的泄露源；getenv 钩子自
 // 3.10.54 起本来就对 JBROOT 返回 NULL，roothide 的 jbroot() 在 dyld 加载期已缓存好根路径，
 // 运行期物理删除不再影响它。
+// 3.10.59：unsetenv 只摘掉用户态 environ 指针数组里的条目，exec 时内核保存在进程栈顶的
+// 原始 "NAME=VALUE" 字符串还在内存里；`sysctl {CTL_KERN, KERN_PROC, KERN_PROCARGS2, pid}`
+// 返回的正是这段用户栈内存 —— 加固 SDK 用内联 svc 直调（绕过 sysctl/syscall 钩子）仍能
+// 读到 JBROOT / DYLD_INSERT_LIBRARIES 里的精确 jbroot 哈希。这里在 unsetenv 之前把命中
+// 探针的条目原地覆写为不含 '=' 的 'x' 填充（长度不变、不动 argv、不动其它变量），
+// 从源头抹掉内核仍可读到的副本。
 static void FLEXingJBSSanitizeProcessEnvironment(void) {
     if (!environ) return;
     char names[32][128];
+    char *rawEntries[32];
     int count = 0;
     for (char **cursor = environ; *cursor && count < 32; cursor++) {
-        const char *entry = *cursor;
+        char *entry = *cursor;
         const char *eq = strchr(entry, '=');
         if (!eq) continue;
         size_t length = (size_t)(eq - entry);
@@ -1723,7 +1916,13 @@ static void FLEXingJBSSanitizeProcessEnvironment(void) {
         name[length] = '\0';
         if (!FLEXingJBProbeEnvShouldHide(name)) continue;
         snprintf(names[count], sizeof(names[count]), "%s", name);
+        rawEntries[count] = entry;
         count++;
+    }
+    for (int i = 0; i < count; i++) {
+        char *entry = rawEntries[i];
+        size_t total = strlen(entry);
+        if (total > 0) memset(entry, 'x', total);
     }
     for (int i = 0; i < count; i++) unsetenv(names[i]);
 }
@@ -1762,6 +1961,45 @@ static void FLEXingJBSBuildFilteredEnviron(void) {
     }
     filtered[written] = NULL;
     __atomic_store_n(&gJBSFilteredEnviron, filtered, __ATOMIC_RELEASE);
+}
+
+// 3.10.59 自检：用原始 sysctl（绕过自家钩子）读一次 kern.procargs2，统计其中仍以
+// "NAME=VALUE" 形式出现的探针环境变量个数。返回 >0 说明内核可见的原始栈字符串仍带
+// JBROOT / DYLD_*（原地覆写没生效或被别的路径重新写回），返回 -1 表示取不到。
+static int FLEXingJBSAuditNativeProcArgsLeak(void) {
+    if (!gOrigSysctl) return -1;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROCARGS2, 0};
+    mib[3] = getpid();
+    size_t size = 0;
+    if (gOrigSysctl(mib, 4, NULL, &size, NULL, 0) != 0 || size == 0) return -1;
+    if (size > 64 * 1024) size = 64 * 1024;
+    char *buffer = (char *)malloc(size);
+    if (!buffer) return -1;
+    int leaks = 0;
+    if (gOrigSysctl(mib, 4, buffer, &size, NULL, 0) == 0 && size > sizeof(int) + 1) {
+        size_t pos = sizeof(int);
+        while (pos < size) {
+            size_t start = pos;
+            while (pos < size && buffer[pos] != '\0') pos++;
+            size_t length = pos - start;
+            if (length > 1) {
+                size_t probeLimit = length < 127 ? length : 127;
+                const char *eq = (const char *)memchr(buffer + start, '=', probeLimit);
+                if (eq) {
+                    size_t nameLength = (size_t)(eq - (buffer + start));
+                    if (nameLength > 0 && nameLength < 127) {
+                        char name[128];
+                        memcpy(name, buffer + start, nameLength);
+                        name[nameLength] = '\0';
+                        if (FLEXingJBProbeEnvShouldHide(name)) leaks++;
+                    }
+                }
+            }
+            pos++;
+        }
+    }
+    free(buffer);
+    return leaks;
 }
 
 #pragma mark - 对外接口
@@ -1814,6 +2052,10 @@ static void FLEXingJBSBuildFilteredEnviron(void) {
         FLEXingJBSSanitizeProcessEnvironment();
         FLEXingJBSBuildFilteredEnviron();
         FLEXingJBSInstallExtraCHooksIfNeeded();
+        int rawLeaks = FLEXingJBSAuditNativeProcArgsLeak();
+        FLEXingTraceLaunch(@"jbshield.audit",
+            [NSString stringWithFormat:@"procargsLeak=%d imageCovers=%d",
+                rawLeaks, __atomic_load_n(&gJBSCoverImageCount, __ATOMIC_ACQUIRE)]);
         FLEXingJBSScheduleHitReport();
     }
 

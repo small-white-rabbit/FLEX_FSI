@@ -10,7 +10,9 @@
 > 3.10.57 为 `FLEXingResolveSymbol` 增加共享缓存库句柄兜底（`dl_iterate_phdr` 终于装上）、崩溃现场补
 > `crash.signal.ctx` 寄存器与 `crash.walk.frame` 帧指针回溯、`syscall(SYS_sysctl)` 补洞、`_dyld_get_all_image_infos` 探针，
 > 3.10.58 修正 `kern.procargs2` 的 mib 子选择器判断顺序、补齐 `$INODE64` 目录枚举变体与 `__getdirentries64`、
-> `NSFileManager` 枚举器逐项过滤）。
+> `NSFileManager` 枚举器逐项过滤，3.10.59 引入镜像伪装「封面表」、environ 原地覆写与 `kern.procargs2` 自检、
+> 进程退出取证（`exit`/`_exit`/`abort`/`kill`/`raise`）、未吞弹窗记录 `jbshield.alert.seen`、以及屏蔽开启时
+> 抑制启动自动弹出 FLEX 面板）。
 > 本文只描述机制、维护方式与边界，不针对任何具体 App 写死行为。
 
 ---
@@ -57,7 +59,7 @@
 | 写入测试 | 往 `/private/jailbreak.txt`、`/private/vstb_writable_check`、`/private/masbog.txt` 等写文件成功即判越狱 | 写入路径命中隐藏表即失败（返回 `NO` / 抛错） | 同上 + C 层过滤表 | `path` |
 | 环境变量 | `getenv` / `NSProcessInfo.environment` 检查 `DYLD_INSERT_LIBRARIES`、`JB_*`、`_MSSafeMode`、`SHELL` 等 | 统一走 `FLEXingJBProbeEnvShouldHide`：前缀 `DYLD_` / `JB_` + 精确名 `JBROOT`、`_MSSafeMode`、`_SafeMode`、`ROOTHIDE`、`ROOTLESS`、`SHELL` | `FLEXingHookedGetenv`、`NSProcessInfo -environment` 钩子 | `env` |
 | URL Scheme | `canOpenURL:` / `openURL:` 探测 `cydia://`、`sileo://`、`filza://`、`ifile://`、`activator://` 等 | 命中隐藏 Scheme 返回 `NO`，`openURL:options:completionHandler:` 吞掉并回调 `NO` | `UIApplication` 钩子 + `FLEXingJailbreakShieldHiddenSchemes` | `scheme` |
-| dyld / ObjC 镜像枚举 | `_dyld_get_image_name`、`objc_copyImageNames` 查找越狱 dylib | 命中镜像词返回同名占位系统库（Foundation）或从列表过滤；**不改索引 / 计数** | `FLEXingJBSDyldGetImageName`、`FLEXingJBSCopyImageNames` | `image` |
+| dyld / ObjC 镜像枚举 | `_dyld_get_image_name`、`objc_copyImageNames` 查找越狱 dylib | 命中镜像词返回真实系统库「封面」名（3.10.59 起按 index 从封面表取，name/header/slide 来自同一系统镜像）或从列表过滤；**不改索引 / 计数** | `FLEXingJBSDyldGetImageName`、`FLEXingJBSCopyImageNames` | `image` |
 | 调试 / 沙盒行为 | `sysctl` 查 `P_TRACED`、`statfs("/")` 看根分区可写、`fork()` | 清掉 `P_TRACED`；根分区补 `MNT_RDONLY`；`fork` 返回 `EPERM` | `FLEXingJBSSysctl`、`FLEXingJBSStatfs`、`FLEXingJBSFork` | `runtime` |
 | 命令执行探测 | `system` / `popen` 执行 `ls /bin/bash` 等 | 一律按失败返回（`-1` / `NULL`，`EPERM`） | `FLEXingJBSSystem`、`FLEXingJBSPopen` | `runtime` |
 | 代理 / VPN 检测 | `CFNetworkCopySystemProxySettings`、`NSURLSessionConfiguration.connectionProxyDictionary` | 返回预建空 CFDictionary（`CFRetain` 所有权正确）/ `nil` | `FLEXingJBSCopySystemProxySettings`、`connectionProxyDictionary` 钩子 | `proxy` |
@@ -258,6 +260,49 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
   `skipDescendents` 等目录枚举方法转发给被包装的 `NSDirectoryEnumerator`；
 - `crash.signal.ctx` 追加 `code=`（`siginfo.si_code`）。
 
+## 4.6 3.10.59：镜像封面表、environ 原地覆写与退出取证
+
+3.10.58 的三份 trace（农行正常、工行闪退、途虎闪退）给出的关键事实：
+
+- **农行**（`autoShow=NO`，全程存活）：`jbshield.c-hooks installed=25`，`jbshield.alert.swallowed`，
+  `jbshield.hits total=1233 path=481(.thebootstrapped) env=54 image=226 proxy=207 alert=1 runtime=264`，
+  说明屏蔽本身工作正常，且没有自动弹出 FLEX 面板；
+- **工行**（`autoShow=YES`）：1.49s `flex.window.shown key=NO top=47.0 level=1999`（FLEX 面板在启动阶段就
+  成为窗口），7.5s `flex.key.stolen`，7.9s 退后台，8.4s `pageslot.stable` 后进程消失，**没有任何
+  `crash.signal` / `crash.exception` 行** —— 不是内存崩溃，而是进程自己退出（或风控触发主动退出）；
+- **途虎**：仍 SIGBUS 跳 `0xfa`，`crash.probe` 仍能列出精确 `.jbroot-21BD8F4D03E55CE4/usr/lib/TweakInject/*.plist`
+  与 `.thebootstrapped`，且 `autoShow` 为上次冷启动未到稳定点后的 `pageslot.downgrade`（整页广告位接管被停用）。
+
+3.10.59 改动：
+
+1. **镜像「封面表」**：此前所有隐藏镜像的 `_dyld_get_image_name` 统一返回
+   `/System/Library/Frameworks/Foundation.framework/Foundation`，`_dyld_get_image_header` / `slide`
+   也全指向同一个无害镜像 —— 加固 SDK 检查「镜像名重复 / 名字与 header 的 `LC_ID_DYLIB` 不符 / 两个 index
+   拿到同一个 header」即可反推 hook。武装时从真实系统库（`/usr/lib/`、`/System/Library/` 下、非隐藏、不重名）
+   挑最多 16 个封面，隐藏镜像按 index 取模分配，name / header / slide 三者始终来自**同一个真实镜像**；
+   无封面可用时退回原有单例无害镜像。`jbshield.audit` 输出 `imageCovers=<封面数>`。
+2. **environ 原地覆写**：`unsetenv` 只摘掉用户态 `environ` 数组里的条目，内核 `kern.procargs2` 读取的原始
+   栈字符串仍然在内存里（内联 `svc` 直调 `sysctl` 可绕过钩子）。脱敏时在读条目阶段记住指针，`unsetenv`
+   之前把命中条目整条 `memset(entry, 'x', strlen(entry))`（长度不变、不动 argv 与其它变量）。
+   新增 `FLEXingJBSAuditNativeProcArgsLeak`：用 `gOrigSysctl`（绕开自家钩子）读一次 `kern.procargs2`，统计仍以
+   `NAME=VALUE` 形式出现的探针环境项数，`jbshield.audit` 输出 `procargsLeak=<N>`（`>0` 表示仍有残留，`-1` 取不到）。
+3. **共享缓存库路径补全**：`FLEXingResolveSymbol` 的 `kSharedCacheLibs` 追加
+   `/usr/lib/system/libdyld.dylib`（iOS 共享缓存中 libdyld 的安装名），让 `dl_iterate_phdr` /
+   `_dyld_get_all_image_infos` 能解析到。
+4. **进程退出取证**：新增 `exit` / `_exit` / `abort` / `kill` / `raise` 钩子，转发前写 `jbshield.procdeath`
+   （`fn=… caller=<镜像>+0x<偏移> #0=… #1=…`，最多 12 条，含前 6 帧）。崩溃处理器内 `gFLEXingCrashHandling`
+   为真时（含 `raise(sig)` 重发信号）跳过记录，直接转发。用于区分「App 风控主动 `exit()`」与「被系统杀」。
+   `FLEXingConfig` 新增 `FLEXingCrashHandlerIsActive()` 供跨模块判断。
+5. **未吞弹窗记录**：`UIViewController -presentViewController:` 未吞掉的 `UIAlertController` 写
+   `jbshield.alert.seen`（`presenterClass | title | message`，截断 200 字符，最多 6 条，跳过 `FLEX*` 类 presenter）。
+6. **启动自动面板抑制**：`Tweak.xm` 在 `-[UIWindow becomeKeyWindow]` 的自动展示分支增加
+   `currentBundleJailbreakShieldEnabled` 判断 —— 开了「越狱检测屏蔽」的 App 启动阶段不再自动弹出 FLEX 面板
+   （写 `flex.autoshow.skipped`），状态栏长按 / 手势仍可调出。依据：农行 `autoShow=NO` 正常、工行 `autoShow=YES`
+   1.49s 就被检测到 level=1999 的额外窗口后静默退出。
+
+注：途虎 trace 首行 `pageslot.downgrade` 表示上一轮冷启动没有走到 `pageslot.stable`，整页广告位接管已自动停用；
+它与闪退的因果关系仍需下一轮 trace（`crash.signal.ctx` / `crash.probe` / `jbshield.audit`）区分。
+
 ## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
@@ -277,7 +322,10 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 - 进程内诊断字典（`-[FLEXingJailbreakShield diagnostics]`）包含 `enabled`、`bundle`、`hooks`、
   `cPathFilterActive`、`hits`（按 kind 的 `{count, sample}`）与 `hitSummary`。
 - 启动 trace 相关事件：`jbshield.start`（`bundle=… objcHooks=N cPathFilter=YES/NO`）、`jbshield.c-hooks`
-  （`MSHookFunction` 不可用时降级为仅 ObjC 钩子）、`jbshield.alert.swallowed`、`jbshield.stop`、`jbshield.hits`。
+  （`MSHookFunction` 不可用时降级为仅 ObjC 钩子）、`jbshield.audit`（3.10.59，`procargsLeak=… imageCovers=…`）、
+  `jbshield.procdeath`（3.10.59，`exit`/`_exit`/`abort`/`kill`/`raise` 调用方与栈帧）、
+  `jbshield.alert.seen`（3.10.59，未吞掉的弹窗原文）、`jbshield.alert.swallowed`、`flex.autoshow.skipped`
+  （3.10.59，屏蔽开启跳过启动自动面板）、`jbshield.stop`、`jbshield.hits`。
 
 ---
 
@@ -310,9 +358,10 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
   也不会隐藏 FLEXing 自身以外的第三方注入库的真实行为。
 - 隐藏路径 / 目录项过滤按子串匹配；如某个 App 的正常资源名恰好包含专有探针词（如 `zebra`），该文件也会被隐藏，
   可把对应词从探针表移除或在自定义路径里规避。
-- 镜像名伪装只替换名字（返回同名系统库占位），不改变 dyld 的镜像索引 / 计数；App 自身调用
-  `_dyld_get_image_header` / `_dyld_get_image_vmaddr_slide` 时隐藏镜像成对返回无害系统镜像的 header 与
+- 镜像名伪装只替换名字（3.10.59 起返回封面表中的真实系统库名），不改变 dyld 的镜像索引 / 计数；App 自身调用
+  `_dyld_get_image_header` / `_dyld_get_image_vmaddr_slide` 时隐藏镜像成对返回同一封面镜像的 header 与
   slide，系统库（libunwind / backtrace / dyld 内部）仍拿真实值，避免误伤栈展开与符号化。
+  封面数量最多 16 个（`imageCovers=`），隐藏镜像多于封面时会出现重名，但 name/header/slide 始终自洽。
 - 弹窗关键词过滤仅针对文本包含风险类关键词的 `UIAlertController` / `UIAlertView`，且不吞 FLEXing 自己的弹窗。
 - 开关关闭 / 撤销授权时只还原 ObjC 方法 IMP；C 层 `MSHookFunction` 钩子保留但受 `gJBSActive` 原子标志门禁，
   过滤表按 `reload` 结果回落为仅扩展包画像。
@@ -331,4 +380,4 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 - `FLEXingManager/FLEXingAppSettingsViewController.m`
 - `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
 - `FLEXingManager/FLEXingUsageViewController.m`
-- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯断言组）
+- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯 + 3.10.58 枚举补洞与 procargs2 修正 + 3.10.59 封面表 / 退出取证 / 自动面板抑制断言组）

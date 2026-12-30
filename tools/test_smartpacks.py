@@ -3972,6 +3972,48 @@ def main() -> int:
     check("code=%d" in cfg_m and "info->si_code" in cfg_m,
           "crash.signal.ctx 未记录 si_code（无法判断 SIGBUS 是坏地址跳转还是对齐/对象错误）")
 
+    # ── 3.10.59：镜像伪装封面表 + libdyld 共享缓存路径 + environ 原地覆写/procargs 自检 + 退出取证 + alert.seen + autoShow 抑制 ──
+    check("FLEXING_JBS_COVER_MAX" in jb_m and
+          "FLEXingJBSCoverNameForIndex" in jb_m and
+          "FLEXingJBSCoverHeaderForIndex" in jb_m and
+          "FLEXingJBSCoverSlideForIndex" in jb_m and
+          "gJBSCoverImageCount" in jb_m and
+          "const char *cover = FLEXingJBSCoverNameForIndex(index);" in jb_m and
+          "const void *cover = FLEXingJBSCoverHeaderForIndex(index);" in jb_m and
+          "return FLEXingJBSCoverSlideForIndex(index);" in jb_m,
+          "隐藏镜像仍全部伪装成同一个 Foundation / 同一个 header（镜像名重复 + 名字与 LC_ID_DYLIB 不符即可被反推 hook），缺少按 index 分配的真实系统库封面表")
+    check('"/usr/lib/system/libdyld.dylib"' in cfg_m and
+          "FLEXingCrashHandlerIsActive" in cfg_h and
+          "int FLEXingCrashHandlerIsActive(void)" in cfg_m,
+          "FLEXingResolveSymbol 未补 /usr/lib/system/libdyld.dylib（dl_iterate_phdr / _dyld_get_all_image_infos 仍 missing），或未导出崩溃上下文探测接口")
+    check("memset(entry, 'x', total)" in jb_m and
+          "rawEntries[count] = entry;" in jb_m and
+          "jbshield.audit" in jb_m and
+          "procargsLeak=%d imageCovers=%d" in jb_m and
+          "FLEXingJBSAuditNativeProcArgsLeak" in jb_m and
+          "KERN_PROCARGS2" in jb_m,
+          "脱敏只 unsetenv 未覆写原始 environ 字符串（kern.procargs2 仍可读到 JBROOT/DYLD_* 精确值），或缺少 procargsLeak 自检日志")
+    check('FLEXING_JBS_HOOK_C("exit", FLEXingJBSExit, gOrigExit)' in jb_m and
+          'FLEXING_JBS_HOOK_C("_exit", FLEXingJBSExitFast, gOrigUnderscoreExit)' in jb_m and
+          'FLEXING_JBS_HOOK_C("abort", FLEXingJBSAbort, gOrigAbort)' in jb_m and
+          'FLEXING_JBS_HOOK_C("kill", FLEXingJBSKill, gOrigKill)' in jb_m and
+          'FLEXING_JBS_HOOK_C("raise", FLEXingJBSRaise, gOrigRaise)' in jb_m and
+          "FLEXingJBSLogProcDeath" in jb_m and
+          "jbshield.procdeath" in jb_m and
+          "if (FLEXingJBSInCrashContext()) return;" in jb_m,
+          "缺少 exit/_exit/abort/kill/raise 退出取证钩子（工行 8.4s 无崩溃信号静默退出无法定位调用方；崩溃处理器内 raise 重发时也需跳过记录）")
+    check("jbshield.alert.seen" in jb_m and
+          "FLEXingJBSLogAlertSeen" in jb_m and
+          '@"%@ | %@ | %@"' in jb_m and
+          "NSStringFromClass(object_getClass(presenter))" in jb_m,
+          "未被吞掉的 UIAlertController 未记录 presenter/标题/正文（jbshield.alert.seen），无法判断工行是否弹过风险提示")
+    check("currentBundleJailbreakShieldEnabled" in tweak_m and
+          "currentBundleJailbreakShieldEnabled = currentBundleAllowsJailbreakShield;" in tweak_m and
+          "jbShieldAutoShowBlocked" in tweak_m and
+          "flex.autoshow.skipped" in tweak_m and
+          "currentBundleShouldAutoShow && !jbShieldAutoShowBlocked;" in tweak_m,
+          "Tweak.xm 未在越狱屏蔽开启时抑制启动自动弹出 FLEX 面板（工行 autoShow=YES 1.48s 弹出 level=1999 窗口，7.9s 退后台、8.4s 静默退出）")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 

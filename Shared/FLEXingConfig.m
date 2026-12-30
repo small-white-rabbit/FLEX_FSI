@@ -695,6 +695,10 @@ void *FLEXingResolveSymbol(const char *symbolName) {
     static const char * const kSharedCacheLibs[] = {
         "/usr/lib/libSystem.B.dylib",
         "/usr/lib/libdyld.dylib",
+        // 3.10.59：iOS 共享缓存里 libdyld 的安装名是 /usr/lib/system/libdyld.dylib；
+        // 3.10.57 只试了 /usr/lib/libdyld.dylib，途虎 / 农行 / 工行 3.10.58 trace 里
+        // dl_iterate_phdr 与 _dyld_get_all_image_infos 仍落在 missing= 里。
+        "/usr/lib/system/libdyld.dylib",
         "/usr/lib/libobjc.A.dylib",
         "/usr/lib/system/libsystem_c.dylib",
         "/usr/lib/system/libsystem_kernel.dylib",
@@ -944,6 +948,10 @@ static void FLEXingCrashSignalHandler(int sig, siginfo_t *info, void *context) {
     }
     raise(sig);
     gFLEXingCrashHandling = 0;
+}
+
+int FLEXingCrashHandlerIsActive(void) {
+    return gFLEXingCrashHandling ? 1 : 0;
 }
 
 static void FLEXingCrashExceptionHandler(NSException *exception) {
