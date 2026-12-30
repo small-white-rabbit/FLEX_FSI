@@ -47,6 +47,7 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Shared/FLEXingExternalAdLexicon.m \
 	Shared/FLEXingPackManager.m \
 	Shared/FLEXingRuleDisplayCell.m \
+	Patches/FLEXingNativeHook.m \
 	Patches/FLEXingRuleModel.m \
 	Patches/FLEXingTypeEncoding.m \
 	Patches/FLEXingRuleStore.m \
@@ -107,8 +108,14 @@ $(TWEAK_NAME)_FILES = Tweak.xm SpringBoard.xm Shared/FLEXingConfig.m \
 	Patches/FLEXingAICaptureViewController.m
 $(TWEAK_NAME)_FRAMEWORKS = UIKit Foundation CoreFoundation WebKit
 $(TWEAK_NAME)_CFLAGS += -fobjc-arc -w -IShared -IPatches
-# Link against libsubstrate (provided by ellekit on roothide) for MSHookMessageEx
-$(TWEAK_NAME)_LDFLAGS += -lsubstrate -lz
+# 3.10.45：不再强链接 libsubstrate（ellekit 在 roothide 下提供）。系统应用进程里
+# 越狱库路径可能不可见 / 不可加载，dylib 只要带一条解析不了的 LC_LOAD_DYLIB，dyld
+# 就会放弃整个 FLEXing.dylib，连 %ctor 的 ctor.reached 都进不来（注入诊断零记录）。
+# 现在 dylib 依赖只剩系统库；Logos %hook 注册引用的 MSHookMessageEx 由
+# Patches/FLEXingNativeHook.m 用 libobjc 原生 API 实现（与 AppFixGuard 同思路）。
+# -dead_strip_dylibs：即使 Theos 的 tweak.mk 仍默认追加 -lsubstrate，本 dylib 已不引用
+# 它的任何符号，链接器会把这条 LC_LOAD_DYLIB 直接剥掉，保证依赖只剩系统库。
+$(TWEAK_NAME)_LDFLAGS += -lz -Wl,-dead_strip_dylibs
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
@@ -225,6 +232,17 @@ before-package::
 before-package::
 	@if otool -L "$(THEOS_STAGING_DIR)/Applications/FLEXingManager.app/FLEXingManager" 2>/dev/null | grep -q 'libroothide'; then \
 		echo "ERROR: FLEXingManager binary hard-links libroothide (would crash at launch on roothide)"; \
+		exit 1; \
+	fi
+
+# 防回归（3.10.45）：FLEXing.dylib 不得再硬链 libsubstrate / libellekit / libhooker。
+# 系统应用进程里越狱库可能不可见 / 不可加载；dylib 只要带一条解析不了的 LC_LOAD_DYLIB，
+# dyld 就会放弃整个 dylib（连 ctor.reached 都不写，注入诊断零记录）。检出则构建失败。
+before-package::
+	@dylib="$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/FLEXing.dylib"; \
+	if [ -f "$$dylib" ] && otool -L "$$dylib" 2>/dev/null | grep -Eq 'libsubstrate|libellekit|libhooker'; then \
+		echo "ERROR: FLEXing.dylib hard-links a jailbreak library (would fail to load in system app processes)"; \
+		otool -L "$$dylib" | grep -E 'libsubstrate|libellekit|libhooker'; \
 		exit 1; \
 	fi
 

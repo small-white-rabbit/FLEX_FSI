@@ -2,8 +2,8 @@
 //  FLEXingUnitEngine.m
 //  FlexPatch
 //
-//  Hook 后端：直接强链接 libsubstrate.dylib（由 Depends: ellekit 提供），
-//  调用 MSHookMessageEx；降级路径：method_setImplementation。
+//  Hook 后端：libobjc 原生 method_setImplementation / 转发引擎（FLEXingForwardEngine），
+//  3.10.45 起不再链接 libsubstrate（dylib 依赖只剩系统库，系统应用进程里也能加载）。
 //
 
 #import "FLEXingUnitEngine.h"
@@ -20,9 +20,9 @@
 #import <dlfcn.h>
 #import <CoreFoundation/CoreFoundation.h>
 
-// MSHookMessageEx 来自 libsubstrate（ElleKit 在 roothide 下实现该符号）
-// 通过弱引用符号声明，构建时不硬性要求 libsubstrate header
-extern void MSHookMessageEx(Class _class, SEL message, IMP hook, IMP *old) __attribute__((weak_import));
+// 3.10.45：不再声明/调用 libsubstrate 的 MSHookMessageEx —— 本文件只用 libobjc
+// 的 method_setImplementation（配合 FLEXingHookRegistry 落地本类 Method），
+// 去掉越狱库依赖后 FLEXing.dylib 在系统应用进程里也能被 dlopen。
 
 // ─── 幂等键 ──────────────────────────────────────────────────────────────────
 

@@ -2,7 +2,7 @@
 //  FLEXingUnitEngine.h
 //  FlexPatch — L1 方法层 Hook 引擎（Flex3 式）
 //
-//  后端：MSHookMessageEx（强链接 libsubstrate，ElleKit 在 roothide 下提供）
+//  后端：libobjc method_setImplementation（不链 libsubstrate，3.10.45 起）
 //        + imp_implementationWithBlock + 运行时类型编码解析
 //
 //  阶段 1 支持的签名族：
@@ -25,7 +25,7 @@ typedef NS_ENUM(NSInteger, FLEXingUnitInstallResult) {
     FLEXingUnitInstallResultSignatureMismatch,   // typeEncoding 与当前方法不一致
     FLEXingUnitInstallResultUnsupportedSignature,// 阶段1不支持的签名（结构体/浮点等）
     FLEXingUnitInstallResultAlreadyInstalled,    // 幂等，已安装
-    FLEXingUnitInstallResultHookFailed,          // MSHookMessageEx 返回错误
+    FLEXingUnitInstallResultHookFailed,          // Hook 安装失败（method_setImplementation / 转发都失败）
     FLEXingUnitInstallResultABIUnvalidated,      // abiValidated=NO，拒绝安装
     FLEXingUnitInstallResultDisabled,            // rule.enabled=NO
 };

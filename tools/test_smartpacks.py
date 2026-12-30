@@ -389,6 +389,49 @@ def assert_detail_and_icon_safety() -> None:
     check("injectionFilterContainsBundleIdentifier" in diag
           and "注入过滤器：" in diag,
           "排查页对无注入记录的 App 必须显示其是否已在注入过滤器里")
+    # ── 3.10.45：零越狱库依赖 + 系统应用容器扫描 + 偏好多候选读取 ──
+    makefile_text = (ROOT / "Makefile").read_text(encoding="utf-8")
+    makefile_code_lines = "\n".join(ln for ln in makefile_text.splitlines() if not ln.lstrip().startswith("#"))
+    check("-lsubstrate" not in makefile_code_lines,
+          "Makefile 不得再链接 libsubstrate（系统应用进程里越狱库不可加载会让整个 dylib 加载失败）")
+    tweak_files_block = makefile_text.split("$(TWEAK_NAME)_FILES =", 1)[1].split("$(TWEAK_NAME)_FRAMEWORKS", 1)[0]
+    manager_files_block = makefile_text.split("FLEXingManager_FILES =", 1)[1].split("FLEXingManager_FRAMEWORKS", 1)[0]
+    check("-Wl,-dead_strip_dylibs" in makefile_text
+          and "Patches/FLEXingNativeHook.m" in tweak_files_block
+          and "Patches/FLEXingNativeHook.m" not in manager_files_block,
+          "Tweak 必须用 -dead_strip_dylibs 剥掉 substrate 依赖并编入 FLEXingNativeHook.m")
+    check("libsubstrate|libellekit|libhooker" in makefile_text
+          and "hard-links a jailbreak library" in makefile_text,
+          "打包前必须用 otool 防回归：FLEXing.dylib 不得硬链越狱库")
+    native_hook = (ROOT / "Patches/FLEXingNativeHook.m").read_text(encoding="utf-8")
+    check("void MSHookMessageEx(Class cls, SEL sel, IMP hook, IMP *old)" in native_hook
+          and "visibility(\"hidden\")" in native_hook
+          and "method_setImplementation" in native_hook
+          and "class_addMethod" in native_hook
+          and "class_copyMethodList" in native_hook,
+          "FLEXingNativeHook 必须用 libobjc 原生 API 实现 MSHookMessageEx（继承方法 class_addMethod、本类方法 method_setImplementation）")
+    ad_rewriter = (ROOT / "Patches/FLEXingAdConfigRewriter.m").read_text(encoding="utf-8")
+    check("MSHookMessageEx(" not in ad_rewriter
+          and "method_setImplementation(method, hookIMP)" in ad_rewriter,
+          "AdConfigRewriter 必须直接用 method_setImplementation，不再调用 MSHookMessageEx")
+    unit_engine = (ROOT / "Patches/FLEXingUnitEngine.m").read_text(encoding="utf-8")
+    check("MSHookMessageEx(Class" not in unit_engine,
+          "FLEXingUnitEngine 不得再声明/依赖 libsubstrate 的 MSHookMessageEx")
+    config_h = (ROOT / "Shared/FLEXingConfig.h").read_text(encoding="utf-8")
+    check("FLEXingPreferencesCandidatePaths" in config_h
+          and "FLEXingContainerBundleIdentifier" in config_h,
+          "FLEXingConfig.h 必须声明偏好多候选读取与容器属主反推接口")
+    check("FLEXingPreferencesCandidatePaths" in config
+          and "FLEXingPreferencesCandidatePaths() ?: @[]" in config
+          and 'add(@"/var/mobile/Library/Preferences/com.github.devnoname120.flexing.plist")' in config,
+          "FLEXingLoadPreferences 必须按 jbroot 路径 → 真实 /var/mobile 路径多候选回退读取")
+    check("Data/SystemApplication" in config
+          and "Data/InternalApplication" in config
+          and config.count("SystemApplication") >= 3
+          and "MCMMetadataIdentifier" in config
+          and "FLEXingContainerBundleIdentifier" in config
+          and "【系统/内部应用容器】" in config,
+          "trace 扫描与路径自检必须覆盖 Data/SystemApplication / Data/InternalApplication 并用 MCMMetadataIdentifier 反推属主")
 
     # 生命周期模型：页面持有的图标与共享缓存分别管理。
     retained = set()

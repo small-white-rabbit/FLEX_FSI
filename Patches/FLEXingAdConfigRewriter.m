@@ -10,9 +10,9 @@
 #import <objc/runtime.h>
 #import <CoreFoundation/CoreFoundation.h>
 
-// MSHookMessageEx 来自 libsubstrate（ElleKit 在 roothide 下实现该符号）。
-// 与 FLEXingUnitEngine 一致：弱符号，取不到时退回 method_setImplementation。
-extern void MSHookMessageEx(Class _class, SEL message, IMP hook, IMP *old) __attribute__((weak_import));
+// 3.10.45：不再引用 libsubstrate 的 MSHookMessageEx（构建已去掉 -lsubstrate 强链接，
+// 避免系统应用进程里因越狱库不可加载导致整个 dylib 加载失败）。类方法 Hook 直接用
+// libobjc 的 method_setImplementation 安装，原实现从返回值取，不依赖越狱库。
 
 static NSString *gFLEXingAdRewriteBundleID;
 static id (*gFLEXingOrigJSONObjectWithData)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **);
@@ -725,15 +725,15 @@ void FLEXingAdConfigRewriterStart(void) {
 
         IMP originalIMP = method_getImplementation(method);
         IMP hookIMP = (IMP)FLEXingHookJSONObjectWithData;
-        // 先保存原实现：即使 Hook 库没有回填 old 指针，也不会丢掉原始解析。
+        // 先保存原实现：即使 Hook 安装失败或没有回填 old，也不会丢掉原始解析。
         gFLEXingOrigJSONObjectWithData =
             (id (*)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **))originalIMP;
-        if (MSHookMessageEx != NULL) {
-            Class metaClass = object_getClass(cls);
-            MSHookMessageEx(metaClass, sel, hookIMP,
-                            (IMP *)&gFLEXingOrigJSONObjectWithData);
-        } else {
-            method_setImplementation(method, hookIMP);
+        // 3.10.45：method（来自 class_getClassMethod）本身就是元类上的 Method，
+        // method_setImplementation 直接生效，不再依赖 libsubstrate 的 MSHookMessageEx。
+        IMP previousIMP = method_setImplementation(method, hookIMP);
+        if (previousIMP) {
+            gFLEXingOrigJSONObjectWithData =
+                (id (*)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **))previousIMP;
         }
     });
 }
