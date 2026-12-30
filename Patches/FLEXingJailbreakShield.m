@@ -318,6 +318,13 @@ typedef struct dirent *(*FLEXingJBSReaddirFn)(DIR *);
 typedef int (*FLEXingJBSReaddirRFn)(DIR *, struct dirent *, struct dirent **);
 typedef int (*FLEXingJBSChdirFn)(const char *);
 typedef int (*FLEXingJBSDladdrFn)(const void *, Dl_info *);
+typedef const void *(*FLEXingJBSDyldGetImageHeaderFn)(uint32_t);
+typedef int (*FLEXingJBSPhdrCallbackFn)(void *, size_t, void *);
+typedef int (*FLEXingJBSIteratePhdrFn)(FLEXingJBSPhdrCallbackFn, void *);
+typedef char ***(*FLEXingJBSNSGetEnvironFn)(void);
+typedef int (*FLEXingJBSScandirFn)(const char *, struct dirent ***,
+                                   int (*)(const struct dirent *),
+                                   int (*)(const struct dirent **, const struct dirent **));
 
 static BOOL gJBSCHooksInstalled = NO;
 static FLEXingJBSOpenFn gOrigOpen = NULL;
@@ -340,6 +347,14 @@ static FLEXingJBSReaddirFn gOrigReaddir = NULL;
 static FLEXingJBSReaddirRFn gOrigReaddirR = NULL;
 static FLEXingJBSChdirFn gOrigChdir = NULL;
 static FLEXingJBSDladdrFn gOrigDladdr = NULL;
+static FLEXingJBSDyldGetImageHeaderFn gOrigDyldGetImageHeader = NULL;
+static FLEXingJBSIteratePhdrFn gOrigIteratePhdr = NULL;
+static FLEXingJBSNSGetEnvironFn gOrigNSGetEnviron = NULL;
+static FLEXingJBSScandirFn gOrigScandir = NULL;
+static const void *gJBSBenignImageHeader = NULL;
+static char **gJBSFilteredEnviron = NULL;
+static __thread FLEXingJBSPhdrCallbackFn gJBSPhdrCbStack[4];
+static __thread int gJBSPhdrCbDepth = 0;
 static CFDictionaryRef gJBSProxyEmptySettings = NULL;
 
 // ── open / openat：越狱路径直接 ENOENT ──────────────────────────────────────
@@ -416,6 +431,64 @@ static const char *FLEXingJBSDyldGetImageName(uint32_t index) {
         return "/System/Library/Frameworks/Foundation.framework/Foundation";
     }
     return name;
+}
+
+// _dyld_get_image_header：隐藏镜像的 header 替换成无害系统镜像（Foundation / libobjc），
+// 防止加固 SDK 直接解析内存 Mach-O 的 LC_ID_DYLIB 拿到注入库安装名，绕过
+// _dyld_get_image_name 的名字伪装。
+static const void *FLEXingJBSDyldGetImageHeader(uint32_t index) {
+    if (!gOrigDyldGetImageHeader) return NULL;
+    const void *header = gOrigDyldGetImageHeader(index);
+    if (!header || !FLEXingJBSIsActive()) return header;
+    const char *name = gOrigDyldGetImageName ? gOrigDyldGetImageName(index) : NULL;
+    if (name && FLEXingJBSCImageHidden(name)) {
+        FLEXingJBProbeRecordHit(FLEXingJBProbeKindImage, name);
+        const void *benign = __atomic_load_n(&gJBSBenignImageHeader, __ATOMIC_ACQUIRE);
+        return benign ? benign : header;
+    }
+    return header;
+}
+
+// dl_iterate_phdr：回调里跳过隐藏镜像（dlpi_name 会直接暴露 .jbroot / systemhook /
+// FLEXing 路径，是加固 SDK 最常用的镜像枚举入口之一）。
+// struct dl_phdr_info 前两个字段固定为 dlpi_addr（uintptr_t）与 dlpi_name（const char *）；
+// 不直接 include <mach-o/dyld.h> 的 dl_phdr_info 定义，避免不同 SDK 版本字段差异。
+typedef struct {
+    uintptr_t addr;
+    const char *name;
+} FLEXingJBSPhdrPrefix;
+
+static int FLEXingJBSPhdrTrampoline(void *info, size_t size, void *data) {
+    if (info && FLEXingJBSIsActive()) {
+        const FLEXingJBSPhdrPrefix *prefix = (const FLEXingJBSPhdrPrefix *)info;
+        const char *name = prefix->name;
+        if (name && FLEXingJBSCImageHidden(name)) {
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindImage, name);
+            return 0;
+        }
+    }
+    int depth = gJBSPhdrCbDepth;
+    FLEXingJBSPhdrCallbackFn callback = (depth > 0) ? gJBSPhdrCbStack[depth - 1] : NULL;
+    return callback ? callback(info, size, data) : 0;
+}
+
+static int FLEXingJBSIteratePhdr(FLEXingJBSPhdrCallbackFn callback, void *data) {
+    if (!gOrigIteratePhdr) return 0;
+    if (!callback || !FLEXingJBSIsActive()) return gOrigIteratePhdr(callback, data);
+    if (gJBSPhdrCbDepth >= 4) return gOrigIteratePhdr(callback, data);
+    gJBSPhdrCbStack[gJBSPhdrCbDepth++] = callback;
+    int rc = gOrigIteratePhdr(FLEXingJBSPhdrTrampoline, data);
+    gJBSPhdrCbDepth--;
+    return rc;
+}
+
+// _NSGetEnviron：返回过滤后的环境变量快照（去掉 DYLD_* / JB_* / JBROOT / SHELL 等注入与
+// 越狱痕迹），防止 App 绕过 getenv / NSProcessInfo.environment 直接扫描 environ。
+static char ***FLEXingJBSNSGetEnviron(void) {
+    if (!gOrigNSGetEnviron) return NULL;
+    if (!FLEXingJBSIsActive()) return gOrigNSGetEnviron();
+    if (__atomic_load_n(&gJBSFilteredEnviron, __ATOMIC_ACQUIRE)) return &gJBSFilteredEnviron;
+    return gOrigNSGetEnviron();
 }
 
 // objc_copyImageNames：仅过滤返回的名字列表（纯 C，不碰运行时锁）。
@@ -597,16 +670,48 @@ static int FLEXingJBSChdir(const char *path) {
     return gOrigChdir ? gOrigChdir(path) : -1;
 }
 
+// scandir：libc 内部可能不走 readdir 公开符号，枚举 /Applications 等目录时绕过
+// readdir 钩子直接看到 .jbroot-*；这里对结果数组做后置过滤并释放被隐藏条目。
+static int FLEXingJBSScandir(const char *dirname, struct dirent ***namelist,
+                             int (*filter)(const struct dirent *),
+                             int (*compar)(const struct dirent **, const struct dirent **)) {
+    if (!gOrigScandir) return -1;
+    int count = gOrigScandir(dirname, namelist, filter, compar);
+    if (count <= 0 || !namelist || !*namelist || !FLEXingJBSIsActive()) return count;
+    int kept = 0;
+    for (int i = 0; i < count; i++) {
+        struct dirent *entry = (*namelist)[i];
+        if (entry && entry->d_name[0] &&
+            FLEXingJBSDirEntryNameHidden(entry->d_name, strlen(entry->d_name))) {
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindPath, entry->d_name);
+            free(entry);
+            continue;
+        }
+        (*namelist)[kept++] = entry;
+    }
+    (*namelist)[kept] = NULL;
+    return kept;
+}
+
 // ── dladdr：反调试 / 反篡改常用 dladdr(IMP) 看实现落在哪个 dylib；命中隐藏镜像词
 // 一律返回 0（无符号信息），避免暴露 FLEXing / substrate 注入。 ──
 static int FLEXingJBSDladdr(const void *addr, Dl_info *info) {
     if (!gOrigDladdr) return 0;
     int rc = gOrigDladdr(addr, info);
-    if (rc && info && info->dli_fname && FLEXingJBSCImageHidden(info->dli_fname)) {
-        FLEXingJBProbeRecordHit(FLEXingJBProbeKindImage, info->dli_fname);
-        return 0;
+    if (!rc || !info || !info->dli_fname) return rc;
+    if (!FLEXingJBSIsActive() || !FLEXingJBSCImageHidden(info->dli_fname)) return rc;
+    // 只对 App 自身代码发起的 dladdr 隐藏；系统库内部调用（libsystem_c 的 backtrace 逐帧
+    // dladdr、dyld / Foundation 内部）必须拿到真实结果，否则 3.10.54 里 FLEXing 帧被隐藏后
+    // backtrace() 直接返回 0 帧（crash.signal 只剩一行空 backtrace）。
+    void *caller = __builtin_return_address(0);
+    Dl_info callerInfo;
+    int appCaller = 1;
+    if (caller && gOrigDladdr(caller, &callerInfo) && callerInfo.dli_fname) {
+        appCaller = strstr(callerInfo.dli_fname, "/Bundle/Application/") != NULL;
     }
-    return rc;
+    if (!appCaller) return rc;
+    FLEXingJBProbeRecordHit(FLEXingJBProbeKindImage, info->dli_fname);
+    return 0;
 }
 
 // ── 代理 / VPN 环境伪装：CFNetworkCopySystemProxySettings 返回空设置（预建空字典，纯 CF） ──
@@ -650,6 +755,31 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
         if (sym) { hookFn(sym, (void *)(replacementFn), (void **)&(origVar)); hooked++; } \
     } while (0)
 
+    // 先在原函数未被 patch 前挑一个无害系统镜像头（供 _dyld_get_image_header 替换用）。
+    {
+        typedef uint32_t (*FLEXingJBSCountFn)(void);
+        typedef const char *(*FLEXingJBSNameFn)(uint32_t);
+        typedef const void *(*FLEXingJBSHeaderFn)(uint32_t);
+        FLEXingJBSCountFn countFn = (FLEXingJBSCountFn)FLEXingResolveSymbol("_dyld_image_count");
+        FLEXingJBSNameFn nameFn = (FLEXingJBSNameFn)FLEXingResolveSymbol("_dyld_get_image_name");
+        FLEXingJBSHeaderFn headerFn = (FLEXingJBSHeaderFn)FLEXingResolveSymbol("_dyld_get_image_header");
+        if (countFn && nameFn && headerFn) {
+            uint32_t total = countFn();
+            for (uint32_t i = 1; i < total; i++) {
+                const char *name = nameFn(i);
+                if (!name) continue;
+                if (strcasestr(name, "libsystem_kernel.dylib") ||
+                    strcasestr(name, "libobjc.A.dylib") ||
+                    strcasestr(name, "Foundation")) {
+                    if (!FLEXingJBSCImageHidden(name)) {
+                        __atomic_store_n(&gJBSBenignImageHeader, headerFn(i), __ATOMIC_RELEASE);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     FLEXING_JBS_HOOK_C("open", FLEXingJBSOpen, gOrigOpen);
     FLEXING_JBS_HOOK_C("openat", FLEXingJBSOpenat, gOrigOpenat);
     FLEXING_JBS_HOOK_C("sysctl", FLEXingJBSSysctl, gOrigSysctl);
@@ -671,6 +801,10 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXING_JBS_HOOK_C("readdir_r", FLEXingJBSReaddirR, gOrigReaddirR);
     FLEXING_JBS_HOOK_C("chdir", FLEXingJBSChdir, gOrigChdir);
     FLEXING_JBS_HOOK_C("dladdr", FLEXingJBSDladdr, gOrigDladdr);
+    FLEXING_JBS_HOOK_C("_dyld_get_image_header", FLEXingJBSDyldGetImageHeader, gOrigDyldGetImageHeader);
+    FLEXING_JBS_HOOK_C("dl_iterate_phdr", FLEXingJBSIteratePhdr, gOrigIteratePhdr);
+    FLEXING_JBS_HOOK_C("_NSGetEnviron", FLEXingJBSNSGetEnviron, gOrigNSGetEnviron);
+    FLEXING_JBS_HOOK_C("scandir", FLEXingJBSScandir, gOrigScandir);
 #undef FLEXING_JBS_HOOK_C
 
     FLEXingTraceLaunch(@"jbshield.c-hooks",
@@ -1281,14 +1415,68 @@ static void FLEXingJBSScheduleHitReport(void) {
 // getenv C 钩子装不上，这里在 %ctor 阶段（App main 之前）直接从 environ 抹掉注入变量，
 // 让 getenv / NSProcessInfo.environment 都看不到；dyld 已按启动时环境完成加载，删除
 // 不会卸载已注入的库。不碰 JBROOT 等 roothide 运行时自身依赖的变量。
+extern char **environ;
+
+// 3.10.55：直接遍历 environ 找名字（不再用 getenv —— 3.10.54 里 getenv 钩子已经把
+// DYLD_* 返回 NULL，导致 if (getenv(...)) 恒假、unsetenv 从未执行）。除 JBROOT 外，
+// 所有探针环境变量（DYLD_* / JB_* / SHELL / ROOTHIDE / ROOTLESS / _MSSafeMode…）从
+// 进程环境里物理抹掉；JBROOT 留给 roothide 的 jbroot() 运行时，但 _NSGetEnviron 的
+// 过滤快照同样不暴露它。
 static void FLEXingJBSSanitizeProcessEnvironment(void) {
-    static const char * const kNames[] = {
-        "DYLD_INSERT_LIBRARIES",
-        "DYLD_PRINT_LIBRARIES",
-    };
-    for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++) {
-        if (getenv(kNames[i])) unsetenv(kNames[i]);
+    if (!environ) return;
+    char names[32][128];
+    int count = 0;
+    for (char **cursor = environ; *cursor && count < 32; cursor++) {
+        const char *entry = *cursor;
+        const char *eq = strchr(entry, '=');
+        if (!eq) continue;
+        size_t length = (size_t)(eq - entry);
+        if (length == 0 || length >= 128) continue;
+        char name[128];
+        memcpy(name, entry, length);
+        name[length] = '\0';
+        if (strcasecmp(name, "JBROOT") == 0) continue;
+        if (!FLEXingJBProbeEnvShouldHide(name)) continue;
+        snprintf(names[count], sizeof(names[count]), "%s", name);
+        count++;
     }
+    for (int i = 0; i < count; i++) unsetenv(names[i]);
+}
+
+static void FLEXingJBSBuildFilteredEnviron(void) {
+    if (!environ || __atomic_load_n(&gJBSFilteredEnviron, __ATOMIC_ACQUIRE)) return;
+    size_t kept = 0;
+    for (char **cursor = environ; *cursor; cursor++) {
+        const char *entry = *cursor;
+        const char *eq = strchr(entry, '=');
+        if (!eq) continue;
+        size_t length = (size_t)(eq - entry);
+        if (length == 0 || length >= 128) continue;
+        char name[128];
+        memcpy(name, entry, length);
+        name[length] = '\0';
+        if (FLEXingJBProbeEnvShouldHide(name)) continue;  // 含 JBROOT
+        kept++;
+    }
+    char **filtered = (char **)calloc(kept + 1, sizeof(char *));
+    if (!filtered) return;
+    size_t written = 0;
+    for (char **cursor = environ; *cursor && written < kept; cursor++) {
+        const char *entry = *cursor;
+        const char *eq = strchr(entry, '=');
+        if (!eq) continue;
+        size_t length = (size_t)(eq - entry);
+        if (length == 0 || length >= 128) continue;
+        char name[128];
+        memcpy(name, entry, length);
+        name[length] = '\0';
+        if (FLEXingJBProbeEnvShouldHide(name)) continue;
+        filtered[written] = strdup(entry);
+        if (!filtered[written]) break;
+        written++;
+    }
+    filtered[written] = NULL;
+    __atomic_store_n(&gJBSFilteredEnviron, filtered, __ATOMIC_RELEASE);
 }
 
 #pragma mark - 对外接口
@@ -1339,6 +1527,7 @@ static void FLEXingJBSSanitizeProcessEnvironment(void) {
 
     if (needInstall) {
         FLEXingJBSSanitizeProcessEnvironment();
+        FLEXingJBSBuildFilteredEnviron();
         FLEXingJBSInstallExtraCHooksIfNeeded();
         FLEXingJBSScheduleHitReport();
     }

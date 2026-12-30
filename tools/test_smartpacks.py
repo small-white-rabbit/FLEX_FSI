@@ -3862,11 +3862,42 @@ def main() -> int:
           'FLEXingJBSLogHotHit(@"alert"' in jb_m,
           "越狱屏蔽命中缺少即时 jbshield.hit trace（加固 App 启动即崩时看不到 4s 快照）")
     check("FLEXingJBSSanitizeProcessEnvironment" in jb_m and
-          'unsetenv("DYLD_INSERT_LIBRARIES")' not in jb_m and
-          '"DYLD_INSERT_LIBRARIES"' in jb_m and
-          "unsetenv(kNames[i])" in jb_m and
-          "FLEXingJBSSanitizeProcessEnvironment();" in jb_m,
-          "越狱屏蔽未在武装时脱敏 DYLD_INSERT_LIBRARIES（C getenv 钩子不可用时的兜底）")
+          "extern char **environ;" in jb_m and
+          "FLEXingJBProbeEnvShouldHide(name)" in jb_m and
+          'strcasecmp(name, "JBROOT") == 0' in jb_m and
+          "unsetenv(names[i])" in jb_m and
+          "FLEXingJBSSanitizeProcessEnvironment();" in jb_m and
+          "getenv(kNames[i])" not in jb_m,
+          "越狱屏蔽未在武装时遍历 environ 脱敏探针环境变量（3.10.54 用 getenv 判断会被自家 getenv 钩子返回 NULL 导致从未执行）")
+
+    # ── 3.10.55：崩溃现场命中环形缓冲 + 镜像枚举补洞 + 环境直读补洞 ──
+    check("FLEXingJBProbeWriteRecentCrashLines" in probes_h and
+          "FLEXingJBProbeWriteRecentCrashLines" in probes_m and
+          "crash.probe" in probes_m and
+          "FLEXING_JB_RECENT_CAP" in probes_m and
+          "FLEXingJBRecordRecent" in probes_m and
+          "FLEXingJBProbeWriteRecentCrashLines(gFLEXingCrashTraceFD" in cfg_m,
+          "崩溃处理器未把最近命中（含 C 钩子）写成 crash.probe trace 行（加固 App 0.5s 闪退时看崩溃前查了什么）")
+    check("_dyld_get_image_header" in jb_m and
+          "FLEXingJBSDyldGetImageHeader" in jb_m and
+          "gJBSBenignImageHeader" in jb_m and
+          "FLEXingJBSIteratePhdr" in jb_m and
+          "FLEXingJBSPhdrTrampoline" in jb_m and
+          "dl_iterate_phdr" in jb_m and
+          "FLEXingJBSNSGetEnviron" in jb_m and
+          "_NSGetEnviron" in jb_m and
+          "gJBSFilteredEnviron" in jb_m and
+          "FLEXingJBSScandir" in jb_m and
+          "FLEXingJBSBuildFilteredEnviron" in jb_m and
+          "FLEXING_JBS_HOOK_C(\"_dyld_get_image_header\"" in jb_m and
+          "FLEXING_JBS_HOOK_C(\"dl_iterate_phdr\"" in jb_m and
+          "FLEXING_JBS_HOOK_C(\"_NSGetEnviron\"" in jb_m and
+          "FLEXING_JBS_HOOK_C(\"scandir\"" in jb_m,
+          "镜像枚举 / 环境直读仍有缺口：缺 _dyld_get_image_header 替换、dl_iterate_phdr 过滤、_NSGetEnviron 过滤或 scandir 过滤")
+    check("appCaller = strstr(callerInfo.dli_fname" in jb_m and
+          "if (!appCaller) return rc;" in jb_m and
+          "gOrigDladdr(caller, &callerInfo)" in jb_m,
+          "dladdr 钩子未对系统库调用方豁免（会破坏 libsystem_c backtrace / 崩溃栈变 0 帧）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

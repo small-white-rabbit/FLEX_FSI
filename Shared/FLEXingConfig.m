@@ -5,6 +5,7 @@
 
 #import "FLEXingConfig.h"
 #import "FLEXingAppConfig.h"
+#import "FLEXingJailbreakProbes.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <dispatch/dispatch.h>
 #import <fcntl.h>
@@ -839,6 +840,11 @@ static void FLEXingCrashSignalHandler(int sig, __unused siginfo_t *info, __unuse
     char detail[96];
     snprintf(detail, sizeof(detail), "%s | backtrace:", FLEXingCrashSignalName(sig));
     FLEXingCrashWriteTimestampedLine("crash.signal", detail);
+
+    // 3.10.55：先把最近 48 条越狱屏蔽命中（含 C 钩子）落到崩溃 trace，再取 backtrace。
+    // 加固 App 常在启动 0.5s 内被判定越狱直接闪退，4s 命中快照写不出来；这些
+    // crash.probe 行是「崩溃前它到底查了什么路径/镜像/环境变量」的唯一现场。
+    FLEXingJBProbeWriteRecentCrashLines(gFLEXingCrashTraceFD, gFLEXingCrashBundle, gFLEXingCrashProc);
 
     void *frames[128];
     int count = 0;

@@ -72,4 +72,9 @@ NSDictionary<NSString *, NSDictionary *> *FLEXingJBProbeHitSnapshot(void);
 /// 没有任何命中时返回 nil。
 NSString * _Nullable FLEXingJBProbeHitSummary(void);
 
+/// 崩溃信号处理器专用：把最近 48 条命中（按发生顺序，含 C 钩子命中）直接 write 到
+/// trace fd，事件名 crash.probe，格式与 crash.signal 行一致。纯 C + snprintf + write，
+/// 不分配内存、不调用 ObjC，可在信号上下文里调用。bundle / proc 为安装时缓存的 C 字符串。
+void FLEXingJBProbeWriteRecentCrashLines(int fd, const char * _Nullable bundle, const char * _Nullable proc);
+
 NS_ASSUME_NONNULL_END

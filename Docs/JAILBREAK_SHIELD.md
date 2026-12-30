@@ -1,8 +1,10 @@
 # 越狱检测屏蔽（JailbreakShield）通用化说明
 
-> 版本基线：3.10.54（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
+> 版本基线：3.10.55（3.10.47 引入单 App 开关，3.10.48–3.10.52 逐步重构稳定性与启动期类枚举安全门，
 > 3.10.53 收敛为「声明式探针目录 + 命中遥测 + 自定义隐藏路径 + 目录枚举过滤」的 App 通用实现，
-> 3.10.54 补加固进程的符号解析兜底、`.jbroot` 目录项过滤、环境脱敏与命中即时 trace）。
+> 3.10.54 补加固进程的符号解析兜底、`.jbroot` 目录项过滤、环境脱敏与命中即时 trace，
+> 3.10.55 补崩溃现场命中环形缓冲 `crash.probe`、`_dyld_get_image_header` / `dl_iterate_phdr` /
+> `_NSGetEnviron` / `scandir` 钩子，并修复 `dladdr` 系统调用方误伤导致崩溃栈为空、环境脱敏从未执行）。
 > 本文只描述机制、维护方式与边界，不针对任何具体 App 写死行为。
 
 ---
@@ -119,7 +121,41 @@ getenv / _dyld_get_image_name` 路径与镜像隐藏全部失效，只剩 ObjC �
    `scheme:…` / `proxy:…` / `alert:…`，去重、最多 24 条、带线程局部防重入）。加固 App 启动
    0.2–0.5s 即崩时，诊断页看到的就是崩溃前最后被隐藏的探针；`jbshield.hits` 4s 快照仍然保留。
 
-## 5. 命中遥测与诊断（`jbshield.hits`）
+## 4.2 3.10.55：崩溃现场取证与镜像 / 环境补洞
+
+3.10.54 的途虎 trace 已显示 `MSHookFunction resolved; installed=20`、`cPathFilter=YES`，
+但仍在启动约 0.5s 崩在 `0xeee1`（奇数地址，ARM64 取指未对齐 → `SIGBUS`），且
+`crash.signal` 后没有任何栈帧。3.10.55 的针对性改动：
+
+1. **`crash.probe` 命中环形缓冲**：`FLEXingJBProbeRecordHit` 额外把最近 48 条样本按发生
+   顺序写入无锁环形数组（`Shared/FLEXingJailbreakProbes.m`）；崩溃信号处理器在写
+   `crash.signal` 后立刻调用 `FLEXingJBProbeWriteRecentCrashLines()`，把整圈以
+   `crash.probe.total` / `crash.probe` 行 `write()` 到同一个 trace fd（纯 C，不分配、
+   不碰 ObjC）。加固 App 启动 0.5s 就崩时，4s 的 `jbshield.hits` 快照永远写不出来，
+   `crash.probe` 就是崩溃前它查过哪些路径 / 镜像 / 环境变量的直接证据。
+2. **镜像枚举补洞**：
+   - `_dyld_get_image_header`：隐藏镜像的 header 替换成预先选好的无害系统镜像头
+     （`libsystem_kernel.dylib` / `libobjc.A.dylib` / `Foundation`），防止加固 SDK 解析
+     内存 Mach-O 的 `LC_ID_DYLIB` 拿到注入库安装名，绕过 `_dyld_get_image_name` 的名字伪装；
+   - `dl_iterate_phdr`：回调里跳过隐藏镜像（`dlpi_name` 会直接暴露 `.jbroot` /
+     `systemhook-*` / `FLEXing` 路径，是加固 SDK 最常用的镜像枚举入口之一）。
+3. **环境直读补洞**：
+   - 3.10.54 的脱敏函数用 `getenv(name)` 判断是否要 `unsetenv`，但 `FLEXingPackRuntime`
+     的 `getenv` 钩子已经把这些名字全部返回 `NULL` → `unsetenv` 从未执行。3.10.55 改为
+     直接遍历 `environ` 取变量名，物理 `unsetenv` 所有探针变量（`DYLD_*` / `JB_*` /
+     `SHELL` / `ROOTHIDE` / `ROOTLESS` / `_MSSafeMode`…），只保留 `JBROOT`（roothide 的
+     `jbroot()` 运行时依赖）；
+   - 新增 `_NSGetEnviron` 钩子：返回一份过滤后的 `environ` 快照（连 `JBROOT` 也不暴露），
+     防止 App 绕过 `getenv` / `NSProcessInfo.environment` 直接扫描环境变量数组。
+4. **`scandir` 结果过滤**：libc 内部枚举可能不经过 `readdir` 公开符号，`scandir` 直接返回
+   整份目录项数组；钩子对结果做后置过滤并 `free` 被隐藏条目，防止 `.jbroot-*` / cydia
+   等条目从 `scandir` 漏出。
+5. **`dladdr` 系统调用方豁免**：3.10.54 的 `dladdr` 钩子对隐藏镜像一律返回 0，但
+   `libsystem_c` 的 `backtrace()` 在信号处理器里逐帧调用 `dladdr`，第一帧就在
+   `FLEXing.dylib`（隐藏镜像）→ 整条栈返回 0 帧。3.10.55 只对调用方位于
+   `/Bundle/Application/`（App 自身代码）的 `dladdr` 隐藏，系统库内部调用返回真实结果。
+
+## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
   `__atomic_compare_exchange_n` 抢到「首次样本」后 `memcpy`，**不分配内存、不调用 ObjC、不加锁**。
@@ -190,4 +226,4 @@ getenv / _dyld_get_image_name` 路径与镜像隐藏全部失效，只剩 ObjC �
 - `FLEXingManager/FLEXingAppSettingsViewController.m`
 - `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
 - `FLEXingManager/FLEXingUsageViewController.m`
-- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配断言组）
+- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证断言组）
