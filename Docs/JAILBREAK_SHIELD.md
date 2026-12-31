@@ -363,6 +363,37 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 2. 若工行仍退出且 `flex.window.shown` 仍在启动期出现，按 §4.8.2 末段在 `setHidden:` 路径上做 A/B（只抑制屏蔽开启且非用户主动调出的启动期 FLEX 窗口），不动 C 钩子与进程环境。
 3. 途虎与 jbroot 哈希泄漏的收敛仍是补 `dl_iterate_phdr` / `_dyld_get_all_image_infos`，不恢复 environ 原地覆写或退出取证钩子。
 
+## 4.9 3.10.62：工行「吞掉弹窗后仍有提示」取证与 jbroot 哈希来源判定
+
+### 4.9.1 3.10.61 真机结果（工行 12-31 10:36:06，pid=29772）
+
+- 配置与屏蔽装配未变：`installed=25`、`objcHooks=27`、`cPathFilter=YES`、`procargsLeak=-1 imageCovers=16`，`autoShow=YES`，+0.710s 起仍命中同一批 22 条越狱路径黑名单。
+- **3.10.61 改动生效**：+1.585s `flex.autoshow.skipped` 后，+1.668s 出现 `jbshield.alert.swallowed jailbreak alert suppressed`，关键词表补入的特征短语成功吞掉一个 `UIAlertController`；本轮**没有任何新的 `jbshield.alert.seen`**，即没有其它未被吞掉的 `UIAlertController`。
+- 存活窗口延长：+1.942s `flex.window.shown`、+3.371s `runtime.ready`、**+7.377s 首次写出 `jbshield.hits` `(4s)`**、+9.248s `flex.key.stolen`。对比 3.10.60 在 +5.929s 就静默消失，进程至少多活了 3.3s 且跨过了 4s 快照点。4s 快照内容：`total=1040 path=369(.../.thebootstrapped) scheme=2(cydia://) env=74(DYLD_IMAGE_SUFFIX) image=418(.../roothideinit.dylib) proxy=166(...) alert=1(UIAlertController) runtime=10(sysctl:kern.proc)`。
+- 结论：吞掉第一个 `UIAlertController` 并未终止风控流程；用户屏幕上仍能看到提示，说明还存在**非 `UIAlertController` present 路径**的提示载体，或提示后仍有独立的退出逻辑。
+
+### 4.9.2 遥测与路径泄漏的正确读法（避免误判）
+
+- **sample 只记录第一次命中**：`FLEXingJBProbeRecordHit` 用 `__atomic_compare_exchange_n` 抢占首次写入，`image=418(.../roothideinit.dylib)` 只表示第一次被隐藏的镜像名是它，不代表 App 拿到了这个名字——后续 418 次 `_dyld_get_image_name` 命中的返回值都被替换成了封面库名（`FLEXingJBSDyldGetImageName`）。
+- **App 构造的路径本身已带精确哈希**：`path=369` 的样本是 App 传给文件接口的原始路径参数 `.../.jbroot-21BD8F4D03E55CE4/.thebootstrapped`，不是钩子返回的结果。钩子能让这些路径返回 ENOENT（`FLEXingJBSCPathHidden`），但无法阻止 App 把带哈希的路径**拼出来**。
+- **为什么钩子拦不住哈希来源**：jbroot 根路径字符串只可能来自进程启动时的环境/加载信息副本（如 `JBROOT`、`DYLD_INSERT_LIBRARIES` 的值），而 `FLEXingJBSScrubProcArgs` 只清洗经 libc 的 `sysctl` / `sysctlbyname` / `syscall(SYS_sysctl)` 读出的缓冲区；加固 SDK 若用内联 `svc` 直接发起 `sysctl`，或宿主/roothide 在 `%ctor` 之前已缓存 `jbroot()` / `environ` 指针，用户态钩子与后置清洗都观测不到。这同时解释了 3.10.59 的 environ 原地覆写为何**既没减少哈希泄漏（+0.13s 的 `startForBundle` 时机晚于加载期缓存）又破坏了农行缓存指针**。
+
+### 4.9.3 3.10.62 改动（纯取证，零屏蔽行为变化）
+
+1. **非 `UIAlertController` 的 presented 控制器取证**：`FLEXingJBSLogPresentedSeen` 在 `presentViewController:` 未吞分支对所有 `presented` 调用——是 `UIAlertController` 仍走原 `jbshield.alert.seen`（上限 6 条，格式不变），其它控制器写 `jbshield.present.seen`（`presentedClass | from presenterClass`，上限 8 条，跳过 `presenter` / `presented` 任一类名带 `FLEX` 前缀者）。
+2. **独立高层级 `UIWindow` 取证**：在 `Tweak.xm` 既有 `-[UIWindow setHidden:]` 的非 FLEX 分支，当 `currentBundleJailbreakShieldEnabled && self.windowLevel >= 2000` 时写 `window.level.probe`（`window=<窗口类> level=<level> root=<rootViewController类> key=YES/NO`），按 `窗口类|level|rootVC类` 去重、最多 20 种。不改窗口显示/隐藏行为。
+3. **`kern.procargs2` libc 读取计数**：新增 `gJBSProcargs2ScrubCount` 原子计数，在 `FLEXingJBSSysctl`、`FLEXingJBSSysctlbyname`、`FLEXingJBSSyscall(SYS_sysctl)` 三处 `KERN_PROCARGS2` 清洗分支各 `__atomic_fetch_add` 一次（C 钩子内不调 ObjC）；`FLEXingJBSWriteHitSnapshot` 在 `jbshield.hits` detail 末尾写 `procargs2Scrub=<N>`（位于 reason 之前），快照去重按含该计数的完整 detail 比较，计数变化会触发新快照。
+
+### 4.9.4 下一轮 trace 判读对照（未判读前不加新的屏蔽行为）
+
+| 下一轮现象 | 结论 | 对应下一步动作 |
+| --- | --- | --- |
+| 出现 `jbshield.present.seen`（业务类名） | 屏幕提示是自定义控制器经 `present` 弹出 | 针对该类名的精确规则或扩充特征（先确认不误伤正常业务页） |
+| 无 `present.seen`，出现 `window.level.probe` 且 `root=` 非系统/FLEX 类 | 屏幕提示来自独立 `UIWindow`（level>=2000）直接显示 | 定点处理该窗口载体，而不是继续改 `UIAlertController` 关键词 |
+| 两者都无（且仍见用户描述的风控弹窗） | 提示是 `UIView` 直接加到既有窗口层级，不经 present / 新窗口 | 再做定点层级取证；不预先 hook 全局 `addSubview:` 热路径 |
+| `procargs2Scrub=0` 且 `path` 样本仍含 `.jbroot-<hash>` | 哈希来自内联 svc 或 `%ctor` 前缓存 | 不再尝试擦除进程环境；转向阻断「判定 → 提示 → 退出」执行链 |
+| `procargs2Scrub>0` 且 `path` 样本仍含 `.jbroot-<hash>` | libc 接口确实被读，但 `FLEXingJBSScrubProcArgs` 未覆盖对应字符串形式 | 修正 `FLEXingJBSScrubProcArgs` 解析，不触碰 `environ` 原地内存 |
+
 ## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
@@ -383,8 +414,10 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
   `cPathFilterActive`、`hits`（按 kind 的 `{count, sample}`）与 `hitSummary`。
 - 启动 trace 相关事件：`jbshield.start`（`bundle=… objcHooks=N cPathFilter=YES/NO`）、`jbshield.c-hooks`
   （`MSHookFunction` 不可用时降级为仅 ObjC 钩子）、`jbshield.audit`（3.10.59，`procargsLeak=… imageCovers=…`；3.10.60 起 `procargsLeak>0` 属安全模式预期，仅作观测）、
-  `jbshield.alert.seen`（3.10.59，未吞掉的弹窗原文）、`jbshield.alert.swallowed`、`flex.autoshow.skipped`
-  （3.10.59，屏蔽开启跳过启动自动面板）、`jbshield.stop`、`jbshield.hits`。
+  `jbshield.alert.seen`（3.10.59，未吞掉的 `UIAlertController` 原文）、`jbshield.alert.swallowed`、`flex.autoshow.skipped`
+  （3.10.59，屏蔽开启跳过启动自动面板）、`jbshield.present.seen`（3.10.62，未吞掉的非 `UIAlertController` presented 控制器）、
+  `window.level.probe`（3.10.62，`Tweak.xm` 记录 level>=2000 非 FLEX 窗口）、`jbshield.stop`、`jbshield.hits`
+  （3.10.62 起 detail 末尾附 `procargs2Scrub=<N>`）。
 
 ---
 
@@ -440,4 +473,4 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 - `FLEXingManager/FLEXingAppSettingsViewController.m`
 - `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
 - `FLEXingManager/FLEXingUsageViewController.m`
-- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯 + 3.10.58 枚举补洞与 procargs2 修正 + 3.10.59 封面表 / 自动面板抑制 + 3.10.60 农行回滚断言组 + 3.10.61 工行弹窗关键词断言组）
+- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯 + 3.10.58 枚举补洞与 procargs2 修正 + 3.10.59 封面表 / 自动面板抑制 + 3.10.60 农行回滚断言组 + 3.10.61 工行弹窗关键词断言组 + 3.10.62 弹窗与 procargs2 取证断言组）

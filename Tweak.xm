@@ -650,6 +650,24 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
         FLEXingTraceFLEXWindowState(@"flex.window.shown");
     } else {
         FLEXingDemoteLaunchAdWindowAboveFLEX(self);
+        // 3.10.62：jbShield 开启的 App 里，独立 UIWindow 直接显示的高层级窗口（level>=2000，非 FLEX 自身）
+        // 也可能是风控提示的载体（不经 presentViewController，因此 alert.seen / present.seen 都看不到）。
+        // 只写 trace、不改窗口行为；按「窗口类|level|rootVC类」去重，最多 20 种避免刷屏。
+        if (currentBundleJailbreakShieldEnabled && self.windowLevel >= 2000) {
+            NSString *windowClass = NSStringFromClass(object_getClass(self)) ?: @"";
+            NSString *rootClass = NSStringFromClass(object_getClass(self.rootViewController)) ?: @"(nil)";
+            NSString *signature = [NSString stringWithFormat:@"%@|%.0f|%@", windowClass, (double)self.windowLevel, rootClass];
+            static NSMutableSet *probeSeen = nil;
+            static int probeCount = 0;
+            if (!probeSeen) probeSeen = [NSMutableSet set];
+            if (probeCount < 20 && ![probeSeen containsObject:signature]) {
+                [probeSeen addObject:signature];
+                probeCount++;
+                FLEXingTraceLaunch(@"window.level.probe",
+                    [NSString stringWithFormat:@"window=%@ level=%.0f root=%@ key=%@",
+                        windowClass, (double)self.windowLevel, rootClass, self.isKeyWindow ? @"YES" : @"NO"]);
+            }
+        }
     }
 }
 %end

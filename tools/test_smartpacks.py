@@ -4027,6 +4027,19 @@ def main() -> int:
     check('@"安全提示"' not in probes_m and '@"账户及资金安全"' not in probes_m,
           "弹窗关键词表混入了银行日常也会使用的宽泛词（安全提示 / 账户及资金安全），会误吞正常业务弹窗")
 
+    # ── 3.10.62：工行「吞掉一个 UIAlertController 后屏幕仍有提示」纯取证（不改屏蔽行为）──
+    check("jbshield.present.seen" in jb_m and
+          "FLEXingJBSLogPresentedSeen" in jb_m and
+          "FLEXingJBSLogPresentedSeen(selfObj, presented)" in jb_m,
+          "未吞的非 UIAlertController presented 控制器未记录（jbshield.present.seen）：无法区分自定义 VC 弹窗与 UIWindow 直接显示")
+    check("gJBSProcargs2ScrubCount" in jb_m and
+          "procargs2Scrub=%d" in jb_m and
+          jb_m.count("__atomic_fetch_add(&gJBSProcargs2ScrubCount, 1, __ATOMIC_RELAXED)") == 3,
+          "kern.procargs2 经 libc 三处接口（sysctl / sysctlbyname / syscall(SYS_sysctl)）被读取的计数未完整接入 jbshield.hits")
+    check("window.level.probe" in tweak_m and
+          "currentBundleJailbreakShieldEnabled && self.windowLevel >= 2000" in tweak_m,
+          "jbShield 开启 App 的高层級非 FLEX 窗口（level>=2000）未记录 window.level.probe：独立 UIWindow 提示仍不可见")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 

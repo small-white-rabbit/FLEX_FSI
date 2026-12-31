@@ -491,6 +491,11 @@ static void FLEXingJBSScrubProcArgs(size_t length, void *buffer) {
     }
 }
 
+// 3.10.62：kern.procargs2 经 libc sysctl / sysctlbyname / syscall(SYS_sysctl) 被读到的次数。
+// C 钩子内只做原子加，汇总到主队列的 jbshield.hits detail 末尾（procargs2Scrub=N），
+// 用于区分 jbroot 哈希泄漏来自 libc 接口（>0 且哈希仍在 → scrub 未覆盖）还是内联 svc / 早期缓存（==0）。
+static volatile int32_t gJBSProcargs2ScrubCount = 0;
+
 static int FLEXingJBSSysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp,
                             void *newp, size_t newlen) {
     int result = gOrigSysctl ? gOrigSysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
@@ -501,6 +506,7 @@ static int FLEXingJBSSysctl(int *name, u_int namelen, void *oldp, size_t *oldlen
         // 还会把 procargs 字符串缓冲区当成 kinfo_proc 数组去清 P_TRACED 位，破坏解析。
         if (name[1] == KERN_PROC && name[2] == KERN_PROCARGS2) {
             FLEXingJBSScrubProcArgs(*oldlenp, oldp);
+            __atomic_fetch_add(&gJBSProcargs2ScrubCount, 1, __ATOMIC_RELAXED);
             FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctl:kern.procargs2");
         } else if (name[1] == KERN_PROC) {
             FLEXingJBSClearTracedFlag(oldp, oldlenp);
@@ -516,6 +522,7 @@ static int FLEXingJBSSysctlbyname(const char *name, void *oldp, size_t *oldlenp,
     if (result == 0 && oldp && oldlenp && name && FLEXingJBSIsActive()) {
         if (strcasecmp(name, "kern.procargs2") == 0) {
             FLEXingJBSScrubProcArgs(*oldlenp, oldp);
+            __atomic_fetch_add(&gJBSProcargs2ScrubCount, 1, __ATOMIC_RELAXED);
             FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctlbyname:kern.procargs2");
         } else if (strncmp(name, "kern.proc", 9) == 0) {
             FLEXingJBSClearTracedFlag(oldp, oldlenp);
@@ -763,6 +770,7 @@ static long FLEXingJBSSyscall(int number, ...) {
             if (rc == 0 && ctlName && ctlOld && ctlOldLen && ctlLen >= 3 && ctlName[0] == CTL_KERN) {
                 if (ctlName[1] == KERN_PROC && ctlName[2] == KERN_PROCARGS2) {
                     FLEXingJBSScrubProcArgs(*ctlOldLen, ctlOld);
+                    __atomic_fetch_add(&gJBSProcargs2ScrubCount, 1, __ATOMIC_RELAXED);
                     FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "syscall:sysctl:kern.procargs2");
                 } else if (ctlName[1] == KERN_PROC) {
                     FLEXingJBSClearTracedFlag(ctlOld, ctlOldLen);
@@ -1280,6 +1288,34 @@ static void FLEXingJBSLogAlertSeen(id presenter, id presented) {
     inAlertSeen = 0;
 }
 
+static int gJBSPresentSeenCount = 0;
+
+/// 3.10.62：3.10.61 吞掉一个 UIAlertController 后，工行屏幕上仍出现提示，且本轮没有任何
+/// 新的 jbshield.alert.seen —— 说明用户看到的那个弹窗不是经 presentViewController 弹出的
+/// UIAlertController。这里把非 UIAlertController 的 presented 控制器也记类名（上限 8 条），
+/// 用来区分「自定义 VC 弹窗」与「不经 present 的 UIWindow / addSubview 提示」。
+static void FLEXingJBSLogPresentedSeen(id presenter, id presented) {
+    if (FLEXingJBSInCrashContext() || !presented) return;
+    if ([presented isKindOfClass:UIAlertController.class]) {
+        FLEXingJBSLogAlertSeen(presenter, presented);
+        return;
+    }
+    static __thread int inPresentSeen = 0;
+    if (inPresentSeen) return;
+    if (__atomic_load_n(&gJBSPresentSeenCount, __ATOMIC_RELAXED) >= 8) return;
+    inPresentSeen = 1;
+    NSString *presenterClass = NSStringFromClass(object_getClass(presenter)) ?: @"";
+    NSString *presentedClass = NSStringFromClass(object_getClass(presented)) ?: @"";
+    if ([presenterClass hasPrefix:@"FLEX"] || [presentedClass hasPrefix:@"FLEX"]) {
+        inPresentSeen = 0;
+        return;
+    }
+    __atomic_fetch_add(&gJBSPresentSeenCount, 1, __ATOMIC_RELAXED);
+    FLEXingTraceLaunch(@"jbshield.present.seen",
+                       [NSString stringWithFormat:@"%@ | from %@", presentedClass, presenterClass]);
+    inPresentSeen = 0;
+}
+
 static void FLEXingJBSInstallObjCHooksLocked(void) {
     SEL sel;
     Method method;
@@ -1712,8 +1748,8 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
                 FLEXingTraceLaunch(@"jbshield.alert.swallowed", @"jailbreak alert suppressed");
                 return;
             }
-            if (FLEXingJBSIsActive() && [presented isKindOfClass:UIAlertController.class]) {
-                FLEXingJBSLogAlertSeen(selfObj, presented);
+            if (FLEXingJBSIsActive()) {
+                FLEXingJBSLogPresentedSeen(selfObj, presented);
             }
             ((void (*)(id, SEL, id, BOOL, id))gJBSOrigPresentViewController)(selfObj, sel, presented, animated, completion);
         });
@@ -1763,7 +1799,9 @@ static NSString *gJBSLastHitSummary = nil;
 static void FLEXingJBSWriteHitSnapshot(NSString *reason) {
     NSString *summary = FLEXingJBProbeHitSummary();
     if (summary.length == 0) return;
-    NSString *detail = [NSString stringWithFormat:@"%@ (%@)", summary, reason ?: @"snapshot"];
+    int32_t scrubCount = __atomic_load_n(&gJBSProcargs2ScrubCount, __ATOMIC_RELAXED);
+    NSString *detail = [NSString stringWithFormat:@"%@ procargs2Scrub=%d (%@)",
+                        summary, (int)scrubCount, reason ?: @"snapshot"];
     @synchronized (FLEXingJailbreakShield.class) {
         if ([gJBSLastHitSummary isEqualToString:detail]) return;
         gJBSLastHitSummary = [detail copy];
