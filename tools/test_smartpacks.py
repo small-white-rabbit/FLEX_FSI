@@ -4019,6 +4019,14 @@ def main() -> int:
           "FLEXingJBSLogProcDeath" not in jb_m,
           "3.10.60 未移除 exit/_exit/abort/kill/raise 退出取证钩子：非异步信号安全的 backtrace/ObjC trace 会引入新闪退")
 
+    # ── 3.10.61：工行风控弹窗特征词（3.10.60 真机 jbshield.alert.seen 原文）──
+    check(all(k in probes_m for k in ('@"设备环境存在"', '@"隐私信息泄露"',
+                                     '@"非法信息攻击"', '@"其他安全设备上使用"')) and
+          "3.10.61：工行风控弹窗原文" in probes_m,
+          "弹窗关键词表未补工行 3.10.60 真机文案「您的设备环境存在隐私信息泄露和非法信息攻击等风险，为了保护您的账户及资金安全，请您在其他安全设备上使用。」，该弹窗会继续以 jbshield.alert.seen 放行并触发风控主动退出")
+    check('@"安全提示"' not in probes_m and '@"账户及资金安全"' not in probes_m,
+          "弹窗关键词表混入了银行日常也会使用的宽泛词（安全提示 / 账户及资金安全），会误吞正常业务弹窗")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 

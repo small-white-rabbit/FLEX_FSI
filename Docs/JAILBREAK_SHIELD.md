@@ -331,6 +331,38 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 - 预期农行下一轮 trace：`jbshield.c-hooks installed=25 missing=readdir$INODE64,readdir_r$INODE64,_dyld_get_all_image_infos,dl_iterate_phdr,scandir$INODE64`（与 3.10.58 一致），`jbshield.audit procargsLeak=2~3 imageCovers=16`（`procargsLeak>0` 属安全模式预期，仅作观测，不代表需要重新启用原地覆写）。
 - 真机验收顺序：先验证农行恢复正常 → 再观察工行 / 途虎是否仍为 3.10.58 既有崩溃 → 若需继续收敛途虎，应优先补 `dl_iterate_phdr` / `_dyld_get_all_image_infos`（堵住 jbroot 哈希泄漏），而不是恢复进程内存原地覆写或退出类钩子。
 
+## 4.8 3.10.61：3.10.60 真机验收结论与工行风控弹窗收敛
+
+### 4.8.1 三份 3.10.60 真机 trace 的验收结果
+
+| App | 时间 | 关键证据 | 判定 |
+| --- | --- | --- | --- |
+| 中国农业银行 | 12-31 10:11:29 | `installed=25`、`objcHooks=27`、`cPathFilter=YES`、`procargsLeak=-1 imageCovers=16`；+1.424s `jbshield.alert.swallowed`；三次 `jbshield.hits`（+5.719s `background` total=1530、+7.085s `4s` total=1544、+34.375s `terminate` total=2167，`path=481(.thebootstrapped) env=55(DYLD_IMAGE_SUFFIX) image=435(roothideinit.dylib) proxy=224 alert=1 runtime=971(sysctl:kern.proc)`）；+2.921s `runtime.ready` | 3.10.59 引入的唯一新回归已消除，3.10.60 回滚达成目标 |
+| 中国工商银行 | 12-31 10:11:20 | 同配置（`installed=25`、`objcHooks=27`、`procargsLeak=-1 imageCovers=16`）；+1.693s `flex.autoshow.skipped jbShield=YES`；+1.782s `jbshield.alert.seen UIViewController \| 安全提示 \| 您的设备环境存在隐私信息泄露和非法信息攻击等风险，为了保护您的账户及资金安全，请您在其他安全设备上使用。`；**无 `jbshield.alert.swallowed`**；+1.871s `flex.window.shown key=NO top=47.0 level=1999`、+1.864s `flex.safearea.fixed top=0.0→47.0`、+5.929s `flex.key.stolen`；trace 到此结束，无 `crash.signal` / `crash.exception` / `jbshield.hits` | 仍为 3.10.58 既有的静默退出；自动面板抑制生效但风控判定已完成 |
+| 途虎养车 | — | 本轮无诊断条目、无日志行 | 见 §4.8.3 |
+
+`procargsLeak=-1` 与 §4.7.3 预期的 `2~3` 不符，说明 `FLEXingJBSAuditNativeProcArgsLeak` 在真机仍取不到 `kern.procargs2` 长度；`-1` 只表示自检不可用，不改变 25 个 C 钩子集合与农行存活的结论。
+
+### 4.8.2 工行与农行的唯一行为差异：弹窗是否被吞
+
+- 两者的 C 钩子集合、`objcHooks=27`、`jbshield.audit`、同一批 22 条越狱路径黑名单命中（带完整 `.jbroot-21BD8F4D03E55CE4` 前缀）、`proxy:NSURLSessionConfiguration.connectionProxyDictionary` 命中完全一致；农行遥测里 `path=481` / `env=55` / `image=435` / `runtime=971` 也说明路径、环境、镜像、sysctl 各面都持续被拦。路径 / 镜像 / 环境面的屏蔽不是分水岭。
+- `FLEXingJBSAlertTextShouldSwallow` 把 title 与 message 拼接后 `lowercaseString`，对 `FLEXingJBProbePresetAlertKeywords()` 逐词 `containsString`。工行文案含「风险」「安全」字样，但不构成既有的 `设备风险` / `环境风险` / `安全检测` / `环境异常` 等词条，因此 `FLEXingJBSAlertShouldSwallow` 返回 NO，`-[UIViewController presentViewController:animated:completion:]` 原样放行，只写一条 `jbshield.alert.seen`；风控流程得以继续到主动退出。农行弹窗命中关键词被 `return` 吞掉，对应 `jbshield.alert.swallowed` 与全程存活。
+- **3.10.61 改动**：`FLEXingJBProbePresetAlertKeywords()` 增加 4 个特征短语 `设备环境存在` / `隐私信息泄露` / `非法信息攻击` / `其他安全设备上使用`。命中后走既有分支：`FLEXingJBProbeRecordHit(FLEXingJBProbeKindAlert, "UIAlertController")`、`FLEXingJBSLogHotHit`、`jbshield.alert.swallowed`，然后 `return`（不调用原 IMP）。不加入 `安全提示` 与 `账户及资金安全`（银行日常提示也会使用，误吞正常业务弹窗）。纯数据表改动：不新增钩子、不写进程内存、不改窗口逻辑。
+- 本轮不改的独立观察点：`flex.autoshow.skipped` 只挡住 `-[UIWindow becomeKeyWindow]` 分支里的 `[manager performSelector:show]`（`shouldAutoShow` 条件含 `!jbShieldAutoShowBlocked`），而 `flex.window.shown` 由 `-[UIWindow setHidden:NO]` 且 `FLEXingIsFLEXWindow(self)` 触发，与 `shouldAutoShow` 无关；因此启动期 level=1999 的 FLEX 窗口依然存在（+1.871s），窗口成为非 key 时仍会走 `FLEXingReclaimKeyForFLEXIfNeeded` 并写 `flex.key.stolen`（+5.929s）。这是 3.10.59 自动面板抑制未覆盖的路径。
+
+### 4.8.3 途虎「诊断没有、日志也没有了」的成因
+
+- trace 是全局单文件 `com.github.devnoname120.flexing.launchtrace.log`：`FLEXingTraceLaunch` 取 `FLEXingLaunchTraceWritePaths()` 里第一个写成功的路径并缓存到 `gFLEXingLaunchTraceWorkingPath`，所有 App 的启动行混排；诊断页按 launch 分组展示，不是每个 App 一份文件。
+- `FLEXingTrimLaunchTraceIfNeeded` 在每次追加前检查：行数超过 400 或文件超过 256KB 即触发，从尾部保留最近 300 行并写一行 `trace.trimmed` 标记；同时按时间丢弃 7 天前的记录（`FLEXingLaunchTraceRetentionSeconds`）。途虎一次崩溃启动约 60 行（22 条 `jbshield.hit` + `crash.signal` + 16 条 `crash.probe` + `crash.walk.frame` 等），工行 / 农行每次 30~40 行；连续多轮验收后，途虎那次启动的整段行会被裁出保留窗口，诊断页不再生成该 App 的 session。解析时 `trace.trimmed` 标记行被跳过且不归属任何 session，`partial` 只在 `launch.result` / `launch.summary` 幸存时标注，因此不会留下「途虎记录残缺」的提示。
+- 3.10.60 已移除 `jbshield.procdeath`；`crash.signal` / `crash.probe` / `crash.walk.frame` 只在进程确实收到致命信号时由 `FLEXingCrashWriteTimestampedLine` 写出，`jbshield.hits` 只在 runtime 就绪后 4s / 进后台 / 即将退出三个时机之一写出。途虎本轮若未冷启动或不再崩溃，这三类行都不会产生。
+- 区分动作：冷启动一次途虎后立刻看诊断页；出现新的 `ctor.reached` / `launch.result` 会话即注入仍生效，若同时无 `crash.signal` 则闪退已消失；若连新会话都没有，用 `FLEXingLaunchTraceWriteTestReport()` 核对可写路径与 `FLEXingClearLaunchTrace()` 是否被触发过，而不是据此判断屏蔽失效。
+
+### 4.8.4 验收标准与后续顺序
+
+1. 工行下一轮 trace 应出现 `jbshield.alert.swallowed`，且不再出现该「安全提示」文案的 `jbshield.alert.seen`；进程应越过 +5.929s 并写出 `jbshield.hits` 快照。
+2. 若工行仍退出且 `flex.window.shown` 仍在启动期出现，按 §4.8.2 末段在 `setHidden:` 路径上做 A/B（只抑制屏蔽开启且非用户主动调出的启动期 FLEX 窗口），不动 C 钩子与进程环境。
+3. 途虎与 jbroot 哈希泄漏的收敛仍是补 `dl_iterate_phdr` / `_dyld_get_all_image_infos`，不恢复 environ 原地覆写或退出取证钩子。
+
 ## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
@@ -390,7 +422,7 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
   `_dyld_get_image_header` / `_dyld_get_image_vmaddr_slide` 时隐藏镜像成对返回同一封面镜像的 header 与
   slide，系统库（libunwind / backtrace / dyld 内部）仍拿真实值，避免误伤栈展开与符号化。
   封面数量最多 16 个（`imageCovers=`），隐藏镜像多于封面时会出现重名，但 name/header/slide 始终自洽。
-- 弹窗关键词过滤仅针对文本包含风险类关键词的 `UIAlertController` / `UIAlertView`，且不吞 FLEXing 自己的弹窗。
+- 弹窗关键词过滤仅针对文本包含风险类关键词的 `UIAlertController` / `UIAlertView`，且不吞 FLEXing 自己的弹窗；3.10.61 起关键词表补入工行风控文案的 4 个特征短语（见 §4.8.2），刻意不使用 `安全提示` / `账户及资金安全` 等银行日常也会使用的宽泛词。
 - 开关关闭 / 撤销授权时只还原 ObjC 方法 IMP；C 层 `MSHookFunction` 钩子保留但受 `gJBSActive` 原子标志门禁，
   过滤表按 `reload` 结果回落为仅扩展包画像。
 
@@ -408,4 +440,4 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 - `FLEXingManager/FLEXingAppSettingsViewController.m`
 - `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
 - `FLEXingManager/FLEXingUsageViewController.m`
-- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯 + 3.10.58 枚举补洞与 procargs2 修正 + 3.10.59 封面表 / 自动面板抑制 + 3.10.60 农行回滚断言组）
+- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯 + 3.10.58 枚举补洞与 procargs2 修正 + 3.10.59 封面表 / 自动面板抑制 + 3.10.60 农行回滚断言组 + 3.10.61 工行弹窗关键词断言组）
