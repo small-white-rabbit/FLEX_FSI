@@ -3609,92 +3609,10 @@ def main() -> int:
           "prioritizeToolbarTablePan:" not in probe_source,
           "公共导航容器应保护智能识别中心、Ads/Net 和切换后的列表，同时保留边缘返回手势")
 
-    # ── 3.10.47 开关式越狱检测屏蔽（JailbreakShield）──
-    jb_h = (ROOT / "Patches/FLEXingJailbreakShield.h").read_text(encoding="utf-8")
-    jb_m = (ROOT / "Patches/FLEXingJailbreakShield.m").read_text(encoding="utf-8")
-    usage_m = (ROOT / "FLEXingManager/FLEXingUsageViewController.m").read_text(encoding="utf-8")
-    injdiag_m = (ROOT / "FLEXingManager/FLEXingInjectionDiagnosticsViewController.m").read_text(encoding="utf-8")
     pack_m = (ROOT / "Shared/FLEXingPackManager.m").read_text(encoding="utf-8")
     probes_h = (ROOT / "Shared/FLEXingJailbreakProbes.h").read_text(encoding="utf-8")
     probes_m = (ROOT / "Shared/FLEXingJailbreakProbes.m").read_text(encoding="utf-8")
     netfilter_m = (ROOT / "Patches/FLEXingNetworkFilterRuntime.m").read_text(encoding="utf-8")
-    check("FLEXingJailbreakShield" in jb_h and
-          "- (void)startForBundle:" in jb_h and "- (void)stop;" in jb_h and
-          "- (NSDictionary<NSString *, id> *)diagnostics;" in jb_h,
-          "FLEXingJailbreakShield.h 缺少开关式启停 / 诊断入口声明")
-    check("FLEXingIsJailbreakShieldEnabledForBundle" in jb_m and
-          "FLEXingPackRuntime startForBundle:" in jb_m and
-          "method_setImplementation" in jb_m and
-          "FLEXingJBSInstallObjCHooksLocked" in jb_m and
-          "FLEXingJBSRestoreHooksLocked" in jb_m,
-          "FLEXingJailbreakShield 缺少开关门禁、ObjC 钩子安装 / 还原逻辑")
-    check(all(tok in jb_m for tok in ("fileExistsAtPath:", "canOpenURL:", "environment",
-                                      "sysctl", "_dyld_get_image_name", "objc_copyImageNames",
-                                      "presentViewController:animated:completion:")),
-          "FLEXingJailbreakShield 屏蔽范围不完整（文件 / URL Scheme / 环境 / 镜像名 / 提示弹窗）")
-    check("kJailbreakShield" in appcfg_m and '@"JailbreakShieldEnabled"' in appcfg_m and
-          "FLEXingIsJailbreakShieldEnabledForBundle" in appcfg_h and
-          "FLEXingSaveJailbreakShieldOverride" in appcfg_h and
-          "FLEXingJailbreakShieldHiddenPaths" in appcfg_h and
-          "FLEXingJailbreakShieldHiddenSchemes" in appcfg_h and
-          "return override ? override.boolValue : NO;" in appcfg_m,
-          "AppConfig 缺少越狱检测屏蔽的单 App 开关（默认必须关闭，属于可选屏蔽）")
-    check("Patches/FLEXingJailbreakShield.m" in mk_m,
-          "Makefile 未把 FLEXingJailbreakShield.m 加入 Tweak 编译集")
-    check("[[FLEXingJailbreakShield sharedShield] startForBundle:bundleID]" in installer_m and
-          installer_m.index("FLEXingLaunchFlowSkipperInstallForBundle(bundleID);") <
-          installer_m.index("[[FLEXingJailbreakShield sharedShield] startForBundle:bundleID]") and
-          "[[FLEXingJailbreakShield sharedShield] stop]" not in installer_m,
-          "规则安装器未在 admission 门禁之前启动越狱检测屏蔽（或误放进 teardown 清单）")
-    check("currentBundleAllowsJailbreakShield" in tweak_m and
-          "FLEXingIsJailbreakShieldEnabledForBundle(currentBundleIdentifier)" in tweak_m and
-          "if (currentBundleAllowsAdSkipFallback || currentBundleAllowsJailbreakShield)" in tweak_m,
-          "Tweak.xm 门禁未允许「只开越狱检测屏蔽、未授权规则」的 App 进入安装流程")
-    check("shieldOn" in pack_m and "FLEXingJailbreakShieldHiddenPaths()" in pack_m and
-          "+ (void)stop {\n    @synchronized (self) { gJBCStarted = NO; }\n" in pack_m and
-          "[self reload];" in pack_m,
-          "PackRuntime 未把越狱检测屏蔽开关并入 C 层路径过滤（或 stop 会误清屏蔽开关的过滤表）")
-    appsettings_m = (ROOT / "FLEXingManager/FLEXingAppSettingsViewController.m").read_text(encoding="utf-8")
-    check("jailbreakShieldSwitch" in appsettings_m and
-          "jailbreakShieldSwitchChanged:" in appsettings_m and
-          "FLEXingSaveJailbreakShieldOverride" in appsettings_m and
-          "越狱检测屏蔽" in appsettings_m and
-          "return 6;" in appsettings_m,
-          "管理 App 设置页缺少越狱检测屏蔽的可选开关（Hook 与加载分区第 6 行）")
-    check("jbshield" in installer_m and "jbshield" in injdiag_m and
-          "仅启用越狱检测屏蔽" in installer_m and "仅越狱检测屏蔽" in injdiag_m,
-          "仅开越狱检测屏蔽的启动结论未接入注入诊断（jbshield）")
-    check("越狱检测屏蔽" in usage_m and "1 + 6 + 规则 + 1 行" in usage_m,
-          "使用说明未同步越狱检测屏蔽开关与单 App 设置行数")
-    check(all(tok in jb_m for tok in ("faccessat", "fstatat", "readlink", "realpath", "statfs",
-                                      "syscall", "fork", "openat",
-                                      "objc_copyImageNames",
-                                      "CFNetworkCopySystemProxySettings")),
-          "FLEXingJailbreakShield 缺少常见越狱 / 代理检测入口（syscall 直调、fork、镜像枚举、代理设置伪装）")
-    check(all(tok in jb_m for tok in ("createFileAtPath:contents:attributes:",
-                                      "checkResourceIsReachableAndReturnError:",
-                                      "writeToFile:atomically:encoding:error:",
-                                      "writeToFile:options:error:",
-                                      "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:",
-                                      "subpathsAtPath:", "isDeletableFileAtPath:",
-                                      "openURL:options:completionHandler:",
-                                      "connectionProxyDictionary")),
-          "FLEXingJailbreakShield 缺少写入测试 / NSURL 可达性 / openURL / 代理配置等 ObjC 检测入口")
-    check(all(tok in probes_m for tok in ("procursus", "trollstore", "palera1n", "checkra1n",
-                                          "frida", "cycript", "substitute", "rocketbootstrap",
-                                          "com.ikey.bbot", "/etc/master.passwd")),
-          "探针目录内置隐藏路径未覆盖常见 rootless / 越狱工具探针（Dopamine / palera1n / TrollStore / Frida / Cycript 等）")
-    # 3.10.51 稳定性重写：不得再 hook ObjC 运行时 / dyld / dlsym / dladdr 等自举热路径，
-    # 也不得在启动期做全量类扫描（会触发 Swift 类元数据过早实例化 / 递归 dispatch_once）。
-    check(all(bad not in jb_m for bad in ("gOrigObjcGetClass", "gOrigDlsym", "objc_getClassList",
-                                          "gOrigClassGetImageName",
-                                          "gOrigDlopen", "FLEXingJBSUIApplicationMain",
-                                          "FLEXingJBSSelectorLooksLikeProxyCheck",
-                                          "FLEXingJBSClassNameLooksLikeJailbreakDetector")),
-          "越狱检测屏蔽仍包含高危运行时钩子或启动期全量类扫描（Swift App / 递归 dispatch_once 崩溃根因）")
-    check("__atomic_load_n(&gJBSProxyEmptySettings, __ATOMIC_ACQUIRE)" in jb_m and
-          "CFRetain(empty)" in jb_m,
-          "代理设置伪装未使用预建空字典 + CFRetain（避免每次调用泄露 CFDictionary）")
     check("_MSSafeMode" in probes_m and "_SafeMode" in probes_m and
           "FLEXingJBProbeEnvShouldHide" in pack_m and
           'strcasestr(path, "reflex")' in pack_m,
@@ -3702,8 +3620,6 @@ def main() -> int:
     # ── 3.10.50/3.10.51 rootless 调用方豁免：改为启动时预计算地址区间表（纯 C，无 dladdr） ──
     check("FLEXingJBCCallerShouldBypassPathHiding" in pack_m and
           "FLEXingJBCCallerShouldBypassPathHiding" in (ROOT / "Shared/FLEXingPackManager.h").read_text(encoding="utf-8") and
-          "FLEXingJBCCallerShouldBypassPathHiding(caller)" in jb_m and
-          "__builtin_return_address(0)" in jb_m and
           '"roothide"' in pack_m and '"libroot"' in pack_m and
           "gJBCExemptRanges" in pack_m and "FLEXingJBCBuildExemptRanges" in pack_m and
           "gJBCRawDladdr" not in pack_m and "dladdrFn" not in pack_m,
@@ -3749,71 +3665,11 @@ def main() -> int:
           "if (!FLEXingRuntimeIsReadyForClassScan()) return 0;" in lat_m,
           "启动流程跳过 / 开屏终结器仍在 %ctor 阶段直接 objc_getClassList")
 
-    # ── 3.10.53 越狱检测屏蔽通用化：声明式探针目录 + 命中遥测 + 自定义路径 + 目录枚举过滤 ──
-    check("FLEXingJBProbePresetPaths" in probes_h and "FLEXingJBProbePresetSchemes" in probes_h and
-          "FLEXingJBProbePresetImageTokens" in probes_h and "FLEXingJBProbePresetAlertKeywords" in probes_h and
-          "FLEXingJBProbeEnvShouldHide" in probes_h and "FLEXingJBProbeRecordHit" in probes_h and
-          "FLEXingJBProbeHitSnapshot" in probes_h and "FLEXingJBProbeHitSummary" in probes_h and
-          "FLEXingJBProbePresetPaths" in probes_m and "FLEXingJBProbeRecordHit" in probes_m and
-          "__atomic_fetch_add" in probes_m and "__atomic_compare_exchange_n" in probes_m,
-          "越狱探针目录 / 命中遥测模块接口不完整")
-    check(mk_m.count("Shared/FLEXingJailbreakProbes.m") >= 2,
-          "Makefile 未把 FLEXingJailbreakProbes.m 同时加入 Tweak 与管理 App 编译集")
-    check(all(tok in probes_m for tok in ("procursus", "trollstore", "palera1n", "checkra1n",
-                                          "frida", "cycript", "substitute", "rocketbootstrap",
-                                          "com.ikey.bbot", "/etc/master.passwd",
-                                          "/etc/fstab", "/var/lib/apt", "/Applications/Installous.app",
-                                          "/evasi0n7", "/taurine", "/var/jailbreak.txt",
-                                          "/private/vstb_writable_check")),
-          "探针目录未覆盖常见 rootless / 越狱工具 / 旧越狱产物 / 写入测试探针")
-    check(all(tok in probes_m for tok in ('"SHELL"', "_MSSafeMode", "_SafeMode", "ROOTHIDE", "ROOTLESS",
-                                          "DYLD_", "JB_")),
-          "环境变量探针未覆盖 SHELL / _MSSafeMode / ROOTHIDE 等")
-    check("ifile://" in probes_m and "icy://" in probes_m and "installous://" in probes_m,
-          "URL Scheme 探针未覆盖 ifile / icy / installous")
-    check("FLEXingJBProbePresetPaths()" in appcfg_m and
-          "FLEXingJBProbePresetSchemes()" in appcfg_m and
-          "FLEXingJailbreakShieldCustomPaths" in appcfg_h and
-          "FLEXingSaveJailbreakShieldCustomPaths" in appcfg_h and
-          "JailbreakShieldExtraPaths" in appcfg_m and
-          "FLEXingNormalizeJailbreakShieldPaths" in appcfg_m,
-          "AppConfig 未把隐藏路径 / Scheme 切到声明式探针目录或缺少自定义隐藏路径接口")
-    check(all(tok in jb_m for tok in ("FLEXingJBProbePresetImageTokens", "FLEXingJBProbePresetAlertKeywords",
-                                      "FLEXingJBProbeEnvShouldHide", "FLEXingJBProbeRecordHit",
-                                      "FLEXingJBProbeHitSnapshot", "FLEXingJBProbeHitSummary",
-                                      "FLEXingJBProbeResetHits", "jbshield.hits",
-                                      "FLEXingJBSBuildImageTokenTable")),
-          "FLEXingJailbreakShield 未接入探针目录 / 命中遥测 / jbshield.hits 汇总")
-    check(all(tok in jb_m for tok in ("readdir", "readdir_r", "FLEXingJBSDirEntryNameHidden",
-                                      "FLEXingJBSRelativePathHidden", "FLEXingJBSFilterDirectoryResult",
-                                      "enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:",
-                                      "attributesOfFileSystemForPath:error:", "resourceValuesForKeys:error:",
-                                      "UIAlertView", "system", "popen", "chdir")),
-          "FLEXingJailbreakShield 缺少目录枚举条目过滤 / 新检测面（UIAlertView、system/popen、chdir、NSURL 资源值）")
     check("FLEXingJBProbeEnvShouldHide" in pack_m and
           "FLEXingJBProbeRecordHit(FLEXingJBProbeKindPath, path)" in pack_m and
           "FLEXingJBProbeRecordHit(FLEXingJBProbeKindEnv, name)" in pack_m and
           "strlen(utf8) < 4" in pack_m,
           "C 层路径过滤未接入共享环境变量判定 / 命中遥测 / 4 字符自定义探针")
-    check("FLEXingJBSAlertTextShouldSwallow" in jb_m and
-          "FLEXingJBProbePresetAlertKeywords()" in jb_m and
-          "FLEXingJBProbeRecordHit(FLEXingJBProbeKindAlert" in jb_m,
-          "弹窗屏蔽未切到探针目录关键词或缺少命中遥测")
-    check("showJailbreakShieldSettings" in appsettings_m and
-          "showJailbreakShieldCustomPathsEditor" in appsettings_m and
-          "FLEXingSaveJailbreakShieldCustomPaths" in appsettings_m and
-          "FLEXingJBProbePresetPaths" in appsettings_m,
-          "设置页缺少通用化说明或自定义隐藏路径入口")
-    check("jbshield.hits" in injdiag_m and "越狱屏蔽命中" in injdiag_m and
-          "越狱屏蔽命中" in usage_m and "自定义隐藏路径" in usage_m and
-          "Docs/JAILBREAK_SHIELD.md" in usage_m,
-          "注入诊断 / 使用说明未同步命中摘要与自定义路径说明")
-    jailbreak_doc = ROOT / "Docs/JAILBREAK_SHIELD.md"
-    check(jailbreak_doc.exists() and
-          "检测面" in jailbreak_doc.read_text(encoding="utf-8") and
-          "FLEXingJBProbePresetPaths" in jailbreak_doc.read_text(encoding="utf-8") and
-          "jbshield.hits" in jailbreak_doc.read_text(encoding="utf-8"),
-          "缺少越狱检测屏蔽通用化文档（检测面矩阵 / 探针目录 / 命中诊断）")
 
     # ── 3.10.54：符号解析兜底（加固进程里 dlsym 取不到 MSHookFunction）+ 命中即时 trace + .jbroot 目录项过滤 ──
     check("FLEXingFindSymbolInLoadedImages" in cfg_h and
@@ -3829,48 +3685,13 @@ def main() -> int:
           "libsubstrate.dylib" in cfg_m and
           "FLEXING_ROOT_PATH_NS" in cfg_m,
           "FLEXingConfig 缺少不依赖 dlsym 的符号解析兜底（已加载镜像符号表 / jbroot dlopen 注入库）")
-    check("FLEXingResolveMSHookFunction" in jb_m and
-          "FLEXingResolveSymbol(" in jb_m and
-          "FLEXingResolveMSHookFunction" in pack_m and
+    check("FLEXingResolveMSHookFunction" in pack_m and
           "FLEXingResolveSymbol(" in pack_m and
           "FLEXingResolveMSHookFunction" in netfilter_m and
-          'dlsym(RTLD_DEFAULT, "MSHookFunction")' not in jb_m and
           'dlsym(RTLD_DEFAULT, "MSHookFunction")' not in pack_m and
           'dlsym(RTLD_DEFAULT, "MSHookFunction")' not in netfilter_m,
           "C 层钩子安装仍直接 dlsym(MSHookFunction)（途虎等加固进程取不到会退化成 ObjC hooks only）")
-    check("FLEXingJSDladdr" not in jb_m and
-          "FLEXingJBSDladdr" in jb_m and
-          "FLEXingJBSCImageHidden(info->dli_fname)" in jb_m and
-          "FLEXING_JBS_HOOK_C(\"dladdr\"" in jb_m,
-          "缺少 dladdr 反篡改屏蔽（dladdr(IMP) 会暴露 FLEXing / substrate 镜像）")
-    check('"jbroot"' in jb_m and
-          '"dopamine"' in jb_m and
-          '"serotonin"' in jb_m and
-          '"unc0ver"' in jb_m and
-          '"checkra1n"' in jb_m and
-          '"palera1n"' in jb_m and
-          '"taurine"' in jb_m and
-          '"odyssey"' in jb_m,
-          "目录项过滤缺少 .jbroot-* / 旧越狱工具名（roothide 会向 App 暴露 .jbroot 目录）")
-    check("jbshield.hit" in jb_m and
-          "FLEXingJBSLogHotHit" in jb_m and
-          'FLEXingJBSLogHotHit(@"path", path)' in jb_m and
-          'FLEXingJBSLogHotHit(@"dir", name)' in jb_m and
-          'FLEXingJBSLogHotHit(@"env", name)' in jb_m and
-          'FLEXingJBSLogHotHit(@"scheme", absolute)' in jb_m and
-          'FLEXingJBSLogHotHit(@"proxy"' in jb_m and
-          'FLEXingJBSLogHotHit(@"alert"' in jb_m,
-          "越狱屏蔽命中缺少即时 jbshield.hit trace（加固 App 启动即崩时看不到 4s 快照）")
-    check("FLEXingJBSSanitizeProcessEnvironment" in jb_m and
-          "extern char **environ;" in jb_m and
-          "FLEXingJBProbeEnvShouldHide(name)" in jb_m and
-          'strcasecmp(name, "JBROOT") == 0' not in jb_m and
-          "unsetenv(names[i])" in jb_m and
-          "FLEXingJBSSanitizeProcessEnvironment();" in jb_m and
-          "getenv(kNames[i])" not in jb_m,
-          "越狱屏蔽未在武装时遍历 environ 物理脱敏全部探针环境变量（含 JBROOT；3.10.54 用 getenv 判断会被自家 getenv 钩子返回 NULL 导致从未执行）")
 
-    # ── 3.10.55：崩溃现场命中环形缓冲 + 镜像枚举补洞 + 环境直读补洞 ──
     check("FLEXingJBProbeWriteRecentCrashLines" in probes_h and
           "FLEXingJBProbeWriteRecentCrashLines" in probes_m and
           "crash.probe" in probes_m and
@@ -3878,46 +3699,6 @@ def main() -> int:
           "FLEXingJBRecordRecent" in probes_m and
           "FLEXingJBProbeWriteRecentCrashLines(gFLEXingCrashTraceFD" in cfg_m,
           "崩溃处理器未把最近命中（含 C 钩子）写成 crash.probe trace 行（加固 App 0.5s 闪退时看崩溃前查了什么）")
-    check("_dyld_get_image_header" in jb_m and
-          "FLEXingJBSDyldGetImageHeader" in jb_m and
-          "gJBSBenignImageHeader" in jb_m and
-          "FLEXingJBSIteratePhdr" in jb_m and
-          "FLEXingJBSPhdrTrampoline" in jb_m and
-          "dl_iterate_phdr" in jb_m and
-          "FLEXingJBSNSGetEnviron" in jb_m and
-          "_NSGetEnviron" in jb_m and
-          "gJBSFilteredEnviron" in jb_m and
-          "FLEXingJBSScandir" in jb_m and
-          "FLEXingJBSBuildFilteredEnviron" in jb_m and
-          "FLEXING_JBS_HOOK_C(\"_dyld_get_image_header\"" in jb_m and
-          "FLEXING_JBS_HOOK_C(\"dl_iterate_phdr\"" in jb_m and
-          "FLEXING_JBS_HOOK_C(\"_NSGetEnviron\"" in jb_m and
-          "FLEXING_JBS_HOOK_C(\"scandir\"" in jb_m,
-          "镜像枚举 / 环境直读仍有缺口：缺 _dyld_get_image_header 替换、dl_iterate_phdr 过滤、_NSGetEnviron 过滤或 scandir 过滤")
-    check("appCaller = strstr(callerInfo.dli_fname" in jb_m and
-          "if (!appCaller) return rc;" in jb_m and
-          "gOrigDladdr(caller, &callerInfo)" in jb_m,
-          "dladdr 钩子未对系统库调用方豁免（会破坏 libsystem_c backtrace / 崩溃栈变 0 帧）")
-
-    # ── 3.10.56：JBROOT 物理脱敏 + 镜像 header/slide 成对伪装且仅限 App 调用方 + kern.procargs2 + 缺失符号日志 ──
-    check("FLEXingJBSCallerIsAppCode" in jb_m and
-          "if (!FLEXingJBSCallerIsAppCode(__builtin_return_address(0))) return header;" in jb_m and
-          "gJBSBenignImageSlide" in jb_m and
-          "FLEXingJBSDyldGetImageSlide" in jb_m and
-          'FLEXING_JBS_HOOK_C("_dyld_get_image_vmaddr_slide"' in jb_m and
-          "return __atomic_load_n(&gJBSBenignImageSlide, __ATOMIC_ACQUIRE);" in jb_m,
-          "dyld header/slide 伪装未成对且未限定 App 调用方（3.10.55 全局换 header 会让 libunwind 校验 FDE 失败、崩溃栈 0 帧；只换 header 不换 slide 会算出越界地址）")
-    check("FLEXingJBSScrubProcArgs" in jb_m and
-          "KERN_PROCARGS2" in jb_m and
-          "FLEXingJBSScrubProcArgs(*oldlenp, oldp);" in jb_m and
-          "sysctl:kern.procargs2" in jb_m and
-          "memchr(bytes + start, '=', probeLimit)" in jb_m,
-          "sysctl 钩子未清理 kern.procargs2 原始环境块（可绕过 getenv/environ 直读 JBROOT、DYLD_*）")
-    check('missing=%@",' in jb_m and
-          "[missing addObject:@(symbolName)]" in jb_m and
-          '[missing componentsJoinedByString:@","]' in jb_m and
-          "installed=%d missing=%@",
-          "jbshield.c-hooks 未列出解析失败的符号名（无法定位 23/24 缺的是哪个补洞钩子）")
 
     # ── 3.10.57：共享缓存库符号解析兜底（dl_iterate_phdr）+ 坏 PC 崩溃现场寄存器/帧指针回溯 + syscall(SYS_sysctl) 补洞 ──
     check("kSharedCacheLibs" in cfg_m and
@@ -3936,133 +3717,17 @@ def main() -> int:
           "info->si_addr" in cfg_m and
           "<sys/ucontext.h>" in cfg_m,
           "崩溃处理器未在 backtrace 0 帧时输出 ucontext 寄存器（pc/lr/fp/sp）与帧指针回溯（途虎 SIGBUS 跳 0xeee1 时 libunwind 返回 0 帧，拿不到崩点）")
-    check("SYS_sysctl" in jb_m and
-          "syscall:sysctl:kern.procargs2" in jb_m and
-          "syscall:sysctl:kern.proc" in jb_m and
-          "FLEXingJBSScrubProcArgs(*ctlOldLen, ctlOld)" in jb_m,
-          "syscall 钩子未处理直调 SYS_sysctl（可绕过 sysctl 钩子读取 kern.procargs2 原始环境块 / P_TRACED）")
-    check("FLEXingJBSDyldGetAllImageInfos" in jb_m and
-          'FLEXING_JBS_HOOK_C("_dyld_get_all_image_infos"' in jb_m and
-          "dyld_all_image_infos" in jb_m and
-          "inCallerCheck" in jb_m,
-          "缺少 dyld_all_image_infos 探针或 FLEXingJBSCallerIsAppCode 重入保护")
 
-    # ── 3.10.58：kern.procargs2 mib 分支顺序修正 + $INODE64 目录枚举钩子 + NSFileManager 枚举器过滤 ──
-    check("name[2] == KERN_PROCARGS2" in jb_m and
-          "ctlName[2] == KERN_PROCARGS2" in jb_m and
-          "name[1] == KERN_PROCARGS2" not in jb_m and
-          "ctlName[1] == KERN_PROCARGS2" not in jb_m and
-          jb_m.find("name[2] == KERN_PROCARGS2") < jb_m.find("} else if (name[1] == KERN_PROC)") and
-          jb_m.find("ctlName[2] == KERN_PROCARGS2") < jb_m.find("} else if (ctlName[1] == KERN_PROC)"),
-          "sysctl/syscall 钩子未先判断 name[2]==KERN_PROCARGS2（KERN_PROCARGS2 是 KERN_PROC 的子选择器，按旧顺序永远进不了 scrub 分支，原始环境块继续泄漏 JBROOT/DYLD_*）")
-    check('FLEXING_JBS_HOOK_C("readdir$INODE64"' in jb_m and
-          'FLEXING_JBS_HOOK_C("readdir_r$INODE64"' in jb_m and
-          'FLEXING_JBS_HOOK_C("scandir$INODE64"' in jb_m and
-          'FLEXING_JBS_HOOK_C("__getdirentries64"' in jb_m and
-          "FLEXingJBSGetDirentries64" in jb_m and
-          "entry->d_reclen" in jb_m and
-          "memmove(bytes + written, bytes + offset, reclen)" in jb_m,
-          "目录枚举未挂 $INODE64 变体与 __getdirentries64（现代 SDK 编译的 App 调 readdir$INODE64，裸 readdir 钩子拦不到，.jbroot-<hash> 目录项直接漏出）")
-    check("FLEXingJBSFilteredEnumerator" in jb_m and
-          "initWithEnumerator:result urlMode:NO" in jb_m and
-          "initWithEnumerator:result urlMode:YES" in jb_m and
-          "- (id)nextObject" in jb_m and
-          "flexing_skipDescendentsOfEnumerator" in jb_m,
-          "NSFileManager enumeratorAtPath:/enumeratorAtURL: 返回值未包过滤枚举器（只检查根路径，逐项枚举仍会吐出 .jbroot-* 目录项）")
     check("code=%d" in cfg_m and "info->si_code" in cfg_m,
           "crash.signal.ctx 未记录 si_code（无法判断 SIGBUS 是坏地址跳转还是对齐/对象错误）")
 
-    # ── 3.10.59：镜像伪装封面表 + libdyld 共享缓存路径 + procargs 自检 + alert.seen + autoShow 抑制 ──
-    check("FLEXING_JBS_COVER_MAX" in jb_m and
-          "FLEXingJBSCoverNameForIndex" in jb_m and
-          "FLEXingJBSCoverHeaderForIndex" in jb_m and
-          "FLEXingJBSCoverSlideForIndex" in jb_m and
-          "gJBSCoverImageCount" in jb_m and
-          "const char *cover = FLEXingJBSCoverNameForIndex(index);" in jb_m and
-          "const void *cover = FLEXingJBSCoverHeaderForIndex(index);" in jb_m and
-          "return FLEXingJBSCoverSlideForIndex(index);" in jb_m,
-          "隐藏镜像仍全部伪装成同一个 Foundation / 同一个 header（镜像名重复 + 名字与 LC_ID_DYLIB 不符即可被反推 hook），缺少按 index 分配的真实系统库封面表")
     check('"/usr/lib/system/libdyld.dylib"' in cfg_m and
           "FLEXingCrashHandlerIsActive" in cfg_h and
           "int FLEXingCrashHandlerIsActive(void)" in cfg_m,
           "FLEXingResolveSymbol 未补 /usr/lib/system/libdyld.dylib（dl_iterate_phdr / _dyld_get_all_image_infos 仍 missing），或未导出崩溃上下文探测接口")
-    check("jbshield.audit" in jb_m and
-          "procargsLeak=%d imageCovers=%d" in jb_m and
-          "FLEXingJBSAuditNativeProcArgsLeak" in jb_m and
-          "KERN_PROCARGS2" in jb_m,
-          "缺少 kern.procargs2 原始环境残留自检日志（procargsLeak / imageCovers）")
-    check("jbshield.alert.seen" in jb_m and
-          "FLEXingJBSLogAlertSeen" in jb_m and
-          '@"%@ | %@ | %@"' in jb_m and
-          "NSStringFromClass(object_getClass(presenter))" in jb_m,
-          "未被吞掉的 UIAlertController 未记录 presenter/标题/正文（jbshield.alert.seen），无法判断工行是否弹过风险提示")
-    check("currentBundleJailbreakShieldEnabled" in tweak_m and
-          "currentBundleJailbreakShieldEnabled = currentBundleAllowsJailbreakShield;" in tweak_m and
-          "jbShieldAutoShowBlocked" in tweak_m and
-          "flex.autoshow.skipped" in tweak_m and
-          "currentBundleShouldAutoShow && !jbShieldAutoShowBlocked;" in tweak_m,
-          "Tweak.xm 未在越狱屏蔽开启时抑制启动自动弹出 FLEX 面板（工行 autoShow=YES 1.48s 弹出 level=1999 窗口，7.9s 退后台、8.4s 静默退出）")
 
-    # ── 3.10.60 热修复：回滚 3.10.59 引入农行新闪退的两项高危改动 ──
-    # 1) 不再原地覆写 environ 字符串（仅 unsetenv，保留 3.10.58 已验证行为）
-    check("memset(entry, 'x', total)" not in jb_m and
-          "rawEntries[count]" not in jb_m and
-          "for (int i = 0; i < count; i++) unsetenv(names[i]);" in jb_m and
-          "3.10.60 回滚说明" in jb_m,
-          "3.10.60 未回滚 environ 原地 memset：缓存了 JBROOT/DYLD_* 指针的加载器或风控 SDK 会读到垃圾串崩溃")
-    # 2) 不再 hook exit/_exit/abort/kill/raise（恢复 3.10.58 的 25 个 C 钩子集合）
-    check('FLEXING_JBS_HOOK_C("exit"' not in jb_m and
-          'FLEXING_JBS_HOOK_C("_exit"' not in jb_m and
-          'FLEXING_JBS_HOOK_C("abort"' not in jb_m and
-          'FLEXING_JBS_HOOK_C("kill"' not in jb_m and
-          'FLEXING_JBS_HOOK_C("raise"' not in jb_m and
-          "FLEXingJBSLogProcDeath" not in jb_m,
-          "3.10.60 未移除 exit/_exit/abort/kill/raise 退出取证钩子：非异步信号安全的 backtrace/ObjC trace 会引入新闪退")
 
-    # ── 3.10.61：工行风控弹窗特征词（3.10.60 真机 jbshield.alert.seen 原文）──
-    check(all(k in probes_m for k in ('@"设备环境存在"', '@"隐私信息泄露"',
-                                     '@"非法信息攻击"', '@"其他安全设备上使用"')) and
-          "3.10.61：工行风控弹窗原文" in probes_m,
-          "弹窗关键词表未补工行 3.10.60 真机文案「您的设备环境存在隐私信息泄露和非法信息攻击等风险，为了保护您的账户及资金安全，请您在其他安全设备上使用。」，该弹窗会继续以 jbshield.alert.seen 放行并触发风控主动退出")
-    check('@"安全提示"' not in probes_m and '@"账户及资金安全"' not in probes_m,
-          "弹窗关键词表混入了银行日常也会使用的宽泛词（安全提示 / 账户及资金安全），会误吞正常业务弹窗")
 
-    # ── 3.10.62：工行「吞掉一个 UIAlertController 后屏幕仍有提示」纯取证（不改屏蔽行为）──
-    check("jbshield.present.seen" in jb_m and
-          "FLEXingJBSLogPresentedSeen" in jb_m and
-          "FLEXingJBSLogPresentedSeen(selfObj, presented)" in jb_m,
-          "未吞的非 UIAlertController presented 控制器未记录（jbshield.present.seen）：无法区分自定义 VC 弹窗与 UIWindow 直接显示")
-    check("gJBSProcargs2ScrubCount" in jb_m and
-          "procargs2Scrub=%d" in jb_m and
-          jb_m.count("__atomic_fetch_add(&gJBSProcargs2ScrubCount, 1, __ATOMIC_RELAXED)") == 3,
-          "kern.procargs2 经 libc 三处接口（sysctl / sysctlbyname / syscall(SYS_sysctl)）被读取的计数未完整接入 jbshield.hits")
-    check("window.level.probe" in tweak_m and
-          "currentBundleJailbreakShieldEnabled && self.windowLevel >= 2000" in tweak_m,
-          "jbShield 开启 App 的高层級非 FLEX 窗口（level>=2000）未记录 window.level.probe：独立 UIWindow 提示仍不可见")
-
-    # ── 3.10.63：RootHide 黑名单思路对齐（Mach 服务 / sandbox_check / 进程表剔除 / LSApplicationWorkspace）──
-    check('FLEXING_JBS_HOOK_C("sandbox_check", FLEXingJBSandboxCheck, gOrigSandboxCheck)' in jb_m and
-          'FLEXING_JBS_HOOK_C("bootstrap_look_up", FLEXingJBSBootstrapLookUp, gOrigBootstrapLookUp)' in jb_m and
-          'FLEXING_JBS_HOOK_C("proc_pidpath", FLEXingJBSProcPidPath, gOrigProcPidPath)' in jb_m and
-          "FLEXingJBSMachServiceNameHidden" in jb_m and
-          '"cy:"' in jb_m and '"lh:"' in jb_m and
-          "BOOTSTRAP_UNKNOWN_SERVICE 1102" in jb_m,
-          "缺少 sandbox_check / bootstrap_look_up / proc_pidpath 钩子：cy:/lh: Mach 服务探测与按 pid 查路径仍裸露")
-    check("FLEXingJBSProcCommHidden" in jb_m and
-          "*oldlenp = kept * sizeof(struct kinfo_proc);" in jb_m and
-          "procs[kept] = procs[i];" in jb_m,
-          "sysctl(KERN_PROC) 仍只清 P_TRACED、未从 kinfo_proc 数组压缩剔除 sshd/frida-server 等越狱进程并扣减 oldlenp")
-    check('NSClassFromString(@"LSApplicationWorkspace")' in jb_m and
-          "FLEXingJBSSchemeTokenShouldHide" in jb_m and
-          "applicationsAvailableForHandlingURLScheme:" in jb_m,
-          "未 hook LSApplicationWorkspace（canOpenURL / applicationsAvailableForHandlingURLScheme），App 可绕过 UIApplication 查越狱 scheme")
-    check('gOrigOpen(rhPathC, O_RDONLY, 0)' in jb_m and
-          '@"jbshield.roothide"' in jb_m and
-          'RootHideConfig.plist' in jb_m and
-          'FLEXING_JBS_HOOK_C("exit"' not in jb_m and
-          'FLEXING_JBS_HOOK_C("kill"' not in jb_m and
-          "memset(entry, 'x'" not in jb_m,
-          "RootHideConfig.plist 未走 gOrigOpen 绕开自家路径隐藏（或引入退出钩子/进程环境原地覆写回退）")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

@@ -38,13 +38,9 @@ BOOL initialized = NO;
 id manager = nil;
 SEL show = nil;
 BOOL didAutoShowExplorer = NO;
-BOOL didNotifyJailbreakShieldAutoShowSkipped = NO;
 NSString *currentBundleIdentifier = nil;
 BOOL currentBundleAllowsFLEX = NO;
 BOOL currentBundleShouldAutoShow = NO;
-/// 3.10.59：本 App 是否打开了「越狱检测屏蔽」。打开时启动阶段不自动弹出 FLEX 面板
-/// （见 -[UIWindow becomeKeyWindow] 钩子里的说明）。
-BOOL currentBundleJailbreakShieldEnabled = NO;
 
 static NSHashTable *windowsWithGestures = nil;
 // 只有目标 App 的新模块启动完成后才在 UIView 热路径上做 L2/L3 规则匹配，
@@ -581,18 +577,8 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
     }
 
     BOOL isFLEXWindow = FLXWindowClass && [self isKindOfClass:FLXWindowClass()];
-    // 3.10.59：开了「越狱检测屏蔽」的 App 启动时不自动弹出 FLEX 面板 —— 加固 / 风控 App
-    // 常把启动阶段凭空多出来的窗口（FLEX 窗口 level=1999、非宿主 UIWindow 子类）当作
-    // 注入 / 浮窗篡改证据。工行 3.10.58 trace：`autoShow=YES`，1.48s `flex.window.shown`
-    // → 7.5s 宿主窗口抢回 key → 7.9s 退后台 → 8.4s 进程无信号静默退出；同一版本农行
-    // `autoShow=NO` 全程正常。屏蔽开关打开时不抢启动窗口，仍可用状态栏长按 / 手势调出面板。
-    BOOL jbShieldAutoShowBlocked = currentBundleShouldAutoShow && currentBundleJailbreakShieldEnabled;
-    if (jbShieldAutoShowBlocked && !didNotifyJailbreakShieldAutoShowSkipped) {
-        didNotifyJailbreakShieldAutoShowSkipped = YES;
-        FLEXingTraceLaunch(@"flex.autoshow.skipped", @"jbShield=YES");
-    }
     BOOL shouldAutoShow = !didAutoShowExplorer && !isSpringBoardProcess() && currentBundleAllowsFLEX &&
-        currentBundleShouldAutoShow && !jbShieldAutoShowBlocked;
+        currentBundleShouldAutoShow;
 
     if (shouldAutoShow && !isFLEXWindow && manager && show) {
         didAutoShowExplorer = YES;
@@ -650,24 +636,6 @@ static void FLEXingReclaimKeyForFLEXIfNeeded(UIWindow *newKeyWindow) {
         FLEXingTraceFLEXWindowState(@"flex.window.shown");
     } else {
         FLEXingDemoteLaunchAdWindowAboveFLEX(self);
-        // 3.10.62：jbShield 开启的 App 里，独立 UIWindow 直接显示的高层级窗口（level>=2000，非 FLEX 自身）
-        // 也可能是风控提示的载体（不经 presentViewController，因此 alert.seen / present.seen 都看不到）。
-        // 只写 trace、不改窗口行为；按「窗口类|level|rootVC类」去重，最多 20 种避免刷屏。
-        if (currentBundleJailbreakShieldEnabled && self.windowLevel >= 2000) {
-            NSString *windowClass = NSStringFromClass(object_getClass(self)) ?: @"";
-            NSString *rootClass = NSStringFromClass(object_getClass(self.rootViewController)) ?: @"(nil)";
-            NSString *signature = [NSString stringWithFormat:@"%@|%.0f|%@", windowClass, (double)self.windowLevel, rootClass];
-            static NSMutableSet *probeSeen = nil;
-            static int probeCount = 0;
-            if (!probeSeen) probeSeen = [NSMutableSet set];
-            if (probeCount < 20 && ![probeSeen containsObject:signature]) {
-                [probeSeen addObject:signature];
-                probeCount++;
-                FLEXingTraceLaunch(@"window.level.probe",
-                    [NSString stringWithFormat:@"window=%@ level=%.0f root=%@ key=%@",
-                        windowClass, (double)self.windowLevel, rootClass, self.isKeyWindow ? @"YES" : @"NO"]);
-            }
-        }
     }
 }
 %end
@@ -957,15 +925,8 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     BOOL currentBundleAllowsAdSkipFallback =
         FLEXingIsAdSkipFallbackEnabledForBundle(currentBundleIdentifier) ||
         FLEXingLaunchFlowSkipperShouldEnableForBundle(currentBundleIdentifier);
-    // 3.10.47：开关式越狱检测屏蔽与备用跳过同属「单 App 开关独立于规则授权」。
-    // 带越狱检测的 App 常常一进就闪退，用户没机会加规则，所以只要这个开关开着，
-    // 即使未启用 FLEX、未授权规则，也必须进入 installer 在 %ctor 最早期武装屏蔽钩子。
-    BOOL currentBundleAllowsJailbreakShield =
-        FLEXingIsJailbreakShieldEnabledForBundle(currentBundleIdentifier);
-    currentBundleJailbreakShieldEnabled = currentBundleAllowsJailbreakShield;
-
     FLEXingTraceLaunch(@"settings",
-        [NSString stringWithFormat:@"prefs=%@ exists=%@ enabled=%@ patches=%@ admitted=%@ admitReason=%@ autoShow=%@ adSkipFallback=%@ jbShield=%@",
+        [NSString stringWithFormat:@"prefs=%@ exists=%@ enabled=%@ patches=%@ admitted=%@ admitReason=%@ autoShow=%@ adSkipFallback=%@",
             FLEXingPreferencesPath(),
             FLEXingPathExists(FLEXingPreferencesPath()) ? @"YES" : @"NO",
             FLEXingIsBundleEnabled(currentBundleIdentifier) ? @"YES" : @"NO",
@@ -973,17 +934,15 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
             FLEXingIsBundleAdmittedForPatches(currentBundleIdentifier) ? @"YES" : @"NO",
             FLEXingPatchesAdmissionReason(currentBundleIdentifier),
             FLEXingShouldAutoShowBundle(currentBundleIdentifier) ? @"YES" : @"NO",
-            currentBundleAllowsAdSkipFallback ? @"YES" : @"NO",
-            currentBundleAllowsJailbreakShield ? @"YES" : @"NO"]);
+            currentBundleAllowsAdSkipFallback ? @"YES" : @"NO"]);
     if (!currentBundleAllowsFLEX && !currentBundleAllowsPatches) {
-        if (currentBundleAllowsAdSkipFallback || currentBundleAllowsJailbreakShield) {
-            // 只开备用跳过 / 越狱检测屏蔽：不加载 FLEX UI、不装规则、不改 flexpatchRulesActive，
-            // 仅在进程最早期同步调一次 installer，把 watcher、事件钩子与屏蔽钩子武装起来。
+        if (currentBundleAllowsAdSkipFallback) {
+            // 只开备用跳过：不加载 FLEX UI、不装规则、不改 flexpatchRulesActive，
+            // 仅在进程最早期同步调一次 installer，把 watcher 与事件钩子武装起来。
             FLEXingTraceLaunch(@"adskip.ctor.only",
-                [NSString stringWithFormat:@"%@ processElapsed=%.2f adskip=%@ jbshield=%@",
+                [NSString stringWithFormat:@"%@ processElapsed=%.2f adskip=%@",
                  currentBundleIdentifier, FLEXingProcessElapsedSinceLaunch(),
-                 currentBundleAllowsAdSkipFallback ? @"YES" : @"NO",
-                 currentBundleAllowsJailbreakShield ? @"YES" : @"NO"]);
+                 currentBundleAllowsAdSkipFallback ? @"YES" : @"NO"]);
             [[FLEXingRuleInstaller sharedInstaller] installForCurrentBundle];
             return;
         }
@@ -1133,8 +1092,7 @@ static void FLEXingInstallRuleViewHooksOnce(void) {
     // 备用跳过是独立路径：上面的 FLEX / 规则分支之外（例如勾了 FLEX UI 但 libFLEX
     // 没加载成功且规则未开），只要本 App 开了备用跳过，也要确保 installer 被调用
     // 一次把 watcher 武装起来（installer 内部幂等，前面已走过不会重复执行）。
-    // 越狱检测屏蔽同理：勾了 FLEX UI 但未授权规则、只开屏蔽开关时，同样要进 installer。
-    if (currentBundleAllowsAdSkipFallback || currentBundleAllowsJailbreakShield) {
+    if (currentBundleAllowsAdSkipFallback) {
         [[FLEXingRuleInstaller sharedInstaller] installForCurrentBundle];
     }
 

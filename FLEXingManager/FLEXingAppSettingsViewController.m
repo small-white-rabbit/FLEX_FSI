@@ -11,7 +11,6 @@
 #import "../Shared/FLEXingConfig.h"
 #import "../Shared/FLEXingPackManager.h"
 #import "../Shared/FLEXingAppConfig.h"
-#import "../Shared/FLEXingJailbreakProbes.h"
 #import "../Shared/FLEXingNoticePanel.h"
 #import "../Shared/FLEXingRuleDisplayCell.h"
 #import "../Patches/FLEXingRuleEditorController.h"
@@ -80,7 +79,6 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 @property (nonatomic, strong) UISwitch *adSkipFallbackSwitch;
 @property (nonatomic, strong) UISwitch *placeholderHealSwitch;
 @property (nonatomic, strong) UISwitch *motionShieldSwitch;
-@property (nonatomic, strong) UISwitch *jailbreakShieldSwitch;
 /// 规则行的固定高度：避免动态行高在长列表滚动时反复做自适应布局。
 @property (nonatomic, assign) CGFloat ruleRowHeight;
 /// 本次进入页面时读取的命中统计；为空表示尚未加载。
@@ -99,7 +97,6 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 @property (nonatomic, copy) NSNumber *cachedHealOverride;
 @property (nonatomic, assign) BOOL cachedHealEffectiveOn;
 @property (nonatomic, assign) BOOL cachedMotionShieldOn;
-@property (nonatomic, assign) BOOL cachedJailbreakShieldOn;
 // 批量选择
 @property (nonatomic, strong) UIBarButtonItem *selectBarButton;
 @property (nonatomic, strong) UIBarButtonItem *doneBarButton;
@@ -339,7 +336,6 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
     self.cachedHealEffectiveOn = FLEXingIsPlaceholderHealEnabledForBundle(bundleID);
 
     self.cachedMotionShieldOn = FLEXingIsAdMotionShieldEnabledForBundle(bundleID);
-    self.cachedJailbreakShieldOn = FLEXingIsJailbreakShieldEnabledForBundle(bundleID);
 }
 
 - (void)adSkipFallbackSwitchChanged:(UISwitch *)sender {
@@ -391,22 +387,6 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
                                     enabled ? @"开启" : @"关闭"]];
     [self persistLaunchSwitchChange:^{
         FLEXingSaveAdMotionShieldOverride(bundleID, enabled);
-    }];
-}
-
-/// 越狱检测屏蔽（可选，默认关闭）。改完写共享配置；目标 App 下次启动或热重载时
-/// 由注入侧安装 / 还原屏蔽钩子。带越狱检测的 App 常常一开就闪退，因此该开关
-/// 独立于规则授权：只开它、不授权规则也能生效。
-- (void)jailbreakShieldSwitchChanged:(UISwitch *)sender {
-    NSString *bundleID = self.applicationInfo[FLEXingAppBundleIDKey] ?: @"";
-    if (bundleID.length == 0) return;
-    BOOL enabled = sender.isOn;
-    self.cachedJailbreakShieldOn = enabled;
-    [self updateLaunchDetailForRow:5
-                              text:[NSString stringWithFormat:@"本 App：%@",
-                                    enabled ? @"开启" : @"关闭"]];
-    [self persistLaunchSwitchChange:^{
-        FLEXingSaveJailbreakShieldOverride(bundleID, enabled);
     }];
 }
 
@@ -462,67 +442,6 @@ typedef NS_ENUM(NSInteger, FLEXingAppSettingsSection) {
 
 - (void)showAlertWithTitle:(NSString *)title message:(NSString *)message {
     FLEXingShowNotice(title, message);
-}
-
-#pragma mark - 越狱检测屏蔽说明 / 自定义隐藏路径
-
-- (void)showJailbreakShieldSettings {
-    NSUInteger presetPaths = FLEXingJBProbePresetPaths().count;
-    NSUInteger presetSchemes = FLEXingJBProbePresetSchemes().count;
-    NSUInteger presetImages = FLEXingJBProbePresetImageTokens().count;
-    NSUInteger presetKeywords = FLEXingJBProbePresetAlertKeywords().count;
-    NSUInteger customPaths = FLEXingJailbreakShieldCustomPaths().count;
-    NSString *message = [NSString stringWithFormat:
-        @"可选屏蔽，本 App 开关，默认关闭。开启后注入侧在目标 App 启动最早期安装 App 通用的越狱检测屏蔽（不绑定具体 App，按检测面分类维护探针目录）：\n\n"
-        @"① 文件 / 路径探测：NSFileManager（存在性、可读写、删除、目录枚举、属性、文件系统属性、符号链接、创建文件）与 NSURL（可达性、资源值）、NSString / NSData 写入测试，以及 C 层 stat / lstat / access / fopen / opendir / open / openat / readlink / realpath / statfs / syscall 直调，对内置目录的 %lu 条越狱探针路径与词返回不存在或失败（覆盖越狱根与包管理器、越狱工具与 ssh / apt / dpkg 痕迹、注入 / hook 框架、rootless 越狱工具、逆向工具、沙盒写入测试路径）。\n"
-        @"② 越狱 URL Scheme：UIApplication canOpenURL / openURL 对 %lu 个越狱工具 scheme 返回不可打开。\n"
-        @"③ 运行环境：getenv 与 NSProcessInfo.environment 去掉 DYLD_* / JB_* / JBROOT / _MSSafeMode / _SafeMode / ROOTHIDE / ROOTLESS；sysctl / sysctlbyname 清 P_TRACED；statfs(\"/\") 伪装只读；fork / system / popen 返回失败。\n"
-        @"④ 镜像与代理：_dyld_get_image_name 与 objc_copyImageNames 隐藏 %lu 个越狱 / 注入镜像词；CFNetworkCopySystemProxySettings 与 connectionProxyDictionary 返回空代理设置。\n"
-        @"⑤ 风险弹窗：标题或正文命中 %lu 个风险关键词的 UIAlertController / UIAlertView 不弹出。\n\n"
-        @"命中统计会在启动后汇总为 jbshield.hits 写入启动 trace，可在「注入诊断」里看到本次拦截了哪些探针。\n\n"
-        @"该开关独立于规则授权：只开它、不授权去广告 / Hook 规则也能生效，不写常驻规则。关闭后（或目标 App 下次启动 / 热重载）立即还原全部钩子。当前自定义隐藏路径 %lu 条。\n\n"
-        @"边界：不处理服务端风控、设备指纹、强完整性 / 证书校验与硬件级检测；App 自身按方法名 / 类名识别的越狱检测或随机命名方法请用规则补充。",
-        (unsigned long)presetPaths, (unsigned long)presetSchemes,
-        (unsigned long)presetImages, (unsigned long)presetKeywords, (unsigned long)customPaths];
-    __weak typeof(self) weakSelf = self;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"越狱检测屏蔽"
-                                                                   message:message
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"自定义隐藏路径…"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) {
-        [weakSelf showJailbreakShieldCustomPathsEditor];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)showJailbreakShieldCustomPathsEditor {
-    NSArray<NSString *> *custom = FLEXingJailbreakShieldCustomPaths();
-    __weak typeof(self) weakSelf = self;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"自定义隐藏路径"
-                                                                   message:@"补充内置目录没覆盖的越狱探针路径或词，逗号分隔（至少 4 个字符，最多 100 条）。保存后目标 App 下次冷启动（或热重载）生效；清空后保存即恢复仅内置目录。"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.text = [custom componentsJoinedByString:@", "];
-        textField.placeholder = @"如 /var/jb, /Applications/Cydia.app, myprobe.dylib";
-        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        textField.autocorrectionType = UITextAutocorrectionTypeNo;
-        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"保存"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) {
-        NSString *text = alert.textFields.firstObject.text ?: @"";
-        BOOL ok = FLEXingSaveJailbreakShieldCustomPaths(@[text]);
-        NSUInteger saved = FLEXingJailbreakShieldCustomPaths().count;
-        [weakSelf showAlertWithTitle:ok ? @"已保存" : @"保存失败"
-                             message:ok ? [NSString stringWithFormat:@"自定义隐藏路径 %lu 条，目标 App 下次冷启动生效。",
-                                           (unsigned long)saved]
-                                        : @"写入共享配置失败，请检查管理 App 权限。"];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
 }
 
 #pragma mark - 下拉选择
@@ -1111,8 +1030,8 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
         case FLEXingAppSettingsSectionControl: return 1;
         case FLEXingAppSettingsSectionLaunch: {
             // 0 引擎 / 1 加载时机 / 2 备用跳过（开启即自动学习）/ 3 列表占位自愈
-            // 4 摇一摇 / 传感器互动广告屏蔽（可选）/ 5 越狱检测屏蔽（可选）
-            return 6;
+            // 4 摇一摇 / 传感器互动广告屏蔽（可选）
+            return 5;
         }
         case FLEXingAppSettingsSectionRules:   return MAX(self.rules.count, (NSUInteger)1);
         case FLEXingAppSettingsSectionNotes:   return 1;
@@ -1249,19 +1168,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
             }
             self.motionShieldSwitch.on = self.cachedMotionShieldOn;
             cell.accessoryView = self.motionShieldSwitch;
-        } else if (indexPath.row == 5) {
-            cell.textLabel.text = @"越狱检测屏蔽";
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"本 App：%@（默认关闭）",
-                                         self.cachedJailbreakShieldOn ? @"开启" : @"关闭"];
-            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            if (!self.jailbreakShieldSwitch) {
-                self.jailbreakShieldSwitch = [[UISwitch alloc] init];
-                [self.jailbreakShieldSwitch addTarget:self
-                                               action:@selector(jailbreakShieldSwitchChanged:)
-                                     forControlEvents:UIControlEventValueChanged];
-            }
-            self.jailbreakShieldSwitch.on = self.cachedJailbreakShieldOn;
-            cell.accessoryView = self.jailbreakShieldSwitch;
         }
         return cell;
     }
@@ -1430,10 +1336,6 @@ didBeginMultipleSelectionInteractionAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 2) {
         [self showAlertWithTitle:@"启动广告处理"
                          message:@"本 App 开关，没有全局总开关。\n\n开启后按优先级处理启动广告：\n1. 流程直达（LaunchFlowSkipper）：扩展包 launchFlow 模式 + App 方法线索定位准入判断（adGate）、阶段入口（stageEntry）、首页路由（homeTransition）与结束回调（completion）。命中后跳过开屏阶段，依次尝试 completion block、delegate 回调，仍未进首页再调 homeTransition；支持多套开屏顺序衔接（默认 12 秒窗口 / 8 次预算）。另对开屏 present 和覆盖首页 rootViewController 做窄门禁拦截。\n2. S0/S1/S2 预防与收场：拦截已知 SDK 开屏加载/展示、推进倒计时与结束方法。\n3. 备用点击与位置记忆：10 秒基准（最长 20 秒）识别跳过按钮并合成点击，默认自动学习坐标。\n\n带精确 launchFlow bundleProfiles 画像的 App 默认开启流程直达；显式关闭本开关（AdSkipFallbackEnabled=NO）会全部停用并清除已学习坐标。不写入常驻规则。"];
-        return;
-    }
-    if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 5) {
-        [self showJailbreakShieldSettings];
         return;
     }
     if (indexPath.section == FLEXingAppSettingsSectionLaunch && indexPath.row == 4) {

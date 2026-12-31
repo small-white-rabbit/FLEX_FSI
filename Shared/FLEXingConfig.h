@@ -65,9 +65,8 @@ void FLEXingTraceLaunch(NSString *event, NSString *detail);
 /// 注入进程内安装未捕获异常与致命信号处理器，把崩溃原因与调用栈追加到同一份启动 trace。
 /// 真机系统崩溃日志（.ips）无法取出时的诊断兜底；可重复调用。
 void FLEXingInstallCrashStackRecorder(void);
-/// 3.10.59：当前是否处于崩溃信号处理器上下文。其它模块的钩子（如 jbshield 的
-/// `_exit` / `abort` / `raise` 钩子）在信号处理器里被调用时不得再做 ObjC / 加锁日志，
-/// 否则可能在信号上下文里死锁或二次崩溃。
+/// 3.10.59：当前是否处于崩溃信号处理器上下文。其它模块的钩子在信号处理器里被调用时
+/// 不得再做 ObjC / 加锁日志，否则可能在信号上下文里死锁或二次崩溃。
 int FLEXingCrashHandlerIsActive(void);
 /// 本次进程启动的唯一标识（`pid-随机串`）。写入 `ctor.reached` 与 `launch.result`，
 /// 读侧用它把同一次冷启动的 trace 行归组：日志被裁剪丢掉 `ctor.reached` 时，

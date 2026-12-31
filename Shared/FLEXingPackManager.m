@@ -2190,8 +2190,6 @@ static void FLEXingPublishJBCFilter(NSArray<NSString *> *paths, BOOL enabled) {
 
 + (void)stop {
     @synchronized (self) { gJBCStarted = NO; }
-    // 开关式越狱检测屏蔽独立于规则授权：规则停机只撤扩展包画像，屏蔽开关仍开启时
-    // 由 reload 保留内置隐藏路径（见 reload 的 shieldOn 分支），不能直接清空过滤表。
     [self reload];
 }
 
@@ -2202,9 +2200,7 @@ static void FLEXingPublishJBCFilter(NSArray<NSString *> *paths, BOOL enabled) {
         bundle = gJBCBundleID;
         started = gJBCStarted;
     }
-    // 开关式「越狱检测屏蔽」：只开这一个开关（不授权规则、也不加载 FLEX）时也要启用 C 层路径过滤，
-    // 把内置隐藏路径并入过滤表；开关关闭后自动回落为仅扩展包画像（没有画像则空表放行）。
-    BOOL shieldOn = bundle.length > 0 && FLEXingIsJailbreakShieldEnabledForBundle(bundle);
+    // 扩展包「越狱路径画像」：只由已安装且生效的扩展包驱动，没画像则空表放行。
     BOOL admitted = started && bundle.length > 0 && FLEXingIsBundleAdmittedForPatches(bundle);
     NSDictionary *profile = admitted
         ? [[FLEXingPackManager sharedManager] _jailbreakPathProfileForBundle:bundle]
@@ -2214,12 +2210,6 @@ static void FLEXingPublishJBCFilter(NSArray<NSString *> *paths, BOOL enabled) {
         if ([p isKindOfClass:NSString.class] && p.length > 0 && ![paths containsObject:p]) [paths addObject:p];
     }
     BOOL enabled = [profile[@"enabled"] boolValue];
-    if (shieldOn) {
-        for (NSString *p in FLEXingJailbreakShieldHiddenPaths()) {
-            if (p.length > 0 && ![paths containsObject:p]) [paths addObject:p];
-        }
-        enabled = paths.count > 0;
-    }
     if (enabled) FLEXingInstallJBCFilterHooksIfNeeded();
     FLEXingPublishJBCFilter(paths, enabled && gJBCHooksInstalled);
 }

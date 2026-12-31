@@ -39,10 +39,6 @@ static NSString * const kAdSkipLearnedPoints    = @"AdSkipLearnedPoints";
 static NSString * const kPlaceholderHeal        = @"PlaceholderHealEnabled";
 // 摇一摇 / 传感器互动广告屏蔽：只有 Applications[bundleID] 级开关。默认 NO（可选屏蔽）。
 static NSString * const kAdMotionShield         = @"AdMotionShieldEnabled";
-// 越狱检测屏蔽：只有 Applications[bundleID] 级开关。默认 NO（可选屏蔽）。
-static NSString * const kJailbreakShield        = @"JailbreakShieldEnabled";
-// 越狱检测屏蔽的自定义隐藏路径（root 级共享列表，追加在内置探针目录之后）。
-static NSString * const kJailbreakShieldExtraPaths = @"JailbreakShieldExtraPaths";
 static NSString * const FLEXingAdSkipPointsFile =
     @"com.github.devnoname120.flexing.adskippoints.plist";
 
@@ -701,87 +697,6 @@ BOOL FLEXingIsAdMotionShieldEnabledForBundle(NSString *bundleIdentifier) {
 BOOL FLEXingSaveAdMotionShieldOverride(NSString *bundleIdentifier, BOOL enabled) {
     if (bundleIdentifier.length == 0) return NO;
     return _saveBundleKey(bundleIdentifier, kAdMotionShield, @(enabled));
-}
-
-// ─── 越狱检测屏蔽（可选）──────────────────────────────────────────────────────
-// 只有单 App 开关，没有全局总开关。未设置时默认关闭：它会改变宿主对运行环境的判断，
-// 必须用户在单 App 设置里显式开启；关闭即还原注入侧全部钩子。
-
-NSNumber *FLEXingGetJailbreakShieldOverride(NSString *bundleIdentifier) {
-    if (bundleIdentifier.length == 0) return nil;
-    id value = _appDict(bundleIdentifier)[kJailbreakShield];
-    return [value isKindOfClass:NSNumber.class] ? value : nil;
-}
-
-BOOL FLEXingIsJailbreakShieldEnabledForBundle(NSString *bundleIdentifier) {
-    NSNumber *override = FLEXingGetJailbreakShieldOverride(bundleIdentifier);
-    return override ? override.boolValue : NO;
-}
-
-BOOL FLEXingSaveJailbreakShieldOverride(NSString *bundleIdentifier, BOOL enabled) {
-    if (bundleIdentifier.length == 0) return NO;
-    return _saveBundleKey(bundleIdentifier, kJailbreakShield, @(enabled));
-}
-
-/// 规范化自定义隐藏路径：去首尾空白、按逗号 / 分号再切分、去重（不区分大小写），过滤
-/// 过短（<4）/ 过长（>160）/ 内部含空白 / 插件自身路径（会被路径豁免，写了也不生效）。
-/// 上限 100 条，避免把 C 过滤表撑大。
-static NSArray<NSString *> *FLEXingNormalizeJailbreakShieldPaths(NSArray *raw) {
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    NSCharacterSet *trim = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-    NSCharacterSet *separators = [NSCharacterSet characterSetWithCharactersInString:@",，;；"];
-    for (id item in raw ?: @[]) {
-        if (![item isKindOfClass:NSString.class]) continue;
-        for (NSString *piece in [(NSString *)item componentsSeparatedByCharactersInSet:separators]) {
-            NSString *s = [piece stringByTrimmingCharactersInSet:trim];
-            if (s.length < 4 || s.length > 160) continue;
-            if ([s rangeOfCharacterFromSet:trim].location != NSNotFound) continue;
-            NSString *lower = s.lowercaseString;
-            if ([lower containsString:@"flexing"] || [lower containsString:@"flexpatch"] ||
-                [lower containsString:@"libflex"] || [lower containsString:@"flex.framework"] ||
-                [lower containsString:@"reflex"]) continue;
-            if ([seen containsObject:lower]) continue;
-            [seen addObject:lower];
-            [out addObject:s];
-            if (out.count >= 100) break;
-        }
-        if (out.count >= 100) break;
-    }
-    return out.copy;
-}
-
-NSArray<NSString *> *FLEXingJailbreakShieldCustomPaths(void) {
-    id value = FLEXingLoadPreferences()[kJailbreakShieldExtraPaths];
-    if (![value isKindOfClass:NSArray.class]) return @[];
-    return FLEXingNormalizeJailbreakShieldPaths((NSArray *)value);
-}
-
-BOOL FLEXingSaveJailbreakShieldCustomPaths(NSArray<NSString *> *paths) {
-    NSArray<NSString *> *clean = FLEXingNormalizeJailbreakShieldPaths(paths ?: @[]);
-    return _saveRootKey(kJailbreakShieldExtraPaths, clean);
-}
-
-/// 内置隐藏路径表来自声明式探针目录（Shared/FLEXingJailbreakProbes.m，App 通用），
-/// 后面追加用户自定义隐藏路径。两处调用方（ObjC 文件钩子与 C 层路径过滤）共用这一份。
-NSArray<NSString *> *FLEXingJailbreakShieldHiddenPaths(void) {
-    NSArray<NSString *> *preset = FLEXingJBProbePresetPaths();
-    NSArray<NSString *> *custom = FLEXingJailbreakShieldCustomPaths();
-    if (custom.count == 0) return preset;
-    NSMutableArray<NSString *> *all = [NSMutableArray arrayWithCapacity:preset.count + custom.count];
-    [all addObjectsFromArray:preset];
-    NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:preset.count];
-    for (NSString *item in preset) [seen addObject:item.lowercaseString];
-    for (NSString *item in custom) {
-        if ([seen containsObject:item.lowercaseString]) continue;
-        [seen addObject:item.lowercaseString];
-        [all addObject:item];
-    }
-    return all.copy;
-}
-
-NSArray<NSString *> *FLEXingJailbreakShieldHiddenSchemes(void) {
-    return FLEXingJBProbePresetSchemes();
 }
 
 // ─── 可读描述 ─────────────────────────────────────────────────────────────────
