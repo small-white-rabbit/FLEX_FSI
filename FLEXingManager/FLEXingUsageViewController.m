@@ -176,7 +176,7 @@
     append(@"十、摇一摇 / 传感器广告屏蔽\n", headingFont, primary, 4);
     append(@"用途：识别并可选屏蔽靠加速度计、陀螺仪、设备运动或系统摇动手势触发「摇一摇跳转」的互动广告。\n"
            @"· 识别：ADS 全局探索按「广告语境 + 运动 / 传感器语义」识别 App 自身镜像里的摇一摇广告类，并补扫停止传感器监测 / 摇动触发的入口，并入方法控制点清单；智能识别中心与 AI 分析包（顶层 motionAd）同步给出 signals / triggers / shieldEnabled / recommendations。系统类 CMMotionManager 不属于广告类，禁止对其生成规则。\n"
-           @"· 摇一摇可选屏蔽：默认关闭，单 App 开关（设置 → 单 App → Hook 与加载 →「摇一摇 / 传感器跳转屏蔽」，或 ADS 页右上「摇一摇」按钮即时切换，配置键 AdMotionShieldEnabled）。开启后只在本 App 进程内把 CMMotionManager 的加速度计 / 陀螺仪 / 设备运动启动入口置空，并吞掉 UIResponder -motionEnded:withEvent: 的摇动手势；不写常驻规则、不拦广告展示，关闭 / 撤销授权 / 热重载即还原全部钩子。会影响本 App 内依赖传感器的正常功能，请按需开启。\n\n"
+           @"· 摇一摇可选屏蔽：默认关闭，单 App 开关（设置 → 单 App → Hook 与加载 →「摇一摇 / 传感器跳转屏蔽」，或 ADS 页右上「摇一摇」按钮即时切换，配置键 AdMotionShieldEnabled）。开启后只在本 App 进程内把 CMMotionManager 的加速度计 / 陀螺仪 / 设备运动启动入口置空，并吞掉 UIResponder -motionEnded:withEvent: 的摇动手势；不写常驻规则、不拦广告展示，关闭 / 撤销授权 / 热重载即还原全部钩子。会影响本 App 内依赖传感器的正常功能，请按需开启。\n\n",
            bodyFont, secondary, 14);
 
     append(@"十一、智能扩展包（.fxpack）\n", headingFont, primary, 4);
