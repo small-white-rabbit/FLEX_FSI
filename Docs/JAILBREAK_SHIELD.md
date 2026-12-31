@@ -12,7 +12,7 @@
 > 3.10.58 修正 `kern.procargs2` 的 mib 子选择器判断顺序、补齐 `$INODE64` 目录枚举变体与 `__getdirentries64`、
 > `NSFileManager` 枚举器逐项过滤，3.10.59 引入镜像伪装「封面表」、environ 原地覆写与 `kern.procargs2` 自检、
 > 进程退出取证（`exit`/`_exit`/`abort`/`kill`/`raise`）、未吞弹窗记录 `jbshield.alert.seen`、以及屏蔽开启时
-> 抑制启动自动弹出 FLEX 面板）。
+> 抑制启动自动弹出 FLEX 面板，3.10.60 回滚 environ 原地覆写与退出取证钩子，恢复 3.10.58 已验证的进程环境处理与 25 个 C 钩子集合）。
 > 本文只描述机制、维护方式与边界，不针对任何具体 App 写死行为。
 
 ---
@@ -303,6 +303,34 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 注：途虎 trace 首行 `pageslot.downgrade` 表示上一轮冷启动没有走到 `pageslot.stable`，整页广告位接管已自动停用；
 它与闪退的因果关系仍需下一轮 trace（`crash.signal.ctx` / `crash.probe` / `jbshield.audit`）区分。
 
+## 4.7 3.10.60：农行新闪退回归定位与最小回滚
+
+### 4.7.1 三份 3.10.59 真机 trace 的对照结论
+
+| App | 时间 | 关键证据 | 与 3.10.58 对比 |
+| --- | --- | --- | --- |
+| 途虎养车 | 12-31 02:51:41 | `installed=30`、`procargsLeak=-1 imageCovers=16`；`crash.probe` 命中 `env:DYLD_IMAGE_SUFFIX`、`env:DYLD_INSERT_LIBRARIES`、`proxy:…`、`path:…/.thebootstrapped`、`runtime:sysctl:kern.proc`；`crash.signal SIGBUS`，`pc=lr=fp=fault=0xfa code=1`（`BUS_ADRALN`），`crash.walk.frame #0/#1 0xfa` | 加固壳既有的坏 PC 跳转，3.10.58 已存在（`0xeee1` / `0xfa`），非 3.10.59 新增 |
+| 中国工商银行 | 12-31 08:54:47 | `installed=30`、`objcHooks=27`、`autoShow=YES`；+0.819s 起命中与农行完全相同的 22 条越狱路径黑名单 | 3.10.58 已在 8.4s 静默退出，非 3.10.59 新增 |
+| 中国农业银行 | 12-31 08:54:51 | `installed=30`、`objcHooks=27`、`autoShow=NO`；+0.663s 起命中同样的 22 条路径黑名单（含完整 `.jbroot-21BD8F4D03E55CE4` 前缀），随后闪退 | **3.10.58 全程存活（`installed=25`），属于 3.10.59 引入的唯一新回归** |
+
+`installed=30` 与 3.10.58 的 `installed=25` 相差恰好 5 个符号，即 3.10.59 新增的 `exit` / `_exit` / `abort` / `kill` / `raise`；
+`missing` 仍为 5 个 iOS 未导出符号（`readdir$INODE64`、`readdir_r$INODE64`、`_dyld_get_all_image_infos`、`dl_iterate_phdr`、`scandir$INODE64`），与 3.10.58 一致。
+三份 trace 都仍出现精确 jbroot 哈希，说明 `dl_iterate_phdr` / `_dyld_get_all_image_infos` 未装上是 jbroot 泄漏主因（加固进程里 /usr/lib/system/libdyld.dylib 兜底仍未解析到这两个符号），并非环境的原地覆写奏效。
+
+### 4.7.2 根因排序与回滚决策
+
+1. **environ 原地覆写（3.10.59 `memset(entry, 'x', total)`，最高风险，已回滚）**：`FLEXingJBSSanitizeProcessEnvironment` 在 `%ctor` 阶段把 `environ` 中的 `JBROOT` / `DYLD_*` / `SHELL` 字符串字节原地改成 `'x'`。
+   - 3.10.56–3.10.58 只调用 `unsetenv`（摘掉 `environ` 指针数组条目、**不改动原字符串字节**），农行全程存活；roothide 加载器与宿主风控 SDK 可能在 `%ctor` 之前就缓存了 `JBROOT` / `DYLD_*` 字符串指针，原地覆写会让这些缓存指针读到无 `'='` 的垃圾串，在解析 jbroot 路径或环境变量时崩溃。
+   - 3.10.59 的 `jbshield.audit procargsLeak=-1` 说明 `gOrigSysctl(..., NULL, &size, ...)` 在真机上取不到长度，原地覆写的效果**从未被验证**，却引入了确定性写入副作用。
+2. **5 个退出取证钩子（3.10.59 `exit` / `_exit` / `abort` / `kill` / `raise`，次高风险，已回滚）**：`FLEXingJBSLogProcDeath` 在任意线程、任意调用点（含 `kill` 信号送达路径、进程退出/销毁阶段）调用 `backtrace()` 与 ObjC `FLEXingTraceLaunch`（`NSDate` / `NSString` / `@synchronized` / `open`+`write`），不满足异步信号安全；在风控 App 的 `kill`/`raise` 路径上可能在写出 `jbshield.procdeath` 之前就崩溃或死锁。
+3. **镜像伪装封面表（3.10.59 `imageCovers=16`，只读、未回滚）**：仅改变 `_dyld_get_image_name` / `_dyld_get_image_header` / `_dyld_get_image_vmaddr_slide` 的返回值，不写进程内存、不新增钩子，name/header/slide 三者来自同一真实系统镜像；保留作为加固进程的反检测改进。若下一轮农行仍闪退，再单独把封面表切换回 3.10.58 的单 Foundation 封面做 A/B 验证。
+
+### 4.7.3 回滚范围与预期 trace
+
+- `Patches/FLEXingJailbreakShield.m`：`FLEXingJBSSanitizeProcessEnvironment` 恢复仅 `unsetenv`；移除 `exit` / `_exit` / `abort` / `kill` / `raise` 钩子及 `FLEXingJBSLogProcDeath`；保留封面表、`jbshield.alert.seen`、`FLEXingJBSAuditNativeProcArgsLeak` 与 `jbshield.audit`。
+- 预期农行下一轮 trace：`jbshield.c-hooks installed=25 missing=readdir$INODE64,readdir_r$INODE64,_dyld_get_all_image_infos,dl_iterate_phdr,scandir$INODE64`（与 3.10.58 一致），`jbshield.audit procargsLeak=2~3 imageCovers=16`（`procargsLeak>0` 属安全模式预期，仅作观测，不代表需要重新启用原地覆写）。
+- 真机验收顺序：先验证农行恢复正常 → 再观察工行 / 途虎是否仍为 3.10.58 既有崩溃 → 若需继续收敛途虎，应优先补 `dl_iterate_phdr` / `_dyld_get_all_image_infos`（堵住 jbroot 哈希泄漏），而不是恢复进程内存原地覆写或退出类钩子。
+
 ## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +
@@ -322,8 +350,7 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 - 进程内诊断字典（`-[FLEXingJailbreakShield diagnostics]`）包含 `enabled`、`bundle`、`hooks`、
   `cPathFilterActive`、`hits`（按 kind 的 `{count, sample}`）与 `hitSummary`。
 - 启动 trace 相关事件：`jbshield.start`（`bundle=… objcHooks=N cPathFilter=YES/NO`）、`jbshield.c-hooks`
-  （`MSHookFunction` 不可用时降级为仅 ObjC 钩子）、`jbshield.audit`（3.10.59，`procargsLeak=… imageCovers=…`）、
-  `jbshield.procdeath`（3.10.59，`exit`/`_exit`/`abort`/`kill`/`raise` 调用方与栈帧）、
+  （`MSHookFunction` 不可用时降级为仅 ObjC 钩子）、`jbshield.audit`（3.10.59，`procargsLeak=… imageCovers=…`；3.10.60 起 `procargsLeak>0` 属安全模式预期，仅作观测）、
   `jbshield.alert.seen`（3.10.59，未吞掉的弹窗原文）、`jbshield.alert.swallowed`、`flex.autoshow.skipped`
   （3.10.59，屏蔽开启跳过启动自动面板）、`jbshield.stop`、`jbshield.hits`。
 
@@ -358,6 +385,7 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
   也不会隐藏 FLEXing 自身以外的第三方注入库的真实行为。
 - 隐藏路径 / 目录项过滤按子串匹配；如某个 App 的正常资源名恰好包含专有探针词（如 `zebra`），该文件也会被隐藏，
   可把对应词从探针表移除或在自定义路径里规避。
+- 进程环境脱敏采用「仅 `unsetenv`」安全模式：用户态 `environ` 指针数组已摘除探针变量，但内核 `kern.procargs2` 可见的原始栈字符串字节不擦除（`jbshield.audit procargsLeak>0` 即由此而来）；这是为避免原地覆写破坏 roothide 加载器 / 风控 SDK 缓存指针而做的稳定性取舍。
 - 镜像名伪装只替换名字（3.10.59 起返回封面表中的真实系统库名），不改变 dyld 的镜像索引 / 计数；App 自身调用
   `_dyld_get_image_header` / `_dyld_get_image_vmaddr_slide` 时隐藏镜像成对返回同一封面镜像的 header 与
   slide，系统库（libunwind / backtrace / dyld 内部）仍拿真实值，避免误伤栈展开与符号化。
@@ -380,4 +408,4 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 - `FLEXingManager/FLEXingAppSettingsViewController.m`
 - `FLEXingManager/FLEXingInjectionDiagnosticsViewController.m`
 - `FLEXingManager/FLEXingUsageViewController.m`
-- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯 + 3.10.58 枚举补洞与 procargs2 修正 + 3.10.59 封面表 / 退出取证 / 自动面板抑制断言组）
+- `tools/test_smartpacks.py`（3.10.53 通用化 + 3.10.54 加固适配 + 3.10.55 崩溃取证 + 3.10.56 环境直读与镜像成对伪装 + 3.10.57 共享缓存符号兜底与坏 PC 回溯 + 3.10.58 枚举补洞与 procargs2 修正 + 3.10.59 封面表 / 自动面板抑制 + 3.10.60 农行回滚断言组）

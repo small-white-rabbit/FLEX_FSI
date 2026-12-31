@@ -3972,7 +3972,7 @@ def main() -> int:
     check("code=%d" in cfg_m and "info->si_code" in cfg_m,
           "crash.signal.ctx 未记录 si_code（无法判断 SIGBUS 是坏地址跳转还是对齐/对象错误）")
 
-    # ── 3.10.59：镜像伪装封面表 + libdyld 共享缓存路径 + environ 原地覆写/procargs 自检 + 退出取证 + alert.seen + autoShow 抑制 ──
+    # ── 3.10.59：镜像伪装封面表 + libdyld 共享缓存路径 + procargs 自检 + alert.seen + autoShow 抑制 ──
     check("FLEXING_JBS_COVER_MAX" in jb_m and
           "FLEXingJBSCoverNameForIndex" in jb_m and
           "FLEXingJBSCoverHeaderForIndex" in jb_m and
@@ -3986,22 +3986,11 @@ def main() -> int:
           "FLEXingCrashHandlerIsActive" in cfg_h and
           "int FLEXingCrashHandlerIsActive(void)" in cfg_m,
           "FLEXingResolveSymbol 未补 /usr/lib/system/libdyld.dylib（dl_iterate_phdr / _dyld_get_all_image_infos 仍 missing），或未导出崩溃上下文探测接口")
-    check("memset(entry, 'x', total)" in jb_m and
-          "rawEntries[count] = entry;" in jb_m and
-          "jbshield.audit" in jb_m and
+    check("jbshield.audit" in jb_m and
           "procargsLeak=%d imageCovers=%d" in jb_m and
           "FLEXingJBSAuditNativeProcArgsLeak" in jb_m and
           "KERN_PROCARGS2" in jb_m,
-          "脱敏只 unsetenv 未覆写原始 environ 字符串（kern.procargs2 仍可读到 JBROOT/DYLD_* 精确值），或缺少 procargsLeak 自检日志")
-    check('FLEXING_JBS_HOOK_C("exit", FLEXingJBSExit, gOrigExit)' in jb_m and
-          'FLEXING_JBS_HOOK_C("_exit", FLEXingJBSExitFast, gOrigUnderscoreExit)' in jb_m and
-          'FLEXING_JBS_HOOK_C("abort", FLEXingJBSAbort, gOrigAbort)' in jb_m and
-          'FLEXING_JBS_HOOK_C("kill", FLEXingJBSKill, gOrigKill)' in jb_m and
-          'FLEXING_JBS_HOOK_C("raise", FLEXingJBSRaise, gOrigRaise)' in jb_m and
-          "FLEXingJBSLogProcDeath" in jb_m and
-          "jbshield.procdeath" in jb_m and
-          "if (FLEXingJBSInCrashContext()) return;" in jb_m,
-          "缺少 exit/_exit/abort/kill/raise 退出取证钩子（工行 8.4s 无崩溃信号静默退出无法定位调用方；崩溃处理器内 raise 重发时也需跳过记录）")
+          "缺少 kern.procargs2 原始环境残留自检日志（procargsLeak / imageCovers）")
     check("jbshield.alert.seen" in jb_m and
           "FLEXingJBSLogAlertSeen" in jb_m and
           '@"%@ | %@ | %@"' in jb_m and
@@ -4013,6 +4002,22 @@ def main() -> int:
           "flex.autoshow.skipped" in tweak_m and
           "currentBundleShouldAutoShow && !jbShieldAutoShowBlocked;" in tweak_m,
           "Tweak.xm 未在越狱屏蔽开启时抑制启动自动弹出 FLEX 面板（工行 autoShow=YES 1.48s 弹出 level=1999 窗口，7.9s 退后台、8.4s 静默退出）")
+
+    # ── 3.10.60 热修复：回滚 3.10.59 引入农行新闪退的两项高危改动 ──
+    # 1) 不再原地覆写 environ 字符串（仅 unsetenv，保留 3.10.58 已验证行为）
+    check("memset(entry, 'x', total)" not in jb_m and
+          "rawEntries[count]" not in jb_m and
+          "for (int i = 0; i < count; i++) unsetenv(names[i]);" in jb_m and
+          "3.10.60 回滚说明" in jb_m,
+          "3.10.60 未回滚 environ 原地 memset：缓存了 JBROOT/DYLD_* 指针的加载器或风控 SDK 会读到垃圾串崩溃")
+    # 2) 不再 hook exit/_exit/abort/kill/raise（恢复 3.10.58 的 25 个 C 钩子集合）
+    check('FLEXING_JBS_HOOK_C("exit"' not in jb_m and
+          'FLEXING_JBS_HOOK_C("_exit"' not in jb_m and
+          'FLEXING_JBS_HOOK_C("abort"' not in jb_m and
+          'FLEXING_JBS_HOOK_C("kill"' not in jb_m and
+          'FLEXING_JBS_HOOK_C("raise"' not in jb_m and
+          "FLEXingJBSLogProcDeath" not in jb_m,
+          "3.10.60 未移除 exit/_exit/abort/kill/raise 退出取证钩子：非异步信号安全的 backtrace/ObjC trace 会引入新闪退")
 
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0

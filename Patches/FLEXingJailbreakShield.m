@@ -409,89 +409,14 @@ static intptr_t FLEXingJBSCoverSlideForIndex(uint32_t index) {
     return slot >= 0 ? gJBSCoverImages[slot].slide : 0;
 }
 
-// 崩溃处理器内不得做 ObjC 日志：进程退出类钩子在信号上下文里触发时直接跳过。
+// 崩溃处理器内不得做 ObjC 日志：弹窗取证在信号上下文里触发时直接跳过。
 static int FLEXingJBSInCrashContext(void) {
     return FLEXingCrashHandlerIsActive();
 }
 
-// ─── 3.10.59 进程静默退出取证 ───────────────────────────────────────────────
-// 工行 3.10.58 trace 跑到 8.382s 后没有任何 crash.signal / crash.exception 行就没了：
-// 不是内存崩溃，而是进程自己 exit()/_exit()/abort()/kill(self)/raise() 或被自己 kill。
-// 这里记录调用方镜像 + 偏移 + 前几帧，用来区分「App 风控判定后主动退出」与「被系统杀掉」。
-typedef void (*FLEXingJBSExitFn)(int);
-typedef void (*FLEXingJBSAbortFn)(void);
-typedef int (*FLEXingJBSKillFn)(pid_t, int);
-typedef int (*FLEXingJBSRaiseFn)(int);
-extern int backtrace(void **buffer, int size) __attribute__((weak_import));
-
-static FLEXingJBSExitFn gOrigExit = NULL;
-static FLEXingJBSExitFn gOrigUnderscoreExit = NULL;
-static FLEXingJBSAbortFn gOrigAbort = NULL;
-static FLEXingJBSKillFn gOrigKill = NULL;
-static FLEXingJBSRaiseFn gOrigRaise = NULL;
-static int gJBSDeathLogCount = 0;
-
-static void FLEXingJBSLogProcDeath(const char *fn, const char *argText, void *caller) {
-    if (FLEXingJBSInCrashContext()) return;
-    static __thread int inDeathLog = 0;
-    if (inDeathLog) return;
-    if (__atomic_load_n(&gJBSDeathLogCount, __ATOMIC_RELAXED) >= 12) return;
-    inDeathLog = 1;
-    char detail[512];
-    Dl_info info;
-    const char *image = "?";
-    unsigned long offset = 0;
-    if (caller && gOrigDladdr && gOrigDladdr(caller, &info) && info.dli_fname) {
-        const char *base = strrchr(info.dli_fname, '/');
-        image = base ? base + 1 : info.dli_fname;
-        offset = (unsigned long)((uintptr_t)caller - (uintptr_t)info.dli_fbase);
-    }
-    int len = snprintf(detail, sizeof(detail), "fn=%s %s caller=%s+0x%lx",
-                       fn ? fn : "?", argText ? argText : "", image, offset);
-    if (backtrace) {
-        void *frames[8];
-        int n = backtrace(frames, 8);
-        for (int i = 0; i < n && i < 6; i++) {
-            if (len <= 0 || (size_t)len >= sizeof(detail) - 32) break;
-            len += snprintf(detail + len, sizeof(detail) - (size_t)len,
-                            " #%d=0x%lx", i, (unsigned long)(uintptr_t)frames[i]);
-        }
-    }
-    __atomic_fetch_add(&gJBSDeathLogCount, 1, __ATOMIC_RELAXED);
-    FLEXingTraceLaunch(@"jbshield.procdeath", [NSString stringWithUTF8String:detail] ?: @"");
-    inDeathLog = 0;
-}
-
-static void FLEXingJBSExit(int status) {
-    FLEXingJBSLogProcDeath("exit", [[NSString stringWithFormat:@"status=%d", status] UTF8String],
-                           __builtin_return_address(0));
-    if (gOrigExit) gOrigExit(status);
-    if (gOrigUnderscoreExit) gOrigUnderscoreExit(status);
-    syscall(SYS_exit, status);
-}
-static void FLEXingJBSExitFast(int status) {
-    FLEXingJBSLogProcDeath("_exit", [[NSString stringWithFormat:@"status=%d", status] UTF8String],
-                           __builtin_return_address(0));
-    if (gOrigUnderscoreExit) gOrigUnderscoreExit(status);
-    if (gOrigExit) gOrigExit(status);
-    syscall(SYS_exit, status);
-}
-static void FLEXingJBSAbort(void) {
-    FLEXingJBSLogProcDeath("abort", "", __builtin_return_address(0));
-    if (gOrigAbort) gOrigAbort();
-    if (gOrigUnderscoreExit) gOrigUnderscoreExit(134);
-    syscall(SYS_exit, 134);
-}
-static int FLEXingJBSKill(pid_t pid, int sig) {
-    FLEXingJBSLogProcDeath("kill", [[NSString stringWithFormat:@"pid=%d sig=%d", (int)pid, sig] UTF8String],
-                           __builtin_return_address(0));
-    return gOrigKill ? gOrigKill(pid, sig) : -1;
-}
-static int FLEXingJBSRaise(int sig) {
-    FLEXingJBSLogProcDeath("raise", [[NSString stringWithFormat:@"sig=%d", sig] UTF8String],
-                           __builtin_return_address(0));
-    return gOrigRaise ? gOrigRaise(sig) : -1;
-}
+// 3.10.60 回滚说明：3.10.59 新增的 exit/_exit/abort/kill/raise 取证钩子已移除。
+// 它们把 backtrace() 与非异步信号安全的 ObjC trace 写进进程退出 / 信号送达热路径，
+// 在农行等风控 App 上引入了 3.10.58 没有的新闪退；恢复 3.10.58 的 25 个 C 钩子集合。
 
 // ── open / openat：越狱路径直接 ENOENT ──────────────────────────────────────
 static int FLEXingJBSOpen(const char *path, int oflag, ...) {
@@ -1141,12 +1066,6 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXING_JBS_HOOK_C("_NSGetEnviron", FLEXingJBSNSGetEnviron, gOrigNSGetEnviron);
     FLEXING_JBS_HOOK_C("scandir", FLEXingJBSScandir, gOrigScandir);
     FLEXING_JBS_HOOK_C("scandir$INODE64", FLEXingJBSScandir, gOrigScandir64);
-    // 3.10.59：进程静默退出取证（exit/_exit/abort/kill/raise 先记调用方与栈帧再转发）。
-    FLEXING_JBS_HOOK_C("exit", FLEXingJBSExit, gOrigExit);
-    FLEXING_JBS_HOOK_C("_exit", FLEXingJBSExitFast, gOrigUnderscoreExit);
-    FLEXING_JBS_HOOK_C("abort", FLEXingJBSAbort, gOrigAbort);
-    FLEXING_JBS_HOOK_C("kill", FLEXingJBSKill, gOrigKill);
-    FLEXING_JBS_HOOK_C("raise", FLEXingJBSRaise, gOrigRaise);
 #undef FLEXING_JBS_HOOK_C
 
     FLEXingTraceLaunch(@"jbshield.c-hooks",
@@ -1894,19 +1813,17 @@ extern char **environ;
 // 直接读 environ 符号）才拿得到。JBROOT 留在物理环境里就是活的泄露源；getenv 钩子自
 // 3.10.54 起本来就对 JBROOT 返回 NULL，roothide 的 jbroot() 在 dyld 加载期已缓存好根路径，
 // 运行期物理删除不再影响它。
-// 3.10.59：unsetenv 只摘掉用户态 environ 指针数组里的条目，exec 时内核保存在进程栈顶的
-// 原始 "NAME=VALUE" 字符串还在内存里；`sysctl {CTL_KERN, KERN_PROC, KERN_PROCARGS2, pid}`
-// 返回的正是这段用户栈内存 —— 加固 SDK 用内联 svc 直调（绕过 sysctl/syscall 钩子）仍能
-// 读到 JBROOT / DYLD_INSERT_LIBRARIES 里的精确 jbroot 哈希。这里在 unsetenv 之前把命中
-// 探针的条目原地覆写为不含 '=' 的 'x' 填充（长度不变、不动 argv、不动其它变量），
-// 从源头抹掉内核仍可读到的副本。
+// 3.10.60 回滚说明：3.10.59 曾在 unsetenv 之前把命中的 environ 字符串原地 memset 成 'x'，
+// 以抹掉 kern.procargs2 可见的原始栈副本。但 roothide 加载器 / 宿主风控 SDK 可能在 %ctor
+// 之前就缓存了 JBROOT / DYLD_* 字符串指针，原地覆写会让这些指针读到无 '=' 的垃圾串并崩溃；
+// 且 3.10.59 的 procargsLeak 自检在真机上返回 -1，覆写效果从未被验证。恢复 3.10.58 已验证
+// 的「仅 unsetenv」策略：摘掉 environ 指针数组条目、保留原字符串字节不动。
 static void FLEXingJBSSanitizeProcessEnvironment(void) {
     if (!environ) return;
     char names[32][128];
-    char *rawEntries[32];
     int count = 0;
     for (char **cursor = environ; *cursor && count < 32; cursor++) {
-        char *entry = *cursor;
+        const char *entry = *cursor;
         const char *eq = strchr(entry, '=');
         if (!eq) continue;
         size_t length = (size_t)(eq - entry);
@@ -1916,13 +1833,7 @@ static void FLEXingJBSSanitizeProcessEnvironment(void) {
         name[length] = '\0';
         if (!FLEXingJBProbeEnvShouldHide(name)) continue;
         snprintf(names[count], sizeof(names[count]), "%s", name);
-        rawEntries[count] = entry;
         count++;
-    }
-    for (int i = 0; i < count; i++) {
-        char *entry = rawEntries[i];
-        size_t total = strlen(entry);
-        if (total > 0) memset(entry, 'x', total);
     }
     for (int i = 0; i < count; i++) unsetenv(names[i]);
 }
@@ -1963,9 +1874,9 @@ static void FLEXingJBSBuildFilteredEnviron(void) {
     __atomic_store_n(&gJBSFilteredEnviron, filtered, __ATOMIC_RELEASE);
 }
 
-// 3.10.59 自检：用原始 sysctl（绕过自家钩子）读一次 kern.procargs2，统计其中仍以
-// "NAME=VALUE" 形式出现的探针环境变量个数。返回 >0 说明内核可见的原始栈字符串仍带
-// JBROOT / DYLD_*（原地覆写没生效或被别的路径重新写回），返回 -1 表示取不到。
+// 3.10.59 自检（3.10.60 起仅作观测，不再作为原地覆写的验证依据）：用原始 sysctl（绕过自家
+// 钩子）读一次 kern.procargs2，统计其中仍以 "NAME=VALUE" 形式出现的探针环境变量个数。
+// 3.10.60 回滚原地覆写后，>0 属预期（仅 unsetenv 不擦除原始栈字符串）；-1 表示取不到。
 static int FLEXingJBSAuditNativeProcArgsLeak(void) {
     if (!gOrigSysctl) return -1;
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROCARGS2, 0};
