@@ -394,6 +394,17 @@ header + FLEXing 的 slide」校验 FDE 失败，崩溃栈再次退回 0 帧。3
 | `procargs2Scrub=0` 且 `path` 样本仍含 `.jbroot-<hash>` | 哈希来自内联 svc 或 `%ctor` 前缓存 | 不再尝试擦除进程环境；转向阻断「判定 → 提示 → 退出」执行链 |
 | `procargs2Scrub>0` 且 `path` 样本仍含 `.jbroot-<hash>` | libc 接口确实被读，但 `FLEXingJBSScrubProcArgs` 未覆盖对应字符串形式 | 修正 `FLEXingJBSScrubProcArgs` 解析，不触碰 `environ` 原地内存 |
 
+### 4.10 3.10.63：RootHide 黑名单逆向与四面进程内对齐
+
+- 完整逆向报告：`Docs/ROOTHIDE_BLACKLIST_REVERSE.md`（基于 `com.roothide.manager_1.4.1` deb 解包与 `Bootstrap-basebin` 官方源码交叉核对）。
+- 核心结论：RootHide 黑名单能骗过工行而 Choicy 全禁注入不能，是因为前者在 launchd/lsd/cfprefsd/SpringBoard 守护进程层按客户端 pid 过滤越狱 job/pid/coalition/URL scheme/插件/UTI，并收回 jbroot 沙盒扩展、取消 `cy:`/`lh:` 的 `mach-lookup` 自动放行；途虎闪退则是检测注入加载链本身（Choicy 非全禁下允许/禁用 FLEXing 都崩）。
+- 进程内对齐（全部纯返回值过滤、无环境覆写、无退出钩子）：
+  1. `sandbox_check`（新增 C 钩子，预期 `installed=28`）：`mach-lookup` 查 `cy:`/`lh:`/越狱服务名返回 EPERM；`file-*` 查内置隐藏路径返回 EPERM（模拟无 jbroot 沙盒扩展）。
+  2. `bootstrap_look_up`（新增 C 钩子）：上述服务名返回 `BOOTSTRAP_UNKNOWN_SERVICE`（1102）并置空端口。
+  3. `sysctl(KERN_PROC)` 进程表压缩：剔除 `kp_proc.p_comm` 为 `sshd`/`dropbear`/`frida`/`cydia`/`sileo`/`zebra`/`substrated`/`ellekit`/`jailbreakd`/`bootstrapd` 前缀的条目并扣减 `*oldlenp`（`KERN_PROCARGS2` 分支不受影响）；新增 `proc_pidpath` 钩子隐藏越狱路径。
+  4. `LSApplicationWorkspace`：`canOpenURL:` 与 `applicationsAvailableForHandlingURLScheme:` 过滤越狱 scheme，兜住绕过 `UIApplication` 的私有查询。
+  5. 新增 `jbshield.roothide` trace：用 `gOrigOpen` 绕开自家路径钩子读取 `<jbroot>/var/mobile/Library/RootHide/RootHideConfig.plist`，输出 `blacklisted=` 与 `blacklistDisabled=`，只读不改配置。
+
 ## 5. 命中遥测与诊断（`jbshield.hits` / `crash.probe`）
 
 - 每条命中路径都会在热路径内调用 `FLEXingJBProbeRecordHit(kind, sample)`：`__atomic_fetch_add` 计数 +

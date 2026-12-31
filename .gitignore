@@ -19,6 +19,7 @@ __pycache__/
 资料/_reverse/extracted/
 # 本地逆向分析产物（第三方 App 解包 dylib / 反汇编 / 日志 / 内存转储）不入库
 _re_abc/
+_re_roothide/
 # 本地规则导出 / 分析输出不入库
 /output/
 # 本地搜集的第三方 .deb：通过 tools/publish_extras.sh 镜像发布到 gh-pages 的 extras/ 子源，不入 main

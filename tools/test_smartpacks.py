@@ -4040,6 +4040,30 @@ def main() -> int:
           "currentBundleJailbreakShieldEnabled && self.windowLevel >= 2000" in tweak_m,
           "jbShield 开启 App 的高层級非 FLEX 窗口（level>=2000）未记录 window.level.probe：独立 UIWindow 提示仍不可见")
 
+    # ── 3.10.63：RootHide 黑名单思路对齐（Mach 服务 / sandbox_check / 进程表剔除 / LSApplicationWorkspace）──
+    check('FLEXING_JBS_HOOK_C("sandbox_check", FLEXingJBSandboxCheck, gOrigSandboxCheck)' in jb_m and
+          'FLEXING_JBS_HOOK_C("bootstrap_look_up", FLEXingJBSBootstrapLookUp, gOrigBootstrapLookUp)' in jb_m and
+          'FLEXING_JBS_HOOK_C("proc_pidpath", FLEXingJBSProcPidPath, gOrigProcPidPath)' in jb_m and
+          "FLEXingJBSMachServiceNameHidden" in jb_m and
+          '"cy:"' in jb_m and '"lh:"' in jb_m and
+          "BOOTSTRAP_UNKNOWN_SERVICE 1102" in jb_m,
+          "缺少 sandbox_check / bootstrap_look_up / proc_pidpath 钩子：cy:/lh: Mach 服务探测与按 pid 查路径仍裸露")
+    check("FLEXingJBSProcCommHidden" in jb_m and
+          "*oldlenp = kept * sizeof(struct kinfo_proc);" in jb_m and
+          "procs[kept] = procs[i];" in jb_m,
+          "sysctl(KERN_PROC) 仍只清 P_TRACED、未从 kinfo_proc 数组压缩剔除 sshd/frida-server 等越狱进程并扣减 oldlenp")
+    check('NSClassFromString(@"LSApplicationWorkspace")' in jb_m and
+          "FLEXingJBSSchemeTokenShouldHide" in jb_m and
+          "applicationsAvailableForHandlingURLScheme:" in jb_m,
+          "未 hook LSApplicationWorkspace（canOpenURL / applicationsAvailableForHandlingURLScheme），App 可绕过 UIApplication 查越狱 scheme")
+    check('gOrigOpen(rhPathC, O_RDONLY, 0)' in jb_m and
+          '@"jbshield.roothide"' in jb_m and
+          'RootHideConfig.plist' in jb_m and
+          'FLEXING_JBS_HOOK_C("exit"' not in jb_m and
+          'FLEXING_JBS_HOOK_C("kill"' not in jb_m and
+          "memset(entry, 'x'" not in jb_m,
+          "RootHideConfig.plist 未走 gOrigOpen 绕开自家路径隐藏（或引入退出钩子/进程环境原地覆写回退）")
+
     print(f"\n智能扩展包测试：通过 {passed} 项断言，失败 {len(failures)} 项；Packs/ 方法规则总数 {total_method_rules}（内置整合包 0 静态规则，知识全部以 xapp-* 跨 App 通用模式表达）。")
     return 1 if failures else 0
 

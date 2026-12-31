@@ -31,6 +31,7 @@
 #import <sys/stat.h>
 #import <sys/mount.h>
 #import <sys/syscall.h>
+#import <mach/mach.h>
 #import <ifaddrs.h>
 #import <limits.h>
 #import <spawn.h>
@@ -39,12 +40,16 @@
 #import "FLEXingConfig.h"
 #import "FLEXingJailbreakProbes.h"
 #import "FLEXingPackManager.h"
+#import <rootless.h>
 
 #ifndef P_TRACED
 #define P_TRACED 0x00080000
 #endif
 #ifndef KERN_PROCARGS2
 #define KERN_PROCARGS2 49
+#endif
+#ifndef BOOTSTRAP_UNKNOWN_SERVICE
+#define BOOTSTRAP_UNKNOWN_SERVICE 1102
 #endif
 
 #pragma mark - 状态与钩子记录
@@ -333,6 +338,9 @@ typedef char ***(*FLEXingJBSNSGetEnvironFn)(void);
 typedef int (*FLEXingJBSScandirFn)(const char *, struct dirent ***,
                                    int (*)(const struct dirent *),
                                    int (*)(const struct dirent **, const struct dirent **));
+typedef int (*FLEXingJBSSandboxCheckFn)(pid_t, const char *, int, ...);
+typedef kern_return_t (*FLEXingJBSBootstrapLookUpFn)(mach_port_t, const char *, mach_port_t *);
+typedef int (*FLEXingJBSProcPidPathFn)(int, void *, uint32_t);
 
 static BOOL gJBSCHooksInstalled = NO;
 static FLEXingJBSOpenFn gOrigOpen = NULL;
@@ -365,6 +373,9 @@ static FLEXingJBSIteratePhdrFn gOrigIteratePhdr = NULL;
 static FLEXingJBSNSGetEnvironFn gOrigNSGetEnviron = NULL;
 static FLEXingJBSScandirFn gOrigScandir = NULL;
 static FLEXingJBSScandirFn gOrigScandir64 = NULL;
+static FLEXingJBSSandboxCheckFn gOrigSandboxCheck = NULL;
+static FLEXingJBSBootstrapLookUpFn gOrigBootstrapLookUp = NULL;
+static FLEXingJBSProcPidPathFn gOrigProcPidPath = NULL;
 static const void *gJBSBenignImageHeader = NULL;
 static intptr_t gJBSBenignImageSlide = 0;
 static char **gJBSFilteredEnviron = NULL;
@@ -449,16 +460,111 @@ static int FLEXingJBSOpenat(int dirfd, const char *path, int oflag, ...) {
     return gOrigOpenat ? gOrigOpenat(dirfd, path, oflag, mode) : -1;
 }
 
-// ── sysctl / sysctlbyname：清掉 P_TRACED ────────────────────────────────────
+// ── 3.10.63 RootHide 黑名单对齐：Mach 服务 / sandbox_check / proc_pidpath ──────
+// 逆向 Bootstrap-basebin（launchdhook/main.m + launchdhook/jbserver.c）结论：
+// 对黑名单进程，RootHide 在 launchd 的 sandbox_check_by_audit_token 中不再自动放行
+// cy:/lh: 的 mach-lookup；未获沙盒扩展时内核对 jbroot 路径的 file-* 检查返回 EPERM。
+// 这里在进程内对同一批查询返回与「干净沙盒」一致的拒绝结果（1 = EPERM / 1102 未知服务），
+// 只做返回值过滤，不修改调用方内存、不影响本插件自身的文件读取。
+static int FLEXingJBSMachServiceNameHidden(const char *name) {
+    if (!name || !name[0]) return 0;
+    if (strncmp(name, "cy:", 3) == 0 || strncmp(name, "lh:", 3) == 0) return 1;
+    if (strcasestr(name, "cydia") || strcasestr(name, "saurik") ||
+        strcasestr(name, "roothide") || strcasestr(name, "libhooker") ||
+        strcasestr(name, "frida")) {
+        return 1;
+    }
+    return 0;
+}
+
+static int FLEXingJBSandboxCheck(pid_t pid, const char *operation, int type, ...) {
+    const void *filterArg = NULL;
+    if ((type & 0xFF) != 0) {
+        va_list ap;
+        va_start(ap, type);
+        filterArg = va_arg(ap, const void *);
+        va_end(ap);
+    }
+    if (FLEXingJBSIsActive() && operation && filterArg) {
+        if (strcmp(operation, "mach-lookup") == 0) {
+            if (FLEXingJBSMachServiceNameHidden((const char *)filterArg)) {
+                FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sandbox:mach-lookup");
+                return 1;
+            }
+        } else if (strncmp(operation, "file-", 5) == 0) {
+            const char *path = (const char *)filterArg;
+            if (path[0] == '/' && FLEXingJBSCPathHidden(path, __builtin_return_address(0))) {
+                return 1;
+            }
+        }
+    }
+    return gOrigSandboxCheck ? gOrigSandboxCheck(pid, operation, type, filterArg, NULL, NULL, NULL) : 1;
+}
+
+static kern_return_t FLEXingJBSBootstrapLookUp(mach_port_t bp, const char *name, mach_port_t *port) {
+    if (FLEXingJBSIsActive() && FLEXingJBSMachServiceNameHidden(name)) {
+        if (port) *port = MACH_PORT_NULL;
+        FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "bootstrap:look_up");
+        return BOOTSTRAP_UNKNOWN_SERVICE;
+    }
+    return gOrigBootstrapLookUp ? gOrigBootstrapLookUp(bp, name, port) : BOOTSTRAP_UNKNOWN_SERVICE;
+}
+
+// ── sysctl / sysctlbyname / syscall：清 P_TRACED 并剔除越狱守护进程条目 ──────────
+// RootHide 黑名单在 launchd XPC（pid 查询 subsystem=6 routine=301、coalition 829）中
+// 向黑名单进程隐藏越狱进程 pid。sysctl(KERN_PROC) 不走 launchd，此前只清 P_TRACED，
+// sshd / dropbear / frida-server 等 p_comm 仍在数组里；这里做原地压缩并扣减 *oldlenp。
+static int FLEXingJBSProcCommHidden(const char *comm, size_t maxLen) {
+    if (!comm || maxLen == 0) return 0;
+    char local[64];
+    size_t copyLen = maxLen < sizeof(local) - 1 ? maxLen : sizeof(local) - 1;
+    memcpy(local, comm, copyLen);
+    local[copyLen] = '\0';
+    if (strncasecmp(local, "sshd", 4) == 0 ||
+        strncasecmp(local, "dropbear", 8) == 0 ||
+        strncasecmp(local, "frida", 5) == 0 ||
+        strncasecmp(local, "cydia", 5) == 0 ||
+        strncasecmp(local, "sileo", 5) == 0 ||
+        strncasecmp(local, "zebra", 5) == 0 ||
+        strncasecmp(local, "substrated", 10) == 0 ||
+        strncasecmp(local, "ellekit", 7) == 0 ||
+        strncasecmp(local, "jailbreakd", 10) == 0 ||
+        strncasecmp(local, "bootstrapd", 10) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
 static void FLEXingJBSClearTracedFlag(void *buffer, size_t *oldlenp) {
     if (!buffer || !oldlenp) return;
     size_t length = *oldlenp;
     if (length < sizeof(struct kinfo_proc)) return;
     struct kinfo_proc *procs = (struct kinfo_proc *)buffer;
     size_t count = length / sizeof(struct kinfo_proc);
+    size_t kept = 0;
     for (size_t i = 0; i < count; i++) {
+        if (FLEXingJBSProcCommHidden(procs[i].kp_proc.p_comm, sizeof(procs[i].kp_proc.p_comm))) {
+            continue;
+        }
         procs[i].kp_proc.p_flag &= ~P_TRACED;
+        if (kept != i) procs[kept] = procs[i];
+        kept++;
     }
+    if (kept != count) {
+        *oldlenp = kept * sizeof(struct kinfo_proc);
+        FLEXingJBProbeRecordHit(FLEXingJBProbeKindRuntime, "sysctl:proc-list");
+    }
+}
+
+static int FLEXingJBSProcPidPath(int pid, void *buffer, uint32_t buffersize) {
+    int n = gOrigProcPidPath ? gOrigProcPidPath(pid, buffer, buffersize) : 0;
+    if (n > 0 && buffer && FLEXingJBSIsActive() &&
+        FLEXingJBSCPathHidden((const char *)buffer, NULL)) {
+        ((char *)buffer)[0] = '\0';
+        errno = ENOENT;
+        return 0;
+    }
+    return n;
 }
 
 // kern.procargs2 返回「argc + exec_path + argv + env」的原始字符串块，绕过 getenv /
@@ -1074,6 +1180,10 @@ static void FLEXingJBSInstallExtraCHooksIfNeeded(void) {
     FLEXING_JBS_HOOK_C("_NSGetEnviron", FLEXingJBSNSGetEnviron, gOrigNSGetEnviron);
     FLEXING_JBS_HOOK_C("scandir", FLEXingJBSScandir, gOrigScandir);
     FLEXING_JBS_HOOK_C("scandir$INODE64", FLEXingJBSScandir, gOrigScandir64);
+    // 3.10.63 RootHide 黑名单对齐：沙盒查询、Mach 服务查询、按 pid 查路径（纯返回值过滤）。
+    FLEXING_JBS_HOOK_C("sandbox_check", FLEXingJBSandboxCheck, gOrigSandboxCheck);
+    FLEXING_JBS_HOOK_C("bootstrap_look_up", FLEXingJBSBootstrapLookUp, gOrigBootstrapLookUp);
+    FLEXING_JBS_HOOK_C("proc_pidpath", FLEXingJBSProcPidPath, gOrigProcPidPath);
 #undef FLEXING_JBS_HOOK_C
 
     FLEXingTraceLaunch(@"jbshield.c-hooks",
@@ -1110,6 +1220,29 @@ static IMP gJBSOrigEnumeratorAtURL = NULL;
 static IMP gJBSOrigAttributesOfFileSystem = NULL;
 static IMP gJBSOrigURLResourceValues = NULL;
 static IMP gJBSOrigAlertViewShow = NULL;
+static IMP gJBSOrigLSWSCanOpenURL = NULL;
+static IMP gJBSOrigLSWSHandlersForScheme = NULL;
+
+// 绕过 UIApplication.canOpenURL: 直接问 LSApplicationWorkspace 的 scheme 探测：
+// 参数是不带 :// 的 scheme token（如 "cydia"），与预设前缀表逐项比对。
+static BOOL FLEXingJBSSchemeTokenShouldHide(NSString * _Nullable token) {
+    if (![token isKindOfClass:NSString.class] || token.length == 0) return NO;
+    NSString *normalized = token.lowercaseString;
+    if ([normalized hasSuffix:@"://"]) {
+        normalized = [normalized substringToIndex:normalized.length - 3];
+    }
+    for (NSString *prefix in FLEXingJailbreakShieldHiddenSchemes()) {
+        NSString *bare = prefix.lowercaseString;
+        if ([bare hasSuffix:@"://"]) bare = [bare substringToIndex:bare.length - 3];
+        if ([bare isEqualToString:normalized]) {
+            NSString *full = [normalized stringByAppendingString:@"://"];
+            FLEXingJBProbeRecordHit(FLEXingJBProbeKindScheme, full.UTF8String);
+            FLEXingJBSLogHotHit(@"scheme", full);
+            return YES;
+        }
+    }
+    return NO;
+}
 
 static BOOL FLEXingJBSHasHookForMethod(Method method) {
     for (FLEXingJBSHookRecord *record in gJBSMethodHooks) {
@@ -1704,6 +1837,40 @@ static void FLEXingJBSInstallObjCHooksLocked(void) {
         FLEXingJBSInstallMethodHookLocked(appClass, NSStringFromSelector(sel), replacement);
     }
 
+    // ── LSApplicationWorkspace（LaunchServices 私有类，对应 RootHide lsd.x 的进程内面）──
+    // App 可绕过 UIApplication 直接调它查 scheme；仅拦已知越狱 scheme，method 不存在时
+    // FLEXingJBSInstallMethodHookLocked 内部会安全跳过。
+    Class lswClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (!lswClass) {
+        dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+        lswClass = NSClassFromString(@"LSApplicationWorkspace");
+    }
+    if (lswClass) {
+        sel = @selector(canOpenURL:);
+        method = class_getInstanceMethod(lswClass, sel);
+        if (method && !FLEXingJBSHasHookForMethod(method)) {
+            gJBSOrigLSWSCanOpenURL = method_getImplementation(method);
+            replacement = imp_implementationWithBlock(^BOOL(__unsafe_unretained id selfObj,
+                                                           __unsafe_unretained NSURL *url) {
+                if (FLEXingJBSIsActive() && FLEXingJBSSchemeShouldHide(url)) return NO;
+                return ((BOOL (*)(id, SEL, NSURL *))gJBSOrigLSWSCanOpenURL)(selfObj, sel, url);
+            });
+            FLEXingJBSInstallMethodHookLocked(lswClass, NSStringFromSelector(sel), replacement);
+        }
+
+        sel = @selector(applicationsAvailableForHandlingURLScheme:);
+        method = class_getInstanceMethod(lswClass, sel);
+        if (method && !FLEXingJBSHasHookForMethod(method)) {
+            gJBSOrigLSWSHandlersForScheme = method_getImplementation(method);
+            replacement = imp_implementationWithBlock(^NSArray *(__unsafe_unretained id selfObj,
+                                                                 __unsafe_unretained NSString *schemeToken) {
+                if (FLEXingJBSIsActive() && FLEXingJBSSchemeTokenShouldHide(schemeToken)) return @[];
+                return ((NSArray *(*)(id, SEL, NSString *))gJBSOrigLSWSHandlersForScheme)(selfObj, sel, schemeToken);
+            });
+            FLEXingJBSInstallMethodHookLocked(lswClass, NSStringFromSelector(sel), replacement);
+        }
+    }
+
     // ── NSProcessInfo -environment：去掉 DYLD_* / JB_* ──
     Class infoClass = NSClassFromString(@"NSProcessInfo");
     sel = @selector(environment);
@@ -2016,6 +2183,41 @@ static int FLEXingJBSAuditNativeProcArgsLeak(void) {
         [NSString stringWithFormat:@"bundle=%@ objcHooks=%lu cPathFilter=%@",
             bundleIdentifier, (unsigned long)objcHookCount,
             [FLEXingPackRuntime isCPathFilterActive] ? @"YES" : @"NO"]);
+
+    // 3.10.63：只读感知 RootHide 黑名单配置（用于与 RootHide 联动的实验判读）。
+    // 必须走 gOrigOpen 绕开本模块自己的 open 路径隐藏，否则含 .jbroot 的路径会被自家钩子挡掉。
+    {
+        NSString *rhConfigPath = FLEXING_ROOT_PATH_NS(@"/var/mobile/Library/RootHide/RootHideConfig.plist");
+        const char *rhPathC = rhConfigPath.fileSystemRepresentation;
+        int rhFd = gOrigOpen ? gOrigOpen(rhPathC, O_RDONLY, 0) : open(rhPathC, O_RDONLY);
+        if (rhFd >= 0) {
+            NSMutableData *data = [NSMutableData data];
+            char chunk[4096];
+            ssize_t got = 0;
+            while (data.length < 65536 && (got = read(rhFd, chunk, sizeof(chunk))) > 0) {
+                [data appendBytes:chunk length:(NSUInteger)got];
+            }
+            close(rhFd);
+            NSDictionary *rhDict = [NSPropertyListSerialization propertyListWithData:data
+                                                                            options:NSPropertyListImmutable
+                                                                             format:NULL
+                                                                              error:nil];
+            if ([rhDict isKindOfClass:NSDictionary.class]) {
+                NSDictionary *appConfig = [rhDict[@"appconfig"] isKindOfClass:NSDictionary.class] ? rhDict[@"appconfig"] : nil;
+                id flag = bundleIdentifier.length > 0 ? appConfig[bundleIdentifier] : nil;
+                BOOL isBlacklisted = [flag respondsToSelector:@selector(boolValue)] ? [flag boolValue] : NO;
+                BOOL disabledAll = [rhDict[@"blacklistDisabled"] respondsToSelector:@selector(boolValue)]
+                    ? [rhDict[@"blacklistDisabled"] boolValue] : NO;
+                FLEXingTraceLaunch(@"jbshield.roothide",
+                    [NSString stringWithFormat:@"config=YES blacklisted=%@ blacklistDisabled=%@",
+                        isBlacklisted ? @"YES" : @"NO", disabledAll ? @"YES" : @"NO"]);
+            } else {
+                FLEXingTraceLaunch(@"jbshield.roothide", @"config=unparsed");
+            }
+        } else {
+            FLEXingTraceLaunch(@"jbshield.roothide", @"config=absent");
+        }
+    }
 }
 
 - (void)stop {
